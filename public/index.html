@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zoth AutoBot · Context-Window Autonomous Bot Governor</title>
+  <meta name="description" content="Monitors live AI agent context windows (AGY and Hermes) with a 5-axis Shannon focus and hysteresis governor that forges or evolves specialist bots at the exact optimal moment—never over-botting, never under-botting.">
+  <meta property="og:title" content="Zoth AutoBot · Context-Window Autonomous Bot Governor">
+  <meta property="og:description" content="5-Axis Equilibrium Governor for Antigravity (AGY) & Hermes context windows. Zero over-botting, zero under-botting, dynamic archetype synthesis, and Zoth Bot OS sync.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
+  <meta property="og:image" content="https://zoth.nullai.tech/og-zoth-studio.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@1nc0gn30">
+  <meta name="twitter:creator" content="@1nc0gn30">
+  <meta name="twitter:image" content="https://zoth.nullai.tech/og-zoth-studio.png">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Zoth AutoBot",
+        "url": "https://zoth.nullai.tech/tools/zoth-autobot",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, Web",
+        "softwareVersion": "1.0.0",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "creator": {
+          "@type": "Person",
+          "name": "Neal Frazier",
+          "affiliation": "Neal Frazier Tech"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does Zoth AutoBot prevent over-botting and under-botting?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "It evaluates running AI agent sessions across 5 quantitative axes—Shannon Entity Focus Concentration, Sustained Mutation Depth, Context-Window Compaction Pressure, Stack Specialization Gain, and Existing-Bot Deduplication—gated by a Schmitt-Trigger hysteresis dwell loop, hourly spawn budget, and a pre-compaction rescue trigger at 68% effective context occupancy."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Zoth AutoBot send transcripts to external servers?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Zoth AutoBot runs 100% locally on loopback port 8192, reading Antigravity transcripts and Hermes SQLite sessions read-only and syncing forged bots directly to local Zoth Bot OS (:8190)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Zoth AutoBot free to use?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes, Zoth AutoBot is 100% free and open-access with optional Buy Us a Coffee support via Stripe or Solana tip."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand-lockup">
+          <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
+          <div>
+            <div class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v1.0.0</span></div>
+            <div class="brand-sub">CONTEXT-WINDOW EQUILIBRIUM GOVERNOR · :8192</div>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <span class="live-pill" id="watcher-pill" role="status">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="watcher-pill-text">CONNECTING…</span>
+          </span>
+
+          <div class="mode-seg" role="group" aria-label="Governor operating mode">
+            <button type="button" class="mode-btn" data-mode="observe">Observe</button>
+            <button type="button" class="mode-btn is-active" data-mode="copilot">Copilot</button>
+            <button type="button" class="mode-btn" data-mode="autonomous">Autonomous</button>
+          </div>
+
+          <button type="button" class="btn-ghost" id="btn-scan-now">↻ Scan</button>
+          <button type="button" class="btn-ghost" id="btn-theme-toggle" aria-label="Toggle dark and light theme">Ivory Light</button>
+        </div>
+      </div>
+
+      <nav class="nav-strip" role="tablist" aria-label="Zoth AutoBot Workspaces">
+        <button type="button" class="nav-tab is-active" role="tab" aria-selected="true" data-tab="radar">01 · Live Agent Radar</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="lab">02 · Calibration Lab &amp; Simulator</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="fleet">03 · Bot Fleet &amp; Archetypes</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-tab="policy">04 · Policy &amp; Audit Ledger</button>
+      </nav>
+    </header>
+
+    <main class="main-wrap">
+      <!-- Live 4-Card Equilibrium Summary Strip -->
+      <section class="kpi-grid" aria-label="Governor Equilibrium Telemetry">
+        <article class="kpi-card">
+          <div class="eyebrow">MONITORED WINDOWS</div>
+          <div class="kpi-value" id="kpi-sessions">—</div>
+          <div class="kpi-sub" id="kpi-sessions-sub">AGY + Hermes live scan</div>
+        </article>
+        <article class="kpi-card">
+          <div class="eyebrow">ACTIONABLE NOW</div>
+          <div class="kpi-value kpi-value--gold" id="kpi-actionable">—</div>
+          <div class="kpi-sub" id="kpi-actionable-sub">Forge · Evolve · Incubating</div>
+        </article>
+        <article class="kpi-card">
+          <div class="eyebrow">OVER-BOTS BLOCKED</div>
+          <div class="kpi-value kpi-value--ok" id="kpi-blocked">—</div>
+          <div class="kpi-sub" id="kpi-blocked-sub">Noise held &amp; duplicates routed</div>
+        </article>
+        <article class="kpi-card">
+          <div class="eyebrow">HYSTERESIS GATE</div>
+          <div class="kpi-value" id="kpi-gate">0.70</div>
+          <div class="kpi-sub" id="kpi-gate-sub">Proof suite: checking…</div>
+        </article>
+      </section>
+
+      <!-- TAB 1: LIVE AGENT RADAR -->
+      <section class="view-panel is-active" id="view-radar" role="tabpanel">
+        <div class="radar-split">
+          <div class="radar-list-col">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">REAL-TIME AGENT CONTEXT STREAMS</div>
+                <h1 class="section-title">Active AGY &amp; Hermes Windows</h1>
+              </div>
+              <div class="filter-pills" role="group" aria-label="Filter sessions">
+                <button type="button" class="filter-pill is-active" data-filter="all">All</button>
+                <button type="button" class="filter-pill" data-filter="actionable">Actionable</button>
+                <button type="button" class="filter-pill" data-filter="rescue">Pre-Compaction</button>
+              </div>
+            </div>
+            <div class="session-list" id="session-list">
+              <div class="empty-box">Scanning live Antigravity transcripts and Hermes SQLite sessions…</div>
+            </div>
+          </div>
+
+          <div class="radar-inspector-col">
+            <div class="card inspector-card" id="inspector-card">
+              <div class="empty-box">Select a running agent context window on the left to inspect its 5-axis equilibrium, compaction horizon, and synthesized bot blueprint.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CALIBRATION LAB & STRESS SIMULATOR -->
+      <section class="view-panel" id="view-lab" role="tabpanel">
+        <div class="lab-grid">
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">MATHEMATICAL EQUILIBRIUM PROOFS</div>
+                <h2 class="section-title">Zero Over-Bot / Zero Under-Bot Suite</h2>
+              </div>
+              <button type="button" class="btn-primary" id="btn-run-proofs">▶ Run Proof Suite</button>
+            </div>
+            <p class="muted-copy">Deterministic boundary tests verifying the Governor refuses ephemeral Q&amp;A, blocks multi-repo entropy sweeps, deduplicates existing bots into memory evolution, and rescues focused work before context compaction.</p>
+            <div class="proof-list" id="proof-list">
+              <div class="empty-box">Running 5-scenario calibration proof suite…</div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">INTERACTIVE CONTEXT SIMULATOR</div>
+                <h2 class="section-title">Test Any Agent Trajectory Live</h2>
+              </div>
+              <span class="decision-badge" id="sim-decision-badge">READY</span>
+            </div>
+
+            <form class="sim-form" id="sim-form">
+              <label class="field">
+                <span class="field-label">Simulated Prompt / Transcript Excerpt</span>
+                <textarea id="sim-prompt" class="input-field" rows="3">Upgrade Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks</textarea>
+              </label>
+
+              <div class="sim-sliders">
+                <label class="slider-field">
+                  <div class="slider-head"><span>Context Window Fill</span><strong id="sim-fill-val">38%</strong></div>
+                  <input type="range" id="sim-fill" min="2" max="95" value="38">
+                </label>
+                <label class="slider-field">
+                  <div class="slider-head"><span>Turn Depth</span><strong id="sim-turns-val">5 turns</strong></div>
+                  <input type="range" id="sim-turns" min="1" max="15" value="5">
+                </label>
+                <label class="slider-field">
+                  <div class="slider-head"><span>File / Build Mutations</span><strong id="sim-muts-val">4 writes</strong></div>
+                  <input type="range" id="sim-muts" min="0" max="12" value="4">
+                </label>
+                <label class="slider-field">
+                  <div class="slider-head"><span>Friction / Tool Errors</span><strong id="sim-errs-val">1 error</strong></div>
+                  <input type="range" id="sim-errs" min="0" max="8" value="1">
+                </label>
+              </div>
+
+              <div class="sim-presets">
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="qa">Preset: 1-Turn Q&amp;A</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sweep">Preset: 5-Repo Sweep</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sprint">Preset: Deep Sprint</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="cliff">Preset: 78% Compaction Cliff</button>
+                <button type="submit" class="btn-primary btn-sm">Evaluate Trajectory</button>
+              </div>
+            </form>
+
+            <div class="sim-result" id="sim-result"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- TAB 3: BOT FLEET & ARCHETYPES -->
+      <section class="view-panel" id="view-fleet" role="tabpanel">
+        <section class="card" style="margin-bottom:16px;">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">UNIFIED REGISTRY · SYNCED WITH ZOTH BOT OS (:8190)</div>
+              <h2 class="section-title">Active Project Bots (Deduplication Shield)</h2>
+            </div>
+            <span class="live-pill" id="bot-os-bridge-pill">Checking :8190…</span>
+          </div>
+          <div class="fleet-grid" id="fleet-grid"></div>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">WHAT TO BE AS A BOT · 8 SPECIALIST ARCHETYPES</div>
+              <h2 class="section-title">Dynamic Role &amp; Invariant Synthesizer</h2>
+            </div>
+          </div>
+          <div class="archetype-grid" id="archetype-grid"></div>
+        </section>
+      </section>
+
+      <!-- TAB 4: POLICY & AUDIT LEDGER -->
+      <section class="view-panel" id="view-policy" role="tabpanel">
+        <div class="lab-grid">
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">SCHMITT-TRIGGER HYSTERESIS &amp; BUDGET</div>
+                <h2 class="section-title">Governor Calibration Controls</h2>
+              </div>
+              <button type="button" class="btn-ghost btn-sm" id="btn-reset-calibration">Reset Defaults</button>
+            </div>
+
+            <form class="policy-form" id="policy-form">
+              <label class="slider-field">
+                <div class="slider-head"><span>Forge Threshold (High Gate)</span><strong id="pol-spawn-val">0.70</strong></div>
+                <input type="range" id="pol-spawn" min="55" max="86" value="70">
+              </label>
+              <label class="slider-field">
+                <div class="slider-head"><span>Incubate Threshold (Warm Gate)</span><strong id="pol-inc-val">0.46</strong></div>
+                <input type="range" id="pol-inc" min="32" max="64" value="46">
+              </label>
+              <label class="slider-field">
+                <div class="slider-head"><span>Pre-Compaction Rescue Trigger</span><strong id="pol-rescue-val">68%</strong></div>
+                <input type="range" id="pol-rescue" min="52" max="88" value="68">
+              </label>
+              <label class="slider-field">
+                <div class="slider-head"><span>Minimum Dominant Entity Share</span><strong id="pol-share-val">45%</strong></div>
+                <input type="range" id="pol-share" min="30" max="70" value="45">
+              </label>
+              <div class="policy-row">
+                <label class="field">
+                  <span class="field-label">Dwell Confirmations</span>
+                  <input type="number" id="pol-dwell" class="input-field" min="1" max="6" value="2">
+                </label>
+                <label class="field">
+                  <span class="field-label">Max Auto-Forges / Hour</span>
+                  <input type="number" id="pol-budget" class="input-field" min="1" max="20" value="4">
+                </label>
+                <label class="field">
+                  <span class="field-label">Cooldown (Seconds)</span>
+                  <input type="number" id="pol-cooldown" class="input-field" min="15" max="1800" value="180">
+                </label>
+              </div>
+              <label class="check-row">
+                <input type="checkbox" id="pol-sync" checked>
+                <span>Automatically sync forged &amp; evolved bots to Zoth Bot OS (<code>127.0.0.1:8190/api/bots</code>)</span>
+              </label>
+              <div class="policy-actions">
+                <button type="submit" class="btn-primary">Save Policy &amp; Re-Evaluate</button>
+              </div>
+            </form>
+
+            <div class="snooze-block" id="snooze-block"></div>
+          </section>
+
+          <section class="card">
+            <div class="section-head">
+              <div>
+                <div class="eyebrow">IMMUTABLE DECISION AUDIT TRAIL</div>
+                <h2 class="section-title">Calibration &amp; Forge Ledger</h2>
+              </div>
+              <span class="kpi-sub" id="calibration-counters">0 accepted · 0 over-bot · 0 under-bot</span>
+            </div>
+            <div class="ledger-list" id="ledger-list">
+              <div class="empty-box">No forge or feedback events recorded yet.</div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          Engineered by <strong>Neal Frazier Tech</strong> (<a href="https://github.com/1nc0gn30/zoth-autobot" target="_blank" rel="noopener">@1nc0gn30</a>) · <a href="https://nullai.tech" target="_blank" rel="noopener">NullAI Platform</a> · 100% Free &amp; Open-Access
+        </div>
+        <div class="footer-support">
+          <a class="support-link" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener">☕ Buy Us a Coffee</a>
+          <button type="button" class="support-link" id="btn-copy-sol" data-sol-address="GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK" title="Copy Solana Tip Address: GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK">◎ SOL Tip</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
