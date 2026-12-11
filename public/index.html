@@ -29,7 +29,7 @@
         "url": "https://zoth.nullai.tech/tools/zoth-autobot",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "1.0.0",
+        "softwareVersion": "2.0.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -81,7 +81,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <div class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v1.0.0</span></div>
+            <div class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.0.0</span></div>
             <div class="brand-sub">CONTEXT-WINDOW EQUILIBRIUM GOVERNOR · :8192</div>
           </div>
         </div>
@@ -147,6 +147,7 @@
               </div>
               <div class="filter-pills" role="group" aria-label="Filter sessions">
                 <button type="button" class="filter-pill is-active" data-filter="all">All</button>
+                <button type="button" class="filter-pill" data-filter="primary">Primary Only</button>
                 <button type="button" class="filter-pill" data-filter="actionable">Actionable</button>
                 <button type="button" class="filter-pill" data-filter="rescue">Pre-Compaction</button>
               </div>
@@ -177,7 +178,7 @@
             </div>
             <p class="muted-copy">Deterministic boundary tests verifying the Governor refuses ephemeral Q&amp;A, blocks multi-repo entropy sweeps, deduplicates existing bots into memory evolution, and rescues focused work before context compaction.</p>
             <div class="proof-list" id="proof-list">
-              <div class="empty-box">Running 5-scenario calibration proof suite…</div>
+              <div class="empty-box">Running 7-scenario calibration proof suite…</div>
             </div>
           </section>
 
@@ -216,10 +217,11 @@
               </div>
 
               <div class="sim-presets">
-                <button type="button" class="btn-ghost btn-sm" data-sim-preset="qa">Preset: 1-Turn Q&amp;A</button>
-                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sweep">Preset: 5-Repo Sweep</button>
-                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sprint">Preset: Deep Sprint</button>
-                <button type="button" class="btn-ghost btn-sm" data-sim-preset="cliff">Preset: 78% Compaction Cliff</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="qa">1-Turn Q&amp;A</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sweep">5-Repo Sweep</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="family">Product Family</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sprint">Deep Sprint</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="cliff">78% Cliff</button>
                 <button type="submit" class="btn-primary btn-sm">Evaluate Trajectory</button>
               </div>
             </form>
@@ -231,6 +233,19 @@
 
       <!-- TAB 3: BOT FLEET & ARCHETYPES -->
       <section class="view-panel" id="view-fleet" role="tabpanel">
+        <section class="card" style="margin-bottom:16px;" id="fleet-hygiene-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">FLEET HYGIENE &amp; ANTI-SPRAWL AUDITOR</div>
+              <h2 class="section-title">Duplicate Detection &amp; Consolidation Health</h2>
+            </div>
+            <span class="decision-badge decision-badge--EVOLVE_BOT" id="fleet-health-badge">100/100 · OPTIMAL</span>
+          </div>
+          <div id="fleet-hygiene-body">
+            <div class="empty-box">Auditing unified bot fleet for overlapping pairs and dormant sprawl…</div>
+          </div>
+        </section>
+
         <section class="card" style="margin-bottom:16px;">
           <div class="section-head">
             <div>
@@ -296,6 +311,10 @@
                   <input type="number" id="pol-cooldown" class="input-field" min="15" max="1800" value="180">
                 </label>
               </div>
+              <label class="check-row">
+                <input type="checkbox" id="pol-subagents" checked>
+                <span>Suppress independent bot forging on worker subagent sessions (roll into parent project)</span>
+              </label>
               <label class="check-row">
                 <input type="checkbox" id="pol-sync" checked>
                 <span>Automatically sync forged &amp; evolved bots to Zoth Bot OS (<code>127.0.0.1:8190/api/bots</code>)</span>

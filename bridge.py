@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from governor import GovernorPolicy
+import lifecycle
 from synthesizer import slugify
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -364,3 +365,46 @@ def record_operator_feedback(
         "snoozed_entities": state["snoozed_entities"],
         "ledger_event": ev,
     }
+
+
+def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: bool = True) -> dict[str, Any]:
+    """Merge an overlapping/duplicate bot into the canonical survivor and clean up the duplicate."""
+    k_slug = slugify(keep_id)
+    a_slug = slugify(absorb_id)
+    if not k_slug or not a_slug or k_slug == a_slug:
+        raise ValueError("keep_id and absorb_id must be distinct non-empty bot IDs")
+
+    unified = get_unified_bots()
+    by_id = {b["id"]: b for b in unified["bots"]}
+    if k_slug not in by_id or a_slug not in by_id:
+        raise KeyError("One or both bot IDs were not found in the unified fleet")
+
+    merged = lifecycle.merge_bot_records(by_id[k_slug], by_id[a_slug])
+
+    with _LOCK:
+        state = load_state()
+        state.setdefault("local_bots", {})[k_slug] = merged
+        state["local_bots"].pop(a_slug, None)
+        state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
+        save_state(state)
+
+    synced = False
+    if sync_to_bot_os and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1":
+        res = forge_or_evolve_bot(
+            merged,
+            action="EVOLVE_BOT",
+            evolution_delta=merged.get("pinned_memories") or [],
+            sync_to_bot_os=True,
+        )
+        synced = bool(res.get("synced_to_bot_os"))
+        _http_json(f"{BOT_OS_BASE_URL}/api/bots/{urllib.parse.quote(a_slug)}", method="DELETE", timeout=2.0)
+
+    ev = append_ledger({
+        "event": "FLEET_MERGE",
+        "keep_id": k_slug,
+        "absorb_id": a_slug,
+        "bot_name": merged.get("name"),
+        "synced_to_bot_os": synced,
+    })
+    return {"ok": True, "merged_bot": merged, "removed_id": a_slug, "synced_to_bot_os": synced, "ledger_event": ev}
+

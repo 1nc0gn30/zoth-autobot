@@ -1,58 +1,70 @@
-# Zoth AutoBot (`zoth-autobot`)
+# Zoth AutoBot (`zoth-autobot` · v2.0.0)
 
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)** and **Hermes** AI agents — engineered to decide **when** to forge, evolve, route, or withhold a specialist bot and **what archetype/identity** that bot should embody.
 
 **Zero over-botting. Zero under-botting. Exact timing before context compaction.**
 
 - **Local Workstation URL:** `http://127.0.0.1:8192`
+- **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot`
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service`
 - **CLI Binary:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, ZothOS chroot)
+- **MCP Stdio Server:** `zoth-autobot mcp` (`mcp_server.py`, JSON-RPC 2.0)
 - **Live Bridge Target:** Syncs forged & evolved bots directly into **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`)
 
-## What It Does
+## What It Does (v2.0.0)
 
-1. **Live Context Window Monitoring (`context_monitor.py`)**:
-   - Continuously inspects running Antigravity (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`) and Hermes (`~/.hermes/state.db`, read-only) sessions.
-   - Measures real `input_tokens + cache_read_tokens` occupancy against model-specific effective compaction ceilings, token burn velocity (`tok/min`), estimated minutes/turns to compaction, file mutations vs passive reads, verified test/build commands, and tool error friction.
+1. **Sub-Millisecond Cached Context Window Monitor (`context_monitor.py`)**:
+   - Continuously inspects running Antigravity (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`) and Hermes (`~/.hermes/state.db`, read-only with 30s refresh throttle) sessions using `(mtime_ns, st_size)` fingerprint caching (reducing background CPU load ~150×).
+   - **Monorepo & Project-Family Clustering**: Unwraps container directories (`hermes-laboratory/hatch` → `hatch`) and unifies sibling product repos (`hatch + hatchvb-api + hatch-admin` → `hatchvb`) so full-stack work across one product strengthens entity gravity instead of triggering false entropy blocks.
+   - **Compaction-History & Subagent Awareness**: Detects real token drops (`peak_context_tokens`, `compaction_count`, `compaction_steps`) so post-compaction sessions retain maturity, and flags worker subagents (`is_subagent`) to prevent parallel worker sprawl.
 2. **5-Axis Equilibrium Governor (`governor.py`)**:
-   - **Axis 1 — Entity Gravity & Shannon Focus Concentration**: Computes $1 - H(E)/\log_2(|E|)$ and dominant entity share $p_{\max}$. Multi-repo exploration sweeps with high entropy are blocked (`HOLD_OBSERVE`) so the governor never over-bots during broad surveys.
-   - **Axis 2 — Sustained Commitment & Mutation Depth**: Weights real file edits, builds, and deploys 3× over passive reads, plus cross-session recurrence across active agent runs. Ephemeral 1-turn Q&As stay below threshold.
-   - **Axis 3 — Context Window Pressure & Compaction Timing**: Dampens immature contexts (`< 4%` fill), peaks in the optimal synthesis window (`15%–68%`), and triggers a **Pre-Compaction Rescue** cliff at `>= 68%` effective context occupancy (or `<= 4` estimated turns left) so institutional memory is distilled before truncation.
-   - **Axis 4 — Friction & Specialization Gain**: Measures specialized stack markers and error retries where isolating a specialist bot with explicit guardrails yields the highest ROI.
-   - **Axis 5 — Anti-Bloat Deduplication & Schmitt-Trigger Hysteresis**: Checks path, domain, slug, and token similarity against all existing bots in Zoth Bot OS (`:8190/api/bots`). Matches never duplicate — they emit `ROUTE_EXISTING` or `EVOLVE_BOT`. New candidates require consecutive dwell confirmations, respect hourly auto-spawn budgets and cooldowns, and tune thresholds dynamically from `Dismiss (Over-Bot)` and `Force Forge (Under-Bot)` operator feedback.
-3. **Dynamic Archetype & Identity Synthesizer (`synthesizer.py`)**:
-   - Classifies every focused context window into 8 operational archetypes (`Mobile Native Engineer`, `Systems & Daemon Architect`, `Full-Stack Web & Growth Operator`, `Game & Simulation Engineer`, `Security & Sentinel Auditor`, `AI Agent & Memory Orchestrator`, `Content & Distribution Engine`, `Product & Client Operations Lead`).
-   - Synthesizes a tailored system prompt, recommended engine/model, harvested key files, verified command gates, learned pitfalls, and distilled pinned memories.
+   - **Entity Gravity & Shannon Focus Concentration ($G$)**: Blocks broad multi-repo surveys (`< 45%` share) and 1-turn general Q&As (`HOLD_OBSERVE`).
+   - **Sustained Commitment & Mutation Depth ($D$)**: Weights file edits/builds/deploys 3× over reads and tracks cross-session recurrence.
+   - **Context Window Pressure & Pre-Compaction Rescue ($W$)**: Dampens premature `< 4%` contexts, peaks in `15%–68%`, and triggers **Pre-Compaction Rescue** at `>= 68%` effective occupancy or after compaction resets so knowledge is distilled before truncation.
+   - **Friction & Specialization Gain ($F$)**: Measures stack density and resolved error pitfalls where isolating a specialist bot prevents repeat loops.
+   - **Anti-Bloat Deduplication & Schmitt-Trigger Hysteresis ($N$)**: Deduplicates against all live Zoth Bot OS bots (`ROUTE_EXISTING` / `EVOLVE_BOT` with explicit Memory Diff), enforces dwell confirmations + hourly auto-spawn budgets + cooldowns, and self-calibrates thresholds from `Dismiss (Over-Bot)` and `Force Forge (Under-Bot)` feedback.
+3. **Git-Enriched 8-Archetype Synthesizer (`synthesizer.py` + `git_enricher.py`)**:
+   - Enriches blueprints with live repo branch, dirty count, manifests (`package.json`, `build.gradle`, `netlify.toml`, `Unity`, `Cargo.toml`), recent commits, and inferred build/test scripts.
+   - Classifies *what to be as a bot* across 8 operational archetypes (`Mobile Native Engineer`, `Systems & Daemon Architect`, `Full-Stack Web & Growth Operator`, `Game & Simulation Engineer`, `Security & Sentinel Auditor`, `AI Agent & Memory Orchestrator`, `Content & Distribution Engine`, `Product & Client Operations Lead`).
+4. **Fleet Hygiene & Duplicate Consolidation (`lifecycle.py`)**:
+   - Computes a `0–100` Fleet Health Score, detects near-duplicate bot pairs and dormant bots, and provides 1-tap `Merge & Dedupe` consolidation synced to Zoth Bot OS `:8190`.
+5. **Native MCP Server (`mcp_server.py`)**:
+   - Exposes `autobot_scan_windows`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, and `autobot_calibration_prove` over JSON-RPC 2.0 stdio.
 
 ## REST & SSE API (`127.0.0.1:8192`)
 
 | Method & Route | Description |
 |---|---|
-| `GET /health` | Daemon health, operating mode, current threshold, scan counter |
-| `GET /api/overview` | Unified snapshot: live evaluated sessions, bots, policy, calibration, ledger |
-| `GET /api/sessions?refresh=1` | Scan and evaluate live AGY + Hermes context windows |
-| `GET /api/calibration` | Run built-in 5-scenario Over-Bot / Under-Bot mathematical proof suite |
+| `GET /health` | Daemon health, operating mode, threshold, scan counter |
+| `GET /api/overview` | Unified snapshot: live sessions, monitor cache metrics, fleet hygiene, bots, policy, ledger |
+| `GET /api/sessions?refresh=1` | Scan & evaluate live AGY + Hermes context windows |
+| `GET /api/calibration` | Run 7-scenario Over-Bot / Under-Bot mathematical proof suite |
+| `GET /api/fleet/audit` | Run duplicate & dormant sprawl fleet hygiene audit |
+| `POST /api/fleet/merge` | Consolidate overlapping bots into one canonical survivor |
+| `GET /api/export/blueprint/<id>?format=md\|json` | Export synthesized bot blueprint as Markdown or JSON |
 | `POST /api/evaluate` | Evaluate any synthetic or replayed trajectory payload live |
-| `POST /api/forge` | Forge a new bot or evolve an existing bot and sync to Zoth Bot OS `:8190` |
+| `POST /api/forge` | Forge or evolve a bot and sync to Zoth Bot OS `:8190` |
 | `POST /api/feedback` | Submit `dismiss_overbot`, `force_underbot`, `approve`, `unsnooze`, or `reset_calibration` |
-| `GET/POST /api/policy` | Read or update mode (`observe` / `copilot` / `autonomous`), thresholds, dwell ticks & budget |
-| `GET /api/events` | Real-time Server-Sent Events stream for background watcher updates |
+| `GET/POST /api/policy` | Read or update mode, thresholds, dwell ticks, subagent suppression & budget |
+| `GET /api/events` | Real-time SSE stream for background watcher updates |
 
-## ZothOS CLI & Systemd Commands
+## ZothOS CLI & MCP Commands
 
 ```bash
-# Manage background watcher daemon
-systemctl --user enable --now zoth-autobot.service
+# Manage systemd user daemon
 systemctl --user status zoth-autobot.service
+systemctl --user restart zoth-autobot.service
 
 # CLI commands
 zoth-autobot status
 zoth-autobot scan
 zoth-autobot calibration
+zoth-autobot audit
 zoth-autobot bots
 zoth-autobot policy copilot
 zoth-autobot forge <session_id>
-zoth-autobot ledger
+zoth-autobot export <session_id> md
+zoth-autobot mcp
 zoth-autobot open
 ```
 

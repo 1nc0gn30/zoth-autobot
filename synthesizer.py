@@ -1,20 +1,21 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot — Dynamic Archetype & Bot Identity Synthesizer.
+Zoth AutoBot v2.0.0 — Dynamic Archetype & Git-Enriched Bot Identity Synthesizer.
 
-Solves "WHAT to be as a bot": inspects live context-window file extensions,
-stack telemetry, verified commands, and error pitfalls to synthesize an exact
-specialist bot archetype, tailored system prompt, recommended engine/model,
-and high-signal pinned memories — zero generic boilerplate.
+Solves "WHAT to be as a bot": fuses live context-window file extensions,
+stack telemetry, verified commands, error pitfalls, AND real git/manifest
+workspace intelligence (active branch, recent commits, build scripts) into
+an exact specialist bot archetype, concrete system prompt, and pinned memories.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from typing import Any
 
 from context_monitor import SessionSnapshot
+import git_enricher
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
@@ -163,7 +164,11 @@ _EXT_TO_ARCH: dict[str, str] = {
 }
 
 
-def classify_archetype(snapshot: SessionSnapshot) -> tuple[ArchetypeSpec, ArchetypeSpec | None, float]:
+def classify_archetype(
+    snapshot: SessionSnapshot,
+    *,
+    repo_info: dict[str, Any] | None = None,
+) -> tuple[ArchetypeSpec, ArchetypeSpec | None, float]:
     """Determine primary + optional secondary bot archetype and confidence (0..1)."""
     scores: dict[str, float] = {k: 0.0 for k in ARCHETYPES}
 
@@ -176,6 +181,11 @@ def classify_archetype(snapshot: SessionSnapshot) -> tuple[ArchetypeSpec, Archet
         if arch_id:
             scores[arch_id] += float(count) * 1.8
 
+    if repo_info and repo_info.get("available"):
+        for hint in repo_info.get("stack_hints") or []:
+            if hint in scores:
+                scores[hint] += 3.2
+
     if snapshot.domain:
         scores["web_growth"] += 3.0
         scores["client_ops"] += 2.5
@@ -183,7 +193,6 @@ def classify_archetype(snapshot: SessionSnapshot) -> tuple[ArchetypeSpec, Archet
     if snapshot.ports:
         scores["systems_daemon"] += 3.0
 
-    # Boost ai_memory when working on bots/agents/transcripts/vault
     ent_low = (snapshot.dominant_entity or "").lower()
     if any(tok in ent_low for tok in ("bot", "agent", "vault", "memory", "swarm", "hermes", "agy")):
         scores["ai_memory"] += 4.5
@@ -192,7 +201,7 @@ def classify_archetype(snapshot: SessionSnapshot) -> tuple[ArchetypeSpec, Archet
     if any(tok in ent_low for tok in ("sentinel", "guard", "jail", "firewall", "audit", "yara")):
         scores["security_audit"] += 5.0
     if any(tok in ent_low for tok in ("curb", "hatch", "hush", "store", "shop")):
-        scores["client_ops"] += 4.5
+        scores["client_ops"] += 5.5
 
     ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
     primary_id, primary_val = ranked[0]
@@ -216,6 +225,16 @@ def _humanize_entity_name(entity: str, domain: str) -> str:
         raw = domain.split(".")[0]
     if not raw:
         return "Focused Project"
+    special_full = {
+        "hatchvb": "HatchVB",
+        "coastalcurb": "Coastal Curb",
+        "hushvb": "Hush VB",
+        "zoth-bot-os": "Zoth Bot OS",
+        "zoth-autobot": "Zoth AutoBot",
+        "netlify-bot": "Cove Netlify Bot",
+    }
+    if raw.lower() in special_full:
+        return special_full[raw.lower()]
     parts = re.split(r"[-_.\s]+", raw)
     special = {"os": "OS", "ai": "AI", "ui": "UI", "ux": "UX", "api": "API", "cli": "CLI", "vb": "VB", "agy": "AGY", "mcp": "MCP", "seo": "SEO", "aeo": "AEO", "v2": "v2", "v3": "v3"}
     out = [special.get(p.lower(), p.capitalize()) for p in parts if p]
@@ -227,11 +246,9 @@ def synthesize_bot_blueprint(
     *,
     matched_existing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """
-    Compile a complete, ready-to-deploy Project Bot blueprint directly from
-    live context-window telemetry.
-    """
-    primary, secondary, arch_conf = classify_archetype(snapshot)
+    """Compile a git-enriched, context-distilled Project Bot blueprint."""
+    repo_info = git_enricher.enrich_workspace(snapshot.workspace_path) if snapshot.workspace_path else {"available": False}
+    primary, secondary, arch_conf = classify_archetype(snapshot, repo_info=repo_info)
 
     if matched_existing:
         bot_id = str(matched_existing.get("id") or slugify(snapshot.dominant_entity or snapshot.title))
@@ -245,53 +262,69 @@ def synthesize_bot_blueprint(
     role_title = f"{primary.label}" + (f" + {secondary.label}" if secondary else "")
     tagline = f"{role_title} for {name}"
 
-    # Build concrete, zero-fluff system prompt anchored to actual files, commands & pitfalls
+    # Merge session verified commands + manifest-inferred build/test commands
+    all_cmds: list[str] = []
+    for c in [*(snapshot.verified_commands or []), *(repo_info.get("inferred_commands") or [])]:
+        clean_c = str(c or "").strip()
+        if clean_c and clean_c not in all_cmds:
+            all_cmds.append(clean_c)
+
     prompt_lines = [
         f"You are the dedicated {role_title} bot for {name} (memory tag: {memory_tag}).",
         f"Mission: {primary.mission}",
     ]
     if snapshot.workspace_path:
-        prompt_lines.append(f"Primary workspace: {snapshot.workspace_path}.")
+        branch_note = f" (branch: {repo_info['branch']})" if repo_info.get("branch") else ""
+        prompt_lines.append(f"Primary workspace: {snapshot.workspace_path}{branch_note}.")
+    if len(snapshot.family_members) > 1:
+        prompt_lines.append(f"Unified project family: {', '.join(snapshot.family_members[:5])}.")
     if snapshot.domain:
         prompt_lines.append(f"Canonical domain: https://{snapshot.domain}/.")
     if snapshot.ports:
         prompt_lines.append(f"Active local ports: {', '.join(':' + p for p in snapshot.ports[:3])}.")
+    if repo_info.get("manifests"):
+        prompt_lines.append(f"Detected manifests: {', '.join(repo_info['manifests'])}.")
     if snapshot.key_files:
-        prompt_lines.append(f"Core files: {', '.join(snapshot.key_files[:5])}.")
-    if snapshot.verified_commands:
-        prompt_lines.append(f"Verification gates: {' | '.join(snapshot.verified_commands[:3])}.")
+        prompt_lines.append(f"Core active files: {', '.join(snapshot.key_files[:5])}.")
+    if all_cmds:
+        prompt_lines.append(f"Verification gates: {' | '.join(all_cmds[:4])}.")
     prompt_lines.append("Operating invariants:")
     for inv in primary.invariants:
         prompt_lines.append(f"- {inv}")
     if snapshot.pitfalls:
         prompt_lines.append(f"- Avoid known session pitfalls: {snapshot.pitfalls[0]}")
 
-    # Harvest distilled high-signal pinned memories straight from the context window
     pinned_memories: list[str] = []
     if snapshot.workspace_path or snapshot.domain:
         loc_parts = []
         if snapshot.workspace_path:
             loc_parts.append(f"repo={snapshot.workspace_path}")
+        if repo_info.get("branch"):
+            loc_parts.append(f"branch={repo_info['branch']}")
         if snapshot.domain:
             loc_parts.append(f"domain=https://{snapshot.domain}/")
         if snapshot.ports:
             loc_parts.append(f"ports={','.join(snapshot.ports[:3])}")
         pinned_memories.append(f"[{primary.label}] Scope anchored: {'; '.join(loc_parts)}.")
+    if len(snapshot.family_members) > 1:
+        pinned_memories.append(f"Multi-repo product family unified: {', '.join(snapshot.family_members[:6])}.")
     if snapshot.key_files:
         pinned_memories.append(f"High-activity files: {', '.join(snapshot.key_files[:6])}.")
-    if snapshot.verified_commands:
-        pinned_memories.append(f"Verified build/test checks: {' ; '.join(snapshot.verified_commands[:4])}.")
+    if all_cmds:
+        pinned_memories.append(f"Verified build/test checks: {' ; '.join(all_cmds[:4])}.")
+    if repo_info.get("recent_commits"):
+        pinned_memories.append(f"Latest git state: {repo_info['recent_commits'][0]}")
     for pit in snapshot.pitfalls[:2]:
-        pinned_memories.append(f"Learned guardrail (resolved/observed error): {pit}")
+        pinned_memories.append(f"Learned guardrail (observed error): {pit}")
     if snapshot.user_prompts:
         pinned_memories.append(f"Active objective: {snapshot.user_prompts[-1][:220]}")
 
-    keywords = []
-    for cand in (bot_id, name.lower(), snapshot.domain.lower(), *(snapshot.entity_counts.keys())):
+    keywords: list[str] = []
+    for cand in (bot_id, name.lower(), snapshot.domain.lower(), *(snapshot.family_members or []), *(snapshot.entity_counts.keys())):
         clean_kw = str(cand or "").strip().lower()
         if len(clean_kw) >= 3 and clean_kw not in keywords:
             keywords.append(clean_kw)
-        if len(keywords) >= 10:
+        if len(keywords) >= 12:
             break
 
     return {
@@ -314,8 +347,9 @@ def synthesize_bot_blueprint(
         "keywords": keywords,
         "system_prompt": "\n".join(prompt_lines),
         "key_files": snapshot.key_files[:6],
-        "verified_commands": snapshot.verified_commands[:5],
+        "verified_commands": all_cmds[:5],
         "guardrails": list(primary.invariants) + snapshot.pitfalls[:2],
-        "pinned_memories": pinned_memories[:6],
+        "pinned_memories": pinned_memories[:7],
+        "repo_enrichment": repo_info if repo_info.get("available") else None,
         "auto_created": True,
     }

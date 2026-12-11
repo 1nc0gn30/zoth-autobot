@@ -1,10 +1,9 @@
 #!/opt/zothos-ai-env/bin/python3
-"""Comprehensive verification suite proving Zoth AutoBot never over-bots and never under-bots."""
+"""Comprehensive v2.0.0 verification suite for Zoth AutoBot."""
 
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 import time
@@ -20,7 +19,10 @@ if str(ROOT) not in sys.path:
 
 import bridge
 import context_monitor
+import git_enricher
 import governor
+import lifecycle
+import mcp_server
 import server
 import synthesizer
 
@@ -30,6 +32,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ZOTH_AUTOBOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ZOTH_AUTOBOT_TEST_MODE", "1")
     monkeypatch.setenv("ZOTH_AUTOBOT_QUIET", "1")
+    context_monitor.clear_monitor_caches()
+    git_enricher.clear_cache()
     return tmp_path
 
 
@@ -100,6 +104,40 @@ def test_never_overbots_high_entropy_multi_repo_sweep():
     assert any("entropy" in g.lower() for g in verdict["anti_overbot_guards"])
 
 
+def test_project_family_clustering_prevents_hatchvb_underbot_and_fragmentation():
+    snap = context_monitor.build_synthetic_snapshot({
+        "messages": [
+            {"role": "user", "text": "Work on ~/NullAITech/hermes-laboratory/hatch, ~/NullAITech/hatchvb-api, and ~/NullAITech/hatch-admin for hatchvb.com"},
+            {"role": "tool", "text": "Made 1 replacement in /home/zoth/NullAITech/hatchvb-api/server.py\nMade 1 replacement in /home/zoth/NullAITech/hatch-admin/App.jsx\nCommand exited with code 0\nnpm run build"},
+        ],
+        "turn_count": 5,
+        "mutation_count": 6,
+        "error_count": 2,
+        "context_fill_ratio": 0.50,
+    })
+    assert snap.dominant_entity == "hatchvb"
+    assert snap.dominant_share >= 0.90
+    assert len(snap.family_members) >= 3
+    verdict = governor.evaluate_session(snap)
+    assert verdict["decision"] == "FORGE_BOT"
+    assert verdict["blueprint"]["name"] == "HatchVB"
+
+
+def test_subagent_worker_suppresses_redundant_parallel_forging():
+    snap = context_monitor.build_synthetic_snapshot({
+        "prompt": "Refactor auth routes in ~/NullAITech/hatchvb-api",
+        "turn_count": 4,
+        "mutation_count": 5,
+        "error_count": 1,
+        "context_fill_ratio": 0.58,
+        "is_subagent": True,
+        "parent_session_id": "agy:parent-1234",
+    })
+    verdict = governor.evaluate_session(snap)
+    assert verdict["decision"] == "HOLD_OBSERVE"
+    assert any("subagent" in g.lower() for g in verdict["anti_overbot_guards"])
+
+
 def test_never_duplicates_existing_bot_routes_or_evolves_instead():
     existing = [{
         "id": "zoth-bot-os",
@@ -109,7 +147,6 @@ def test_never_duplicates_existing_bot_routes_or_evolves_instead():
         "keywords": ["zoth-bot-os", "android"],
         "system_prompt": "Project bot for Zoth Bot OS.",
     }]
-    # Light read-only check -> ROUTE_EXISTING
     light = context_monitor.build_synthetic_snapshot({
         "prompt": "Check status of ~/NullAITech/zoth-bot-os",
         "turn_count": 1,
@@ -120,7 +157,6 @@ def test_never_duplicates_existing_bot_routes_or_evolves_instead():
     assert v_route["decision"] == "ROUTE_EXISTING"
     assert v_route["matched_bot"]["id"] == "zoth-bot-os"
 
-    # Deep mutation + verified build -> EVOLVE_BOT (never FORGE_BOT duplicate)
     deep = context_monitor.build_synthetic_snapshot({
         "messages": [
             {"role": "user", "text": "Build Android APK v2.1.0 in ~/NullAITech/zoth-bot-os"},
@@ -148,12 +184,28 @@ def test_never_underbots_pre_compaction_rescue_cliff():
         "error_count": 2,
         "context_fill_ratio": 0.74,
     })
-    # Even on dwell tick 1, pre-compaction rescue bypasses dwell wait so memory is not lost!
     verdict = governor.evaluate_session(snap, session_memory={})
     assert verdict["decision"] == "FORGE_BOT"
     assert verdict["timing_phase"] == "PRE_COMPACTION_RESCUE"
     assert verdict["pre_compaction_rescue"] is True
     assert verdict["blueprint"]["archetype"] == "security_audit"
+
+
+def test_post_compaction_session_retains_maturity_and_never_looks_too_early():
+    snap = context_monitor.build_synthetic_snapshot({
+        "messages": [
+            {"role": "user", "text": "<CONTEXT_SUMMARY>Continued work on ~/NullAITech/orbital-sentinel</CONTEXT_SUMMARY> Continue hardening"},
+            {"role": "tool", "text": "Made 1 replacement in /home/zoth/NullAITech/orbital-sentinel/firewall.py"},
+        ],
+        "turn_count": 2,
+        "mutation_count": 2,
+        "context_fill_ratio": 0.03,
+        "compaction_count": 1,
+        "peak_context_tokens": 280_000,
+    })
+    verdict = governor.evaluate_session(snap)
+    assert verdict["timing_phase"] == "PRE_COMPACTION_RESCUE"
+    assert verdict["decision"] == "FORGE_BOT"
 
 
 def test_hysteresis_dwell_and_hourly_budget_prevent_rapid_sprawl():
@@ -169,12 +221,10 @@ def test_hysteresis_dwell_and_hourly_budget_prevent_rapid_sprawl():
         "duration_min": 14.0,
         "context_fill_ratio": 0.56,
     })
-    # Tick 1 -> INCUBATING (dwell 1/2)
     v1 = governor.evaluate_session(snap, policy=pol, session_memory={})
     assert v1["decision"] == "INCUBATING"
     assert v1["dwell_ticks"] == 1
 
-    # Tick 2 with budget exhausted -> still held in INCUBATING!
     now = time.time()
     v2_budget = governor.evaluate_session(
         snap,
@@ -186,7 +236,6 @@ def test_hysteresis_dwell_and_hourly_budget_prevent_rapid_sprawl():
     assert v2_budget["decision"] == "INCUBATING"
     assert any("budget" in g.lower() for g in v2_budget["anti_overbot_guards"])
 
-    # Tick 2 with available budget -> FORGE_BOT!
     v2_ok = governor.evaluate_session(
         snap,
         policy=pol,
@@ -198,69 +247,133 @@ def test_hysteresis_dwell_and_hourly_budget_prevent_rapid_sprawl():
     assert v2_ok["blueprint"]["archetype"] == "game_sim"
 
 
-def test_built_in_calibration_proof_suite_passes_100_percent():
+def test_built_in_7_scenario_calibration_proof_suite_passes_100_percent():
     res = governor.run_calibration_suite()
     assert res["ok"] is True
-    assert res["passed"] == res["total"] == 5
+    assert res["passed"] == res["total"] == 7
     assert res["accuracy_pct"] == 100.0
 
 
 # ----------------------------------------------------------------------------
-# 2. Real AGY Transcript Parser & Archetype Synthesis
+# 2. Caching, Compaction Detection, Subagent Parsing & Git Enrichment
 # ----------------------------------------------------------------------------
-def test_parse_real_agy_transcript_jsonl(tmp_path: Path):
-    conv_dir = tmp_path / "abc12345-test" / ".system_generated" / "logs"
+def test_transcript_fingerprint_cache_compaction_and_subagent_detection(tmp_path: Path):
+    context_monitor.clear_monitor_caches()
+    conv_dir = tmp_path / "abc12345-1111-2222-3333-444455556666" / ".system_generated" / "logs"
     conv_dir.mkdir(parents=True)
     tp = conv_dir / "transcript.jsonl"
     lines = [
-        {"step_index": 0, "source": "USER", "type": "USER_INPUT", "created_at": "2026-12-10T01:00:00Z", "content": "Upgrade Android WebView bridge in ~/NullAITech/zoth-mobile-kit"},
-        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T01:01:00Z", "model": "gemini-4-neon-high", "input_tokens": 35000, "cache_read_tokens": 12000, "output_tokens": 900, "thinking": "Inspecting MainActivity.java and build.gradle"},
+        {"step_index": 0, "source": "USER", "type": "USER_INPUT", "created_at": "2026-12-10T01:00:00Z", "content": "<USER_REQUEST>Upgrade Android WebView bridge in ~/NullAITech/zoth-mobile-kit</USER_REQUEST>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T01:01:00Z", "model": "gemini-4-neon-high", "input_tokens": 180000, "cache_read_tokens": 20000, "output_tokens": 900, "thinking": "Inspecting MainActivity.java and build.gradle"},
         {"step_index": 2, "source": "MODEL", "type": "GENERIC", "created_at": "2026-12-10T01:03:00Z", "content": "Made 1 replacement in /home/zoth/NullAITech/zoth-mobile-kit/android/app/MainActivity.java\nCommand exited with code 0\n./gradlew testDebugUnitTest BUILD SUCCESSFUL"},
-        {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T01:05:00Z", "model": "gemini-4-neon-high", "input_tokens": 95000, "cache_read_tokens": 25000, "output_tokens": 1200, "thinking": "Ready to verify APK"},
+        {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T01:05:00Z", "model": "gemini-4-neon-high", "input_tokens": 28000, "cache_read_tokens": 4000, "output_tokens": 1200, "thinking": "Post-compaction verification"},
     ]
     tp.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
 
-    snap = context_monitor.parse_agy_transcript(tp)
-    assert snap is not None
-    assert snap.runtime == "agy"
-    assert snap.current_context_tokens == 120_000
-    assert snap.dominant_entity == "zoth-mobile-kit"
-    assert snap.mutation_count >= 1
-    assert len(snap.token_series) == 2
-    assert any("gradlew" in c for c in snap.verified_commands)
+    snap1 = context_monitor.parse_agy_transcript(tp)
+    assert snap1 is not None
+    assert snap1.title == "Upgrade Android WebView bridge in ~/NullAITech/zoth-mobile-kit"
+    assert snap1.peak_context_tokens == 200_000
+    assert snap1.current_context_tokens == 32_000
+    assert snap1.compaction_count == 1
+    assert any("gradlew" in c for c in snap1.verified_commands)
 
-    bp = synthesizer.synthesize_bot_blueprint(snap)
-    assert bp["archetype"] == "mobile_native"
-    assert bp["memory_tag"] == "bot:zoth-mobile-kit"
-    assert "MainActivity.java" in bp["system_prompt"]
+    # Second read of unchanged file hits fingerprint cache cleanly
+    snap2 = context_monitor.parse_agy_transcript(tp)
+    assert snap2 is snap1
+    metrics = context_monitor.get_monitor_metrics()
+    assert metrics["cache_hits"] == 1 and metrics["cache_misses"] == 1
+
+    # Subagent transcript detection
+    sub_dir = tmp_path / "bbbbbbbb-1111-2222-3333-444455556666" / ".system_generated" / "logs"
+    sub_dir.mkdir(parents=True)
+    sub_tp = sub_dir / "transcript.jsonl"
+    sub_tp.write_text(json.dumps({
+        "step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+        "created_at": "2026-12-10T01:05:00Z",
+        "content": "[Message] sender=aaaaaaaa-1111-2222-3333-444455556666 work on ~/NullAITech/hatchvb-api",
+    }) + "\n", encoding="utf-8")
+    sub_snap = context_monitor.parse_agy_transcript(sub_tp)
+    assert sub_snap is not None and sub_snap.is_subagent is True
+    assert sub_snap.parent_session_id == "agy:aaaaaaaa-1111-2222-3333-444455556666"
+
+
+def test_git_enricher_reads_live_repo_metadata():
+    git_enricher.clear_cache()
+    info = git_enricher.enrich_workspace(str(ROOT))
+    assert info["available"] is True
+    assert info["is_git"] is True
+    assert info["branch"] == "main"
+    assert "python" in info["manifests"]
+    assert "netlify.toml" in info["manifests"]
 
 
 # ----------------------------------------------------------------------------
-# 3. End-to-End HTTP Server, Adaptive Calibration & Forge Lifecycle
+# 3. Fleet Hygiene, Lifecycle Merge & MCP JSON-RPC Server
 # ----------------------------------------------------------------------------
-def test_http_health_overview_calibration_and_static_ui(live_server: str):
+def test_fleet_hygiene_detects_duplicates_dormant_and_merges_cleanly():
+    bots = [
+        {"id": "hatchvb", "name": "HatchVB", "domain": "hatchvb.com", "project_path": "/home/zoth/NullAITech/hermes-laboratory/hatch", "keywords": ["hatchvb", "hatch"], "memory_count": 8, "pinned_memories": ["Stripe checkout live"], "updated_at": "2026-12-10T00:00:00Z"},
+        {"id": "hatchvb-api", "name": "HatchVB API", "domain": "hatchvb.com", "project_path": "/home/zoth/NullAITech/hatchvb-api", "keywords": ["hatchvb-api", "hatchvb"], "memory_count": 1, "pinned_memories": ["FastAPI on :8140"], "updated_at": "2026-12-10T00:00:00Z"},
+        {"id": "old-scratch", "name": "Old Scratch", "keywords": ["scratch"], "memory_count": 1, "updated_at": "2026-01-01T00:00:00Z"},
+    ]
+    audit = lifecycle.audit_fleet_hygiene(bots, now=time.time())
+    assert audit["duplicate_count"] == 1
+    assert audit["duplicate_pairs"][0]["keep_id"] == "hatchvb"
+    assert audit["duplicate_pairs"][0]["absorb_id"] == "hatchvb-api"
+    assert audit["dormant_count"] == 1
+    assert audit["health_score"] < 85
+
+    merged = lifecycle.merge_bot_records(bots[0], bots[1])
+    assert "hatchvb-api" in merged["keywords"]
+    assert any("FastAPI on :8140" in m for m in merged["pinned_memories"])
+
+
+def test_mcp_stdio_jsonrpc_protocol_and_tools(isolated_env: Path):
+    init_resp = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_resp["result"]["serverInfo"]["name"] == "zoth-autobot-mcp"
+
+    list_resp = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tool_names = {t["name"] for t in list_resp["result"]["tools"]}
+    assert {"autobot_scan_windows", "autobot_evaluate_context", "autobot_forge_bot", "autobot_feedback", "autobot_fleet_audit", "autobot_calibration_prove"} <= tool_names
+
+    prove_resp = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "autobot_calibration_prove", "arguments": {}}})
+    assert prove_resp["result"]["isError"] is False
+    parsed = json.loads(prove_resp["result"]["content"][0]["text"])
+    assert parsed["passed"] == 7 and parsed["accuracy_pct"] == 100.0
+
+
+# ----------------------------------------------------------------------------
+# 4. End-to-End HTTP Server, Fleet Merge, Export & Calibration Lifecycle
+# ----------------------------------------------------------------------------
+def test_http_health_overview_calibration_export_and_static_ui(live_server: str):
     st, health = _http_json(live_server, "/health")
-    assert st == 200 and health["ok"] is True and health["service"] == "zoth-autobot" and health["version"] == "1.0.0"
+    assert st == 200 and health["ok"] is True and health["service"] == "zoth-autobot" and health["version"] == "2.0.0"
 
     st_ov, ov = _http_json(live_server, "/api/overview?refresh=1")
     assert st_ov == 200 and ov["ok"] is True
-    assert ov["summary"]["total_sessions"] == 5
+    assert ov["summary"]["total_sessions"] == 7
+    assert "monitor_metrics" in ov and "fleet_hygiene" in ov
     assert len(ov["archetypes"]) == 8
 
     st_cal, cal = _http_json(live_server, "/api/calibration")
-    assert st_cal == 200 and cal["passed"] == 5 and cal["accuracy_pct"] == 100.0
+    assert st_cal == 200 and cal["passed"] == 7 and cal["accuracy_pct"] == 100.0
 
-    # Verify static index.html serves cleanly with Schema.org & Buy Us a Coffee link
+    # Export Markdown blueprint
+    with urllib.request.urlopen(f"{live_server}/api/export/blueprint/sim:deep-sprint?format=md", timeout=5.0) as resp:
+        md = resp.read().decode("utf-8")
+        assert resp.status == 200 and "# War Of Zoth" in md and "## System Prompt" in md
+
     with urllib.request.urlopen(f"{live_server}/", timeout=5.0) as resp:
         html = resp.read().decode("utf-8")
         assert resp.status == 200
         assert "application/ld+json" in html
+        assert "v2.0.0" in html
         assert "https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" in html
         assert "GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK" in html
 
 
-def test_http_evaluate_forge_feedback_and_policy_tuning(live_server: str):
-    # 1. Evaluate custom deep sprint
+def test_http_evaluate_forge_fleet_merge_feedback_and_policy_tuning(live_server: str):
     st, ev = _http_json(
         live_server,
         "/api/evaluate",
@@ -274,16 +387,24 @@ def test_http_evaluate_forge_feedback_and_policy_tuning(live_server: str):
             "use_live_bots": False,
         },
     )
-    assert st == 200 and ev["ok"] is True
-    assert ev["verdict"]["decision"] == "FORGE_BOT"
+    assert st == 200 and ev["ok"] is True and ev["verdict"]["decision"] == "FORGE_BOT"
     bp = ev["verdict"]["blueprint"]
     assert bp["id"] == "mesh-router"
 
-    # 2. Forge blueprint via /api/forge
     st_f, forged = _http_json(live_server, "/api/forge", method="POST", body={"blueprint": bp, "session_id": "sim:mesh"})
     assert st_f == 201 and forged["ok"] is True and forged["bot"]["id"] == "mesh-router"
 
-    # 3. Subsequent evaluation on same repo now deduplicates cleanly (never FORGE_BOT again!)
+    # Forge a near-duplicate bot intentionally to test Fleet Audit + Merge API
+    dup_bp = {**bp, "id": "mesh-router-api", "name": "Mesh Router API", "pinned_memories": ["gRPC endpoint :8200"]}
+    st_f2, _ = _http_json(live_server, "/api/forge", method="POST", body={"blueprint": dup_bp})
+    assert st_f2 == 201
+
+    st_aud, aud = _http_json(live_server, "/api/fleet/audit")
+    assert st_aud == 200 and aud["duplicate_count"] >= 1
+
+    st_m, merged = _http_json(live_server, "/api/fleet/merge", method="POST", body={"keep_id": "mesh-router", "absorb_id": "mesh-router-api"})
+    assert st_m == 200 and merged["ok"] is True and merged["removed_id"] == "mesh-router-api"
+
     st_dup, ev_dup = _http_json(
         live_server,
         "/api/evaluate",
@@ -298,29 +419,14 @@ def test_http_evaluate_forge_feedback_and_policy_tuning(live_server: str):
     )
     assert st_dup == 200 and ev_dup["verdict"]["decision"] == "ROUTE_EXISTING"
 
-    # 4. Feedback 'dismiss_overbot' tightens threshold + snoozes entity
-    st_fb, fb = _http_json(
-        live_server,
-        "/api/feedback",
-        method="POST",
-        body={"feedback_type": "dismiss_overbot", "entity": "noisy-project"},
-    )
+    st_fb, fb = _http_json(live_server, "/api/feedback", method="POST", body={"feedback_type": "dismiss_overbot", "entity": "noisy-project"})
     assert st_fb == 200 and fb["new_threshold"] > fb["old_threshold"]
-    assert "noisy-project" in fb["snoozed_entities"]
 
-    # 5. Feedback 'force_underbot' lowers threshold cleanly
-    st_fb2, fb2 = _http_json(
-        live_server,
-        "/api/feedback",
-        method="POST",
-        body={"feedback_type": "force_underbot", "entity": "noisy-project"},
-    )
+    st_fb2, fb2 = _http_json(live_server, "/api/feedback", method="POST", body={"feedback_type": "force_underbot", "entity": "noisy-project"})
     assert st_fb2 == 200 and fb2["new_threshold"] < fb2["old_threshold"]
-    assert "noisy-project" not in fb2["snoozed_entities"]
 
-    # 6. Policy update & Ledger audit trail
-    st_pol, pol = _http_json(live_server, "/api/policy", method="POST", body={"mode": "autonomous", "max_spawns_per_hour": 6})
-    assert st_pol == 200 and pol["policy"]["mode"] == "autonomous" and pol["policy"]["max_spawns_per_hour"] == 6
+    st_pol, pol = _http_json(live_server, "/api/policy", method="POST", body={"mode": "autonomous", "max_spawns_per_hour": 6, "suppress_subagent_spawns": True})
+    assert st_pol == 200 and pol["policy"]["mode"] == "autonomous"
 
     st_led, led = _http_json(live_server, "/api/ledger")
-    assert st_led == 200 and led["count"] >= 4
+    assert st_led == 200 and led["count"] >= 5

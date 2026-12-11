@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 DEFAULT_PORT = 8192
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +38,7 @@ if str(BASE_DIR) not in sys.path:
 import bridge
 import context_monitor
 import governor
+import lifecycle
 import synthesizer
 
 PUBLIC_DIR = BASE_DIR / "public"
@@ -125,11 +126,11 @@ class AutoBotEngine:
         else:
             snapshots = context_monitor.scan_all_live_sessions(agy_limit=agy_limit, hermes_limit=hermes_limit)
 
-        # Compute real cross-session recurrence across scanned sessions
+        # Compute real cross-session recurrence across top-level sessions (exclude subagent double-counting)
         recurrence = Counter(
             synthesizer.slugify(s.dominant_entity)
             for s in snapshots
-            if s.dominant_entity and s.dominant_share >= 0.45
+            if s.dominant_entity and s.dominant_share >= 0.45 and not s.is_subagent
         )
 
         now_ts = time.time()
@@ -238,7 +239,9 @@ class AutoBotEngine:
         bots_info = bridge.get_unified_bots()
         counts = dict(Counter(v["decision"] for v in verdicts))
         active_count = sum(1 for v in verdicts if v.get("is_active"))
+        subagent_count = sum(1 for v in verdicts if v.get("is_subagent"))
         rescue_count = sum(1 for v in verdicts if v.get("pre_compaction_rescue"))
+        hygiene = lifecycle.audit_fleet_hygiene(bots_info["bots"])
         return {
             "ok": True,
             "service": "zoth-autobot",
@@ -246,9 +249,12 @@ class AutoBotEngine:
             "port": int(os.environ.get("ZOTH_AUTOBOT_PORT", str(DEFAULT_PORT))),
             "scan_count": self._scan_count,
             "last_scan_ts": round(self._last_scan_ts, 2),
+            "monitor_metrics": context_monitor.get_monitor_metrics(),
+            "fleet_hygiene": hygiene,
             "summary": {
                 "total_sessions": len(verdicts),
                 "active_sessions": active_count,
+                "subagent_sessions": subagent_count,
                 "pre_compaction_rescues": rescue_count,
                 "forge_ready": counts.get("FORGE_BOT", 0),
                 "evolve_ready": counts.get("EVOLVE_BOT", 0),
@@ -256,6 +262,7 @@ class AutoBotEngine:
                 "route_existing": counts.get("ROUTE_EXISTING", 0),
                 "hold_observe": counts.get("HOLD_OBSERVE", 0),
                 "unified_bots": bots_info["count"],
+                "fleet_health_score": hygiene["health_score"],
                 "bot_os_online": bots_info["bot_os_online"],
             },
             "policy": state["policy"],
@@ -422,6 +429,46 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             self._send_json(bridge.get_unified_bots())
             return
 
+        if path == "/api/fleet/audit":
+            bots = bridge.get_unified_bots()["bots"]
+            self._send_json(lifecycle.audit_fleet_hygiene(bots))
+            return
+
+        if path.startswith("/api/export/blueprint/"):
+            sid = urllib.parse.unquote(path[len("/api/export/blueprint/"):])
+            fmt = qs.get("format", ["md"])[0].lower()
+            found = ENGINE.get_session(sid)
+            bp = found.get("blueprint") if found else None
+            if not bp:
+                self._send_json({"ok": False, "error": "blueprint_not_found", "session_id": sid}, HTTPStatus.NOT_FOUND)
+                return
+            if fmt == "json":
+                self._send_json({"ok": True, "session_id": sid, "blueprint": bp})
+                return
+            md_lines = [
+                f"# {bp['name']} (`{bp['memory_tag']}`)",
+                "",
+                f"- **Archetype:** {bp['role_title']} ({round((bp.get('archetype_confidence') or 0.7) * 100)}%)",
+                f"- **Default Engine / Model:** `{bp['default_engine']}` / `{bp['default_model']}`",
+                f"- **Workspace:** `{bp.get('project_path') or 'n/a'}`",
+                f"- **Domain:** `{bp.get('domain') or 'n/a'}`",
+                "",
+                "## System Prompt",
+                "```text",
+                bp.get("system_prompt", ""),
+                "```",
+                "",
+                "## Distilled Pinned Memories",
+                *[f"- {m}" for m in (bp.get("pinned_memories") or [])],
+                "",
+                "## Verified Command Gates",
+                *[f"- `{c}`" for c in (bp.get("verified_commands") or [])],
+            ]
+            raw = ("\n".join(md_lines) + "\n").encode("utf-8")
+            self._send_headers(int(HTTPStatus.OK), "text/markdown; charset=utf-8", len(raw))
+            self.wfile.write(raw)
+            return
+
         if path == "/api/policy":
             state = bridge.load_state()
             self._send_json({"ok": True, "policy": state["policy"], "calibration": state["calibration"], "snoozed_entities": state["snoozed_entities"]})
@@ -545,6 +592,19 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 return
             ENGINE.scan_and_evaluate(allow_autonomous=False)
             self._send_json(res)
+            return
+
+        if path == "/api/fleet/merge":
+            keep_id = str(body.get("keep_id") or "").strip()
+            absorb_id = str(body.get("absorb_id") or "").strip()
+            try:
+                res = bridge.consolidate_duplicate_bots(keep_id, absorb_id)
+                ENGINE.scan_and_evaluate(allow_autonomous=False)
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": "invalid_merge", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except KeyError as exc:
+                self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
             return
 
         if path == "/api/scan":
