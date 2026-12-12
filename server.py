@@ -950,7 +950,7 @@ class AutoBotHandler(BaseHTTPRequestHandler):
     def _dispatch_get(self, *, head_only: bool = False) -> None:
         try:
             parsed = urllib.parse.urlparse(self.path)
-            if "\x00" in parsed.path:
+            if "\x00" in parsed.path or "\x00" in urllib.parse.unquote(parsed.path):
                 self._send_json({"ok": False, "error": "bad_path"}, HTTPStatus.BAD_REQUEST, head_only=head_only)
                 return
             path = parsed.path.rstrip("/") or "/"

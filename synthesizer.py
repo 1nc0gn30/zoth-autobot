@@ -352,8 +352,12 @@ def _select_engine_and_model(
 
     # Avoid routing a >160k token session to a model with a smaller configured compaction ceiling
     peak_tok = max(int(snapshot.current_context_tokens or 0), int(snapshot.peak_context_tokens or 0))
-    if peak_tok > 160_000 and "claude" in model.lower():
-        model = "gemini-4-neon-high"
+    if not env_model:
+        if peak_tok > 200_000:
+            engine = "agy"
+            model = "gemini-4-neon-xhigh"
+        elif peak_tok > 160_000 and ("claude" in model.lower() or "flash" in model.lower()):
+            model = "gemini-4-neon-high"
     return engine, model
 
 

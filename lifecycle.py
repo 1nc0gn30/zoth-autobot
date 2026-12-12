@@ -37,6 +37,8 @@ def _as_list(val: Any) -> list[Any]:
         return val
     if isinstance(val, tuple):
         return list(val)
+    if isinstance(val, str) and val.strip():
+        return [val.strip()]
     return []
 
 
