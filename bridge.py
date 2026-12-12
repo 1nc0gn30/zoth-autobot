@@ -1,31 +1,42 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot — Persistent Governor State, Decision Ledger & Zoth Bot OS Bridge.
+Zoth AutoBot v2.4.0 — Persistent Governor State, Decision Ledger,
+Zoth Bot OS (:8190) & Chronicle Vault (:8161) Bridge.
 
-Maintains:
-  - Atomic governor state (policy, dwell hysteresis memory, snoozed entities,
-    spawn timestamps, calibration metrics, locally forged bot catalog).
-  - Append-only JSONL decision ledger (data/ledger.jsonl).
-  - Live HTTP bridge to Zoth Bot OS (:8190/api/bots) so every forged or evolved
-    bot automatically syncs to desktop Command Deck and Android APK!
+Hardening upgrades in v2.4.0:
+  - Inter-process fcntl.flock + fsync() atomic writes with automatic tmp cleanup.
+  - Key-scoped atomic patch helpers (update_policy, commit_scan_memory) eliminating
+    lost-update TOCTOU races between background scans, HTTP POSTs, CLI, and MCP.
+  - Fast EOF tail-reading & 5 MiB rotation for ledger.jsonl + collision-free event IDs.
+  - Non-destructive EVOLVE_BOT local/remote merging, safe remote memory migration before
+    DELETE on fleet consolidation, and accurate Bot OS sync/memory telemetry.
+  - Chronicle Vault circuit-breaker only trips on network/5xx (never 4xx), accurate
+    vault_online reporting even with empty handoffs, HTTP(S) scheme + 1 MiB read caps,
+    and in-place refreshable Vault guardrail blocks.
+  - Symmetric bounded feedback calibration with proportional hysteresis scaling.
 """
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import fcntl
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from governor import GovernorPolicy
 import lifecycle
-from synthesizer import slugify
+from synthesizer import sanitize_prompt_fragment, slugify, strict_slugify
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -38,10 +49,21 @@ BOT_OS_FETCH_TTL_SEC = 10.0
 
 _VAULT_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 _VAULT_OFFLINE_UNTIL: dict[str, float] = {}
+_VAULT_HEALTH_CACHE: dict[str, tuple[float, bool]] = {}
 VAULT_RECALL_TTL_SEC = 45.0
 VAULT_OFFLINE_TTL_SEC = 10.0
 VAULT_RECALL_TIMEOUT_SEC = 1.0
 VAULT_CACHE_MAX_ENTRIES = 64
+
+MAX_HTTP_RESPONSE_BYTES = 1_048_576
+MAX_HTTP_ERROR_BYTES = 262_144
+MAX_LEDGER_BYTES = 5 * 1024 * 1024
+LEDGER_ROTATE_KEEP_LINES = 1500
+MAX_FORGED_SESSIONS = 200
+MAX_SNOOZE_MINUTES = 10_080  # 7 days
+
+_VAULT_GUARD_START = "Chronicle Vault Continuity Guardrails:"
+_VAULT_GUARD_END = "End Chronicle Vault Continuity Guardrails."
 
 
 def _bot_os_base_url() -> str:
@@ -50,6 +72,24 @@ def _bot_os_base_url() -> str:
 
 def _vault_base_url() -> str:
     return os.environ.get("ZOTH_VAULT_URL", VAULT_BASE_URL).rstrip("/")
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def invalidate_bot_os_cache() -> None:
@@ -62,6 +102,7 @@ def invalidate_vault_cache() -> None:
     with _LOCK:
         _VAULT_CACHE.clear()
         _VAULT_OFFLINE_UNTIL.clear()
+        _VAULT_HEALTH_CACHE.clear()
 
 
 def _now_iso() -> str:
@@ -83,9 +124,27 @@ def _ledger_file() -> Path:
     return get_data_dir() / "ledger.jsonl"
 
 
+def _lock_file() -> Path:
+    return get_data_dir() / ".state.lock"
+
+
+@contextlib.contextmanager
+def _state_file_lock() -> Iterator[None]:
+    """Serialize state & ledger I/O across both threads and OS processes."""
+    with _LOCK:
+        lf = _lock_file()
+        lf.parent.mkdir(parents=True, exist_ok=True)
+        with lf.open("a+b") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 def _default_state() -> dict[str, Any]:
     return {
-        "version": 1,
+        "version": 2,
         "policy": GovernorPolicy().to_dict(),
         "session_memory": {},
         "snoozed_entities": {},
@@ -99,64 +158,217 @@ def _default_state() -> dict[str, Any]:
             "evolved": 0,
             "routed_existing": 0,
             "threshold_adjustments": 0,
+            "per_runtime": {},
         },
         "updated_at": _now_iso(),
     }
 
 
-def load_state() -> dict[str, Any]:
-    with _LOCK:
-        path = _state_file()
-        if not path.is_file():
+def _prune_state_in_place(state: dict[str, Any], *, now_ts: float | None = None) -> None:
+    t_now = now_ts if now_ts is not None else time.time()
+    # Prune expired snoozed_entities so stale chips never linger
+    raw_snoozes = state.get("snoozed_entities")
+    if isinstance(raw_snoozes, dict):
+        state["snoozed_entities"] = {
+            k: round(float(v), 1)
+            for k, v in raw_snoozes.items()
+            if k and isinstance(v, (int, float)) and float(v) > t_now
+        }
+    else:
+        state["snoozed_entities"] = {}
+
+    # Prune spawns older than 2h or in the future
+    raw_spawns = state.get("recent_spawn_timestamps")
+    if isinstance(raw_spawns, list):
+        state["recent_spawn_timestamps"] = [
+            float(ts) for ts in raw_spawns
+            if isinstance(ts, (int, float)) and 0.0 <= (t_now - float(ts)) <= 7200.0
+        ][-30:]
+    else:
+        state["recent_spawn_timestamps"] = []
+
+    # Cap forged_sessions to latest MAX_FORGED_SESSIONS
+    raw_forged = state.get("forged_sessions")
+    if isinstance(raw_forged, dict) and len(raw_forged) > MAX_FORGED_SESSIONS:
+        ordered = sorted(
+            raw_forged.items(),
+            key=lambda kv: str((kv[1] or {}).get("at") if isinstance(kv[1], dict) else ""),
+            reverse=True,
+        )[:MAX_FORGED_SESSIONS]
+        state["forged_sessions"] = dict(ordered)
+
+
+def _load_state_unlocked() -> dict[str, Any]:
+    path = _state_file()
+    if not path.is_file():
+        return _default_state()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
             return _default_state()
+        merged = _default_state()
+        merged.update(raw)
+        merged["policy"] = GovernorPolicy.from_dict(raw.get("policy")).to_dict()
+        if not isinstance(merged.get("calibration"), dict):
+            merged["calibration"] = _default_state()["calibration"]
+        _prune_state_in_place(merged)
+        return merged
+    except Exception:
+        return _default_state()
+
+
+def _save_state_unlocked(state: dict[str, Any]) -> None:
+    path = _state_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _prune_state_in_place(state)
+    state["updated_at"] = _now_iso()
+    tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        payload = json.dumps(state, indent=2, ensure_ascii=False) + "\n"
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except Exception:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return _default_state()
-            merged = _default_state()
-            merged.update(raw)
-            merged["policy"] = GovernorPolicy.from_dict(raw.get("policy")).to_dict()
-            return merged
+            tmp.unlink(missing_ok=True)
         except Exception:
-            return _default_state()
+            pass
+        raise
+
+
+def load_state() -> dict[str, Any]:
+    with _state_file_lock():
+        return _load_state_unlocked()
 
 
 def save_state(state: dict[str, Any]) -> None:
-    with _LOCK:
-        path = _state_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        state["updated_at"] = _now_iso()
-        tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
-        tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+    with _state_file_lock():
+        _save_state_unlocked(state)
+
+
+def update_policy(patch: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Atomically validate and merge a policy patch without clobbering concurrent state."""
+    validated = GovernorPolicy.validate_patch(patch)
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        old_pol = dict(state.get("policy") or GovernorPolicy().to_dict())
+        new_pol = GovernorPolicy.from_dict({**old_pol, **validated}).to_dict()
+        state["policy"] = new_pol
+        _save_state_unlocked(state)
+    return old_pol, new_pol
+
+
+def commit_scan_memory(
+    session_mem_updates: dict[str, dict[str, Any]],
+    *,
+    pruned_keep_ids: set[str] | None = None,
+    forged_session_updates: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """
+    Atomically merge ONLY scan-owned session_memory (and optional forged_sessions)
+    onto the freshest on-disk state. Never overwrites concurrent policy, local_bots,
+    calibration, or snoozed_entities updates. Returns True if disk was written.
+    """
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        cur_mem = dict(state.get("session_memory") or {})
+        dirty = False
+
+        for sid, next_rec in (session_mem_updates or {}).items():
+            prev_rec = cur_mem.get(sid) if isinstance(cur_mem.get(sid), dict) else None
+            if (
+                prev_rec is None
+                or prev_rec.get("decision") != next_rec.get("decision")
+                or prev_rec.get("dominant_entity") != next_rec.get("dominant_entity")
+                or prev_rec.get("dwell_ticks") != next_rec.get("dwell_ticks")
+                or abs(float(prev_rec.get("composite_score") or 0.0) - float(next_rec.get("composite_score") or 0.0)) >= 0.01
+            ):
+                cur_mem[sid] = next_rec
+                dirty = True
+
+        if pruned_keep_ids is not None and len(cur_mem) > 60:
+            filtered = {k: v for k, v in cur_mem.items() if k in pruned_keep_ids}
+            if len(filtered) != len(cur_mem):
+                cur_mem = filtered
+                dirty = True
+
+        if forged_session_updates:
+            fs = dict(state.get("forged_sessions") or {})
+            for sid, info in forged_session_updates.items():
+                if fs.get(sid) != info:
+                    fs[sid] = info
+                    dirty = True
+            state["forged_sessions"] = fs
+
+        if dirty:
+            state["session_memory"] = cur_mem
+            _save_state_unlocked(state)
+        return dirty
 
 
 def append_ledger(entry: dict[str, Any]) -> dict[str, Any]:
     rec = {
-        "id": f"ev_{int(time.time() * 1000)}",
+        "id": f"ev_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
         "ts": round(time.time(), 2),
         "created_at": _now_iso(),
         **entry,
     }
-    with _LOCK:
+    line = json.dumps(rec, ensure_ascii=False) + "\n"
+    with _state_file_lock():
         path = _ledger_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.write(line)
+            fh.flush()
+        # Auto-rotate when ledger grows past 5 MiB
+        try:
+            if path.stat().st_size > MAX_LEDGER_BYTES:
+                tail_lines = _tail_lines(path, LEDGER_ROTATE_KEEP_LINES)
+                tmp = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+                with tmp.open("w", encoding="utf-8") as tfh:
+                    tfh.write("\n".join(tail_lines) + ("\n" if tail_lines else ""))
+                    tfh.flush()
+                    os.fsync(tfh.fileno())
+                os.replace(tmp, path)
+        except Exception:
+            pass
     return rec
 
 
+def _tail_lines(path: Path, count: int) -> list[str]:
+    """Read the last `count` lines efficiently by seeking backwards from EOF."""
+    if not path.is_file() or count <= 0:
+        return []
+    chunk_size = 16384
+    data = b""
+    with path.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        while pos > 0 and data.count(b"\n") <= count + 1:
+            read_sz = min(chunk_size, pos)
+            pos -= read_sz
+            fh.seek(pos)
+            data = fh.read(read_sz) + data
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-count:]
+
+
 def read_ledger(limit: int = 40) -> list[dict[str, Any]]:
-    with _LOCK:
+    capped = max(1, min(200, int(limit or 40)))
+    with _state_file_lock():
         path = _ledger_file()
         if not path.is_file():
             return []
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = _tail_lines(path, capped + 8)
         except Exception:
             return []
     out: list[dict[str, Any]] = []
-    for ln in reversed(lines[-max(1, min(200, limit)):]):
+    for ln in reversed(lines):
+        if len(out) >= capped:
+            break
         try:
             obj = json.loads(ln)
             if isinstance(obj, dict):
@@ -166,7 +378,16 @@ def read_ledger(limit: int = 40) -> list[dict[str, Any]]:
     return out
 
 
-def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 2.5) -> tuple[int, dict[str, Any]]:
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    timeout: float = 2.5,
+) -> tuple[int, dict[str, Any]]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        return 0, {"ok": False, "error": f"Disallowed URL scheme: {parsed.scheme}"}
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -174,12 +395,19 @@ def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = N
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return resp.status, json.loads(raw) if raw.strip() else {}
+            raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_HTTP_RESPONSE_BYTES:
+                return resp.status, {"ok": False, "error": "Upstream response exceeded 1 MiB limit"}
+            txt = raw.decode("utf-8", errors="replace").strip()
+            if not txt:
+                return resp.status, {}
+            obj = json.loads(txt)
+            return resp.status, obj if isinstance(obj, dict) else {"data": obj}
     except urllib.error.HTTPError as exc:
         try:
-            raw = exc.read().decode("utf-8", errors="replace")
-            return exc.code, json.loads(raw) if raw.strip() else {"ok": False, "error": str(exc)}
+            raw = exc.read(MAX_HTTP_ERROR_BYTES).decode("utf-8", errors="replace").strip()
+            obj = json.loads(raw) if raw else {"ok": False, "error": str(exc)}
+            return exc.code, obj if isinstance(obj, dict) else {"ok": False, "data": obj}
         except Exception:
             return exc.code, {"ok": False, "error": str(exc)}
     except Exception as exc:
@@ -242,7 +470,7 @@ def _compact_vault_payload(
             "severity": str(item.get("severity") or "medium").lower(),
             "status": str(item.get("status") or "open").lower(),
             "timestamp_iso": str(item.get("timestamp_iso") or ""),
-            "match_score": int(item.get("match_score") or 0),
+            "match_score": _safe_int(item.get("match_score"), 0),
         })
 
     raw_alerts = raw.get("repetition_alerts")
@@ -270,9 +498,9 @@ def _compact_vault_payload(
             "project": str(item.get("project") or ""),
             "title": str(item.get("title") or "")[:120],
             "outcome_status": str(item.get("outcome_status") or ""),
-            "friction_score": float(item.get("friction_score") or 0.0),
+            "friction_score": _safe_float(item.get("friction_score"), 0.0),
             "started_iso": str(item.get("started_iso") or ""),
-            "relevance": float(item.get("relevance") or 0.0),
+            "relevance": _safe_float(item.get("relevance"), 0.0),
         })
 
     raw_ideas = raw.get("innovation_ideas")
@@ -322,6 +550,32 @@ def _compact_vault_payload(
     }
 
 
+def check_vault_online(*, force: bool = False) -> bool:
+    """Lightweight TTL-cached health check so vault_online is accurate even when handoffs == []."""
+    vault_url = _vault_base_url()
+    if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1" and not os.environ.get("ZOTH_VAULT_URL"):
+        return False
+    now_ts = time.time()
+    if not force:
+        with _LOCK:
+            if float(_VAULT_OFFLINE_UNTIL.get(vault_url, 0.0)) > now_ts:
+                return False
+            hit = _VAULT_HEALTH_CACHE.get(vault_url)
+            if hit:
+                ttl = VAULT_RECALL_TTL_SEC if hit[1] else VAULT_OFFLINE_TTL_SEC
+                if (now_ts - hit[0]) < ttl:
+                    return hit[1]
+    code, payload = _http_json(f"{vault_url}/health", method="GET", timeout=0.6)
+    online = code == 200 and isinstance(payload, dict)
+    with _LOCK:
+        _VAULT_HEALTH_CACHE[vault_url] = (now_ts, online)
+        if online:
+            _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
+        elif code == 0 or code >= 500:
+            _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
+    return online
+
+
 def fetch_vault_continuity(
     query: str,
     *,
@@ -332,7 +586,7 @@ def fetch_vault_continuity(
     """
     TTL-cached, graceful-fallback Chronicle Vault (:8161) continuity recall bridge.
     Strictly caps HTTP timeout at <= 1.0s and uses a short offline circuit-breaker
-    so AutoBot operates seamlessly even when Chronicle Vault is offline.
+    (tripped only on network/5xx errors, never 4xx) so AutoBot stays resilient.
     """
     q = (query or "").strip()
     proj = (project or "").strip()
@@ -352,7 +606,7 @@ def fetch_vault_continuity(
                 age = now_ts - float(entry["fetched_at"])
                 ttl = VAULT_RECALL_TTL_SEC if entry["data"].get("vault_online") else VAULT_OFFLINE_TTL_SEC
                 if age < ttl:
-                    out = dict(entry["data"])
+                    out = copy.deepcopy(entry["data"])
                     out["cached"] = True
                     out["cache_age_sec"] = round(age, 2)
                     return out
@@ -390,20 +644,24 @@ def fetch_vault_continuity(
         )
         with _LOCK:
             _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
+            _VAULT_HEALTH_CACHE[vault_url] = (now_ts, True)
             if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
                 oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
                 _VAULT_CACHE.pop(oldest_key, None)
-            _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": dict(result)}
+            _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(result)}
         return result
 
     err_msg = str(payload.get("error") or f"http_{code}") if isinstance(payload, dict) else f"http_{code}"
     fallback = _empty_vault_continuity(q, proj, vault_url, error=err_msg)
     with _LOCK:
-        _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
+        # Only trip host-wide offline circuit-breaker on network/timeout (0) or 5xx — never 4xx
+        if code == 0 or code >= 500:
+            _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
+            _VAULT_HEALTH_CACHE[vault_url] = (now_ts, False)
         if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
             oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
             _VAULT_CACHE.pop(oldest_key, None)
-        _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": dict(fallback)}
+        _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(fallback)}
     return fallback
 
 
@@ -414,7 +672,7 @@ def enrich_handoffs_with_vault(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Attach compact Chronicle Vault open loops & breakage warnings to cross-agent handoffs."""
     if not handoffs:
-        return [], False
+        return [], check_vault_online(force=force)
     enriched: list[dict[str, Any]] = []
     any_online = False
     for h in handoffs:
@@ -441,6 +699,25 @@ def enrich_handoffs_with_vault(
     return enriched, any_online
 
 
+def _upsert_vault_guardrail_block(prompt: str, warning_lines: list[str]) -> str:
+    clean_lines = [sanitize_prompt_fragment(ln, max_len=220, untrusted=True) for ln in warning_lines[:3]]
+    clean_lines = [ln for ln in clean_lines if ln]
+    if not clean_lines:
+        return prompt
+    guard_block = "\n".join([
+        _VAULT_GUARD_START,
+        *[f"- {ln}" for ln in clean_lines],
+        _VAULT_GUARD_END,
+    ])
+    cur = str(prompt or "").rstrip()
+    if _VAULT_GUARD_START in cur:
+        pattern = re.compile(
+            re.escape(_VAULT_GUARD_START) + r"[\s\S]*?(?:" + re.escape(_VAULT_GUARD_END) + r"|$)"
+        )
+        return pattern.sub(guard_block, cur, count=1).rstrip()
+    return f"{cur}\n{guard_block}" if cur else guard_block
+
+
 def enrich_blueprint_with_vault(
     blueprint: dict[str, Any],
     *,
@@ -448,30 +725,25 @@ def enrich_blueprint_with_vault(
     force: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """
-    Idempotently enrich a forged or evolved bot blueprint's system_prompt and pinned_memories
-    with matching open Chronicle Vault continuity loops & breakage warnings.
+    Idempotently enrich (and refresh in-place on evolve) a forged or evolved bot blueprint's
+    system_prompt and pinned_memories with matching Chronicle Vault continuity warnings.
     """
     bp = dict(blueprint)
-    bp_id = slugify(str(bp.get("id") or bp.get("name") or ""))
+    bp_id = strict_slugify(str(bp.get("id") or bp.get("name") or "")) or slugify(str(bp.get("name") or ""))
     name = str(bp.get("name") or "").strip()
     domain = str(bp.get("domain") or "").strip()
     repo_tail = Path(str(bp.get("project_path") or "")).name if bp.get("project_path") else ""
     q = " ".join(part for part in dict.fromkeys([name, bp_id, repo_tail, domain]) if part).strip()
 
     vc = continuity if isinstance(continuity, dict) else fetch_vault_continuity(q, project=bp_id, force=force)
-    warning_lines = list(vc.get("warning_lines") or [])[:3]
+    warning_lines = [
+        sanitize_prompt_fragment(ln, max_len=220, untrusted=True)
+        for ln in list(vc.get("warning_lines") or [])[:3]
+    ]
+    warning_lines = [ln for ln in warning_lines if ln]
 
     if vc.get("vault_online") and warning_lines:
-        cur_prompt = str(bp.get("system_prompt") or "").rstrip()
-        marker = "Chronicle Vault Continuity Guardrails:"
-        if marker not in cur_prompt:
-            guard_block = "\n".join(
-                [
-                    marker,
-                    *[f"- {line}" for line in warning_lines],
-                ]
-            )
-            bp["system_prompt"] = f"{cur_prompt}\n{guard_block}" if cur_prompt else guard_block
+        bp["system_prompt"] = _upsert_vault_guardrail_block(str(bp.get("system_prompt") or ""), warning_lines)
 
         pinned = list(bp.get("pinned_memories") or [])
         existing_lower = " ".join(str(m).lower() for m in pinned)
@@ -480,7 +752,7 @@ def enrich_blueprint_with_vault(
             if line[:48].lower() not in existing_lower:
                 pinned.append(mem_entry)
                 existing_lower += " " + mem_entry.lower()
-        bp["pinned_memories"] = pinned[:9]
+        bp["pinned_memories"] = pinned[:12]
 
     bp["vault_continuity"] = {
         "vault_online": bool(vc.get("vault_online")),
@@ -494,45 +766,158 @@ def enrich_blueprint_with_vault(
 
 def fetch_bot_os_bots(*, force: bool = False) -> tuple[bool, list[dict[str, Any]]]:
     """Fetch live bots from Zoth Bot OS (:8190/api/bots) with 10s TTL caching."""
-    if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1":
+    if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1" and not os.environ.get("ZOTH_BOT_OS_URL"):
         return False, []
     now_ts = time.time()
     if not force:
         with _LOCK:
             if _BOT_OS_CACHE["fetched_at"] > 0 and (now_ts - float(_BOT_OS_CACHE["fetched_at"])) < BOT_OS_FETCH_TTL_SEC:
-                return bool(_BOT_OS_CACHE["online"]), list(_BOT_OS_CACHE["bots"])
+                return bool(_BOT_OS_CACHE["online"]), copy.deepcopy(_BOT_OS_CACHE["bots"])
     code, payload = _http_json(f"{_bot_os_base_url()}/api/bots", timeout=1.8)
-    online = code == 200 and isinstance(payload.get("bots"), list)
+    online = code == 200 and isinstance(payload, dict) and isinstance(payload.get("bots"), list)
     bots = [b for b in payload["bots"] if isinstance(b, dict)] if online else []
     with _LOCK:
         _BOT_OS_CACHE["fetched_at"] = now_ts
         _BOT_OS_CACHE["online"] = online
-        _BOT_OS_CACHE["bots"] = list(bots)
+        _BOT_OS_CACHE["bots"] = copy.deepcopy(bots)
     return online, bots
 
 
+def _fetch_remote_bot_detail(bot_id: str) -> dict[str, Any] | None:
+    """Fetch a single remote bot's full detail including its memories from Zoth Bot OS."""
+    if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1" and not os.environ.get("ZOTH_BOT_OS_URL"):
+        return None
+    code, payload = _http_json(
+        f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(bot_id, safe='')}",
+        method="GET",
+        timeout=1.8,
+    )
+    if code == 200 and isinstance(payload, dict):
+        bot = payload.get("bot") if isinstance(payload.get("bot"), dict) else payload
+        if isinstance(bot, dict):
+            # Normalize Bot OS `memories` objects into `pinned_memories` strings
+            raw_mems = bot.get("memories") or payload.get("memories") or []
+            if isinstance(raw_mems, list) and not bot.get("pinned_memories"):
+                extracted: list[str] = []
+                for m in raw_mems:
+                    if isinstance(m, dict) and m.get("content"):
+                        extracted.append(str(m["content"]).strip())
+                    elif isinstance(m, str) and m.strip():
+                        extracted.append(m.strip())
+                if extracted:
+                    bot = {**bot, "pinned_memories": extracted}
+            return bot
+    return None
+
+
 def get_unified_bots(*, force_refresh: bool = False) -> dict[str, Any]:
-    """Merge live Zoth Bot OS bots + local AutoBot catalog (deduplicated by slug)."""
+    """Merge live Zoth Bot OS bots + local AutoBot catalog (deduplicated by strict slug)."""
     state = load_state()
     bot_os_online, remote_bots = fetch_bot_os_bots(force=force_refresh)
     merged: dict[str, dict[str, Any]] = {}
     for b in remote_bots:
-        bid = slugify(str(b.get("id") or b.get("name") or ""))
+        bid = strict_slugify(str(b.get("id") or b.get("name") or ""))
+        if not bid:
+            continue
         merged[bid] = {**b, "id": bid, "source": "zoth-bot-os"}
     for bid, b in (state.get("local_bots") or {}).items():
         if isinstance(b, dict):
-            if bid in merged:
-                merged[bid] = {**b, **merged[bid], "archetype_label": b.get("archetype_label") or merged[bid].get("archetype_label"), "synced_to_bot_os": True}
+            clean_bid = strict_slugify(str(bid))
+            if not clean_bid:
+                continue
+            if clean_bid in merged:
+                merged[clean_bid] = {
+                    **b,
+                    **merged[clean_bid],
+                    "archetype_label": b.get("archetype_label") or merged[clean_bid].get("archetype_label"),
+                    "synced_to_bot_os": True,
+                }
             else:
-                merged[bid] = {**b, "id": bid, "source": "zoth-autobot", "synced_to_bot_os": False}
+                merged[clean_bid] = {**b, "id": clean_bid, "source": "zoth-autobot", "synced_to_bot_os": False}
     bots_list = sorted(merged.values(), key=lambda x: str(x.get("updated_at") or x.get("created_at") or ""), reverse=True)
     return {
         "ok": True,
         "bot_os_online": bot_os_online,
-        "bot_os_url": BOT_OS_BASE_URL,
+        "bot_os_url": _bot_os_base_url(),
         "count": len(bots_list),
         "bots": bots_list,
     }
+
+
+def _merge_unique_str_list(*lists: Any, max_items: int = 14) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for src in lists:
+        if not isinstance(src, (list, tuple)):
+            continue
+        for item in src:
+            clean = str(item or "").strip()
+            low = re.sub(r"\s+", " ", clean.lower())
+            if clean and low not in seen:
+                seen.add(low)
+                out.append(clean)
+            if len(out) >= max_items:
+                return out
+    return out
+
+
+def _sync_bot_to_bot_os(
+    bot_id: str,
+    record: dict[str, Any],
+    *,
+    action: str,
+    memories_to_push: list[str],
+) -> tuple[bool, dict[str, Any], str, int, int]:
+    """Push forged or evolved bot safely to Zoth Bot OS (:8190), preserving customized remote metadata on EVOLVE_BOT."""
+    bot_os_url = _bot_os_base_url()
+    if action == "EVOLVE_BOT":
+        # Non-destructive upsert: omit empty metadata keys so Bot OS doesn't wipe customized domain/path/prompt
+        payload: dict[str, Any] = {
+            "id": bot_id,
+            "name": record.get("name"),
+            "keywords": record.get("keywords", []),
+        }
+        for key in ("tagline", "project_path", "domain", "default_engine", "default_model", "color", "accent_color"):
+            val = record.get(key)
+            if isinstance(val, str) and val.strip():
+                payload[key] = val
+    else:
+        pinned = list(record.get("pinned_memories") or [])
+        payload = {
+            "id": bot_id,
+            "name": record.get("name"),
+            "tagline": record.get("tagline", ""),
+            "project_path": record.get("project_path", ""),
+            "domain": record.get("domain", ""),
+            "default_engine": record.get("default_engine", "agy"),
+            "default_model": record.get("default_model", ""),
+            "system_prompt": record.get("system_prompt", ""),
+            "color": record.get("color", "#111622"),
+            "accent_color": record.get("accent_color", "#D4AF37"),
+            "keywords": record.get("keywords", []),
+            "auto_created": True,
+            "initial_memory": pinned[0] if pinned else "",
+        }
+
+    code, resp = _http_json(f"{bot_os_url}/api/bots", method="POST", body=payload, timeout=2.5)
+    if code not in (200, 201) or not isinstance(resp, dict) or not resp.get("ok"):
+        err = str(resp.get("error") or f"http_{code}") if isinstance(resp, dict) else f"http_{code}"
+        return False, resp if isinstance(resp, dict) else {}, err, 0, len(memories_to_push)
+
+    mems_ok = 0
+    mems_failed = 0
+    for mem_text in memories_to_push[:6]:
+        mc, mr = _http_json(
+            f"{bot_os_url}/api/bots/{urllib.parse.quote(bot_id, safe='')}/memories",
+            method="POST",
+            body={"content": mem_text, "kind": "decision", "pinned": True, "source": "zoth-autobot"},
+            timeout=1.8,
+        )
+        if mc in (200, 201) and isinstance(mr, dict) and mr.get("ok", True):
+            mems_ok += 1
+        else:
+            mems_failed += 1
+    return True, resp, "", mems_ok, mems_failed
 
 
 def forge_or_evolve_bot(
@@ -547,100 +932,147 @@ def forge_or_evolve_bot(
     Persist a forged or evolved bot locally AND sync it live to Zoth Bot OS (:8190/api/bots),
     enriching its prompt & memories with open Chronicle Vault (:8161) continuity warnings when available.
     """
-    if not isinstance(blueprint, dict) or not blueprint.get("name"):
-        raise ValueError("Blueprint with 'name' is required")
+    clean_action = str(action or "FORGE_BOT").strip().upper()
+    if clean_action not in {"FORGE_BOT", "EVOLVE_BOT"}:
+        raise ValueError(f"Unsupported action: {action} (expected FORGE_BOT or EVOLVE_BOT)")
+    if not isinstance(blueprint, dict) or not str(blueprint.get("name") or "").strip():
+        raise ValueError("Blueprint with non-empty 'name' is required")
 
     enriched_bp, vault_continuity = enrich_blueprint_with_vault(blueprint)
-    bot_id = slugify(str(enriched_bp.get("id") or enriched_bp.get("name")))
+    bot_id = strict_slugify(str(enriched_bp.get("id") or enriched_bp.get("name"))) or slugify(str(enriched_bp.get("name")))
     now_ts = time.time()
     now_iso = _now_iso()
 
-    with _LOCK:
-        state = load_state()
+    with _state_file_lock():
+        state = _load_state_unlocked()
         existing_local = (state.get("local_bots") or {}).get(bot_id)
-        pinned = list(enriched_bp.get("pinned_memories") or [])
-        delta = list(evolution_delta or [])
+        if not isinstance(existing_local, dict):
+            existing_local = None
+
+        delta = [str(x).strip() for x in (evolution_delta or []) if str(x or "").strip()]
         if vault_continuity.get("vault_online") and vault_continuity.get("warning_lines"):
-            delta_low = " ".join(str(x).lower() for x in delta)
+            delta_low = " ".join(x.lower() for x in delta)
             for wl in list(vault_continuity.get("warning_lines") or [])[:2]:
                 entry = f"[Vault Continuity] {wl}"
                 if wl[:48].lower() not in delta_low:
                     delta.append(entry)
                     delta_low += " " + entry.lower()
 
-        record = {
-            **(existing_local or {}),
-            **enriched_bp,
-            "id": bot_id,
-            "updated_at": now_iso,
-            "created_at": (existing_local or {}).get("created_at") or now_iso,
-            "last_session_id": session_id,
-            "governor_action": action,
-        }
+        if clean_action == "EVOLVE_BOT" and existing_local:
+            # Additive merge: preserve prior memories/keywords/guardrails/prompt & persist evolution_delta locally
+            merged_pinned = _merge_unique_str_list(
+                existing_local.get("pinned_memories"),
+                delta,
+                enriched_bp.get("pinned_memories"),
+                max_items=14,
+            )
+            merged_keywords = _merge_unique_str_list(
+                existing_local.get("keywords"),
+                enriched_bp.get("keywords"),
+                max_items=16,
+            )
+            merged_guardrails = _merge_unique_str_list(
+                existing_local.get("guardrails"),
+                enriched_bp.get("guardrails"),
+                max_items=12,
+            )
+            merged_cmds = _merge_unique_str_list(
+                existing_local.get("verified_commands"),
+                enriched_bp.get("verified_commands"),
+                max_items=8,
+            )
+            base_prompt = str(existing_local.get("system_prompt") or enriched_bp.get("system_prompt") or "")
+            if vault_continuity.get("vault_online") and vault_continuity.get("warning_lines"):
+                base_prompt = _upsert_vault_guardrail_block(base_prompt, list(vault_continuity["warning_lines"]))
+            record = {
+                **existing_local,
+                **{k: v for k, v in enriched_bp.items() if v not in (None, "", [])},
+                "id": bot_id,
+                "system_prompt": base_prompt,
+                "pinned_memories": merged_pinned,
+                "memory_count": len(merged_pinned),
+                "keywords": merged_keywords,
+                "guardrails": merged_guardrails,
+                "verified_commands": merged_cmds,
+                "updated_at": now_iso,
+                "created_at": existing_local.get("created_at") or now_iso,
+                "last_session_id": session_id or existing_local.get("last_session_id", ""),
+                "governor_action": clean_action,
+            }
+        else:
+            merged_pinned = _merge_unique_str_list(
+                enriched_bp.get("pinned_memories"),
+                delta if clean_action == "EVOLVE_BOT" else [],
+                max_items=14,
+            )
+            record = {
+                **(existing_local or {}),
+                **enriched_bp,
+                "id": bot_id,
+                "pinned_memories": merged_pinned,
+                "memory_count": len(merged_pinned),
+                "updated_at": now_iso,
+                "created_at": (existing_local or {}).get("created_at") or now_iso,
+                "last_session_id": session_id,
+                "governor_action": clean_action,
+            }
+
         state.setdefault("local_bots", {})[bot_id] = record
-        if action == "FORGE_BOT":
-            spawns = [ts for ts in (state.get("recent_spawn_timestamps") or []) if (now_ts - ts) <= 3600.0]
+        if clean_action == "FORGE_BOT":
+            spawns = [ts for ts in (state.get("recent_spawn_timestamps") or []) if 0.0 <= (now_ts - ts) <= 3600.0]
             spawns.append(now_ts)
             state["recent_spawn_timestamps"] = spawns[-20:]
             state["calibration"]["accepted"] = int(state["calibration"].get("accepted", 0)) + 1
             if session_id:
                 state.setdefault("forged_sessions", {})[session_id] = {"bot_id": bot_id, "at": now_iso}
-        elif action == "EVOLVE_BOT":
+        elif clean_action == "EVOLVE_BOT":
             state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
-        save_state(state)
+        _save_state_unlocked(state)
 
     synced = False
     bot_os_response: dict[str, Any] = {}
-    if sync_to_bot_os and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1":
-        payload = {
-            "id": bot_id,
-            "name": enriched_bp.get("name"),
-            "tagline": enriched_bp.get("tagline"),
-            "project_path": enriched_bp.get("project_path", ""),
-            "domain": enriched_bp.get("domain", ""),
-            "default_engine": enriched_bp.get("default_engine", "agy"),
-            "default_model": enriched_bp.get("default_model", ""),
-            "system_prompt": enriched_bp.get("system_prompt", ""),
-            "color": enriched_bp.get("color", "#111622"),
-            "accent_color": enriched_bp.get("accent_color", "#D4AF37"),
-            "keywords": enriched_bp.get("keywords", []),
-            "auto_created": True,
-            "initial_memory": (pinned[0] if pinned else "") if action == "FORGE_BOT" else "",
-        }
-        bot_os_url = _bot_os_base_url()
-        code, resp = _http_json(f"{bot_os_url}/api/bots", method="POST", body=payload, timeout=2.5)
-        if code in (200, 201) and resp.get("ok"):
-            synced = True
-            bot_os_response = resp
-            # Push remaining pinned memories or evolution deltas
-            memories_to_push = (delta if action == "EVOLVE_BOT" else pinned[1:])[:4]
-            for mem_text in memories_to_push:
-                _http_json(
-                    f"{bot_os_url}/api/bots/{urllib.parse.quote(bot_id)}/memories",
-                    method="POST",
-                    body={"content": mem_text, "kind": "decision", "pinned": True, "source": "zoth-autobot"},
-                    timeout=1.8,
-                )
+    bot_os_error = ""
+    memories_synced = 0
+    memories_failed = 0
+
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote:
+        pinned = list(record.get("pinned_memories") or [])
+        memories_to_push = (delta if clean_action == "EVOLVE_BOT" else pinned[1:])[:5]
+        synced, bot_os_response, bot_os_error, memories_synced, memories_failed = _sync_bot_to_bot_os(
+            bot_id,
+            record,
+            action=clean_action,
+            memories_to_push=memories_to_push,
+        )
 
     if synced:
         invalidate_bot_os_cache()
 
     ledger_ev = append_ledger({
-        "event": action,
+        "event": clean_action,
         "bot_id": bot_id,
-        "bot_name": enriched_bp.get("name"),
-        "archetype": enriched_bp.get("archetype_label"),
+        "bot_name": record.get("name"),
+        "archetype": record.get("archetype_label"),
         "session_id": session_id,
         "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+        "memories_synced": memories_synced,
+        "memories_failed": memories_failed,
         "vault_loops_injected": int(vault_continuity.get("open_loops_count") or 0),
-        "memories_added": len(delta if action == "EVOLVE_BOT" else pinned),
+        "memories_added": len(delta if clean_action == "EVOLVE_BOT" else record.get("pinned_memories") or []),
     })
 
     return {
         "ok": True,
-        "action": action,
+        "action": clean_action,
         "bot": {**record, "synced_to_bot_os": synced},
         "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+        "memories_synced": memories_synced,
+        "memories_failed": memories_failed,
         "vault_continuity": vault_continuity,
         "bot_os_response": bot_os_response,
         "ledger_event": ledger_ev,
@@ -656,41 +1088,57 @@ def record_operator_feedback(
     note: str = "",
 ) -> dict[str, Any]:
     """
-    Adaptive calibration loop with Schmitt-Trigger hysteresis invariant enforcement:
-      - 'dismiss_overbot': raises spawn_threshold (+0.025, max 0.86) and snoozes entity
-      - 'force_underbot': lowers spawn_threshold (-0.020, min 0.58)
+    Symmetric adaptive calibration loop with Schmitt-Trigger hysteresis invariant enforcement:
+      - 'dismiss_overbot': raises spawn_threshold (+0.020, max 0.88) and snoozes entity
+      - 'force_underbot': lowers spawn_threshold (-0.020, min 0.55)
       - 'approve': reinforces current calibration
       - 'unsnooze': clears snooze for an entity
-    Always maintains release_threshold < incubate_threshold < spawn_threshold.
+      - 'reset_calibration': restores default policy and zeroes calibration counters
+    Maintains strict proportional ordering release_threshold < incubate_threshold < spawn_threshold
+    without one-way ratchet widening.
     """
     kind = (feedback_type or "").strip().lower()
     if kind not in {"dismiss_overbot", "force_underbot", "approve", "unsnooze", "reset_calibration"}:
         raise ValueError(f"Unsupported feedback_type: {feedback_type}")
 
+    try:
+        snooze_mins = max(5, min(MAX_SNOOZE_MINUTES, int(snooze_minutes)))
+    except (TypeError, ValueError):
+        snooze_mins = 120
+
     runtime_tag = session_id.split(":", 1)[0].strip().lower() if ":" in (session_id or "") else ""
     if runtime_tag not in {"agy", "hermes", "muse"}:
         runtime_tag = ""
 
-    with _LOCK:
-        state = load_state()
+    with _state_file_lock():
+        state = _load_state_unlocked()
         pol = GovernorPolicy.from_dict(state.get("policy"))
-        ent_slug = slugify(entity) if entity else ""
+        ent_slug = strict_slugify(entity) if entity else ""
         old_thresh = pol.spawn_threshold
         per_rt = state["calibration"].setdefault("per_runtime", {})
 
         if kind == "dismiss_overbot":
-            pol.spawn_threshold = round(min(0.86, pol.spawn_threshold + 0.025), 3)
+            new_spawn = round(min(0.88, max(old_thresh, old_thresh + 0.020)), 3)
+            pol.spawn_threshold = new_spawn
             state["calibration"]["dismissed_overbot"] = int(state["calibration"].get("dismissed_overbot", 0)) + 1
-            state["calibration"]["threshold_adjustments"] = int(state["calibration"].get("threshold_adjustments", 0)) + 1
+            if new_spawn != old_thresh:
+                state["calibration"]["threshold_adjustments"] = int(state["calibration"].get("threshold_adjustments", 0)) + 1
+                # Scale incubate & release proportionally so band never ratchets permanently wide
+                pol.incubate_threshold = round(max(0.30, min(0.65, pol.spawn_threshold - 0.24)), 3)
+                pol.release_threshold = round(max(0.20, min(0.55, pol.incubate_threshold - 0.08)), 3)
             if runtime_tag:
                 rt_rec = per_rt.setdefault(runtime_tag, {"accepted": 0, "dismissed_overbot": 0, "forced_underbot": 0})
                 rt_rec["dismissed_overbot"] = int(rt_rec.get("dismissed_overbot", 0)) + 1
             if ent_slug:
-                state.setdefault("snoozed_entities", {})[ent_slug] = round(time.time() + max(5, snooze_minutes) * 60.0, 1)
+                state.setdefault("snoozed_entities", {})[ent_slug] = round(time.time() + snooze_mins * 60.0, 1)
         elif kind == "force_underbot":
-            pol.spawn_threshold = round(max(0.58, pol.spawn_threshold - 0.020), 3)
+            new_spawn = round(max(0.55, min(old_thresh, old_thresh - 0.020)), 3)
+            pol.spawn_threshold = new_spawn
             state["calibration"]["forced_underbot"] = int(state["calibration"].get("forced_underbot", 0)) + 1
-            state["calibration"]["threshold_adjustments"] = int(state["calibration"].get("threshold_adjustments", 0)) + 1
+            if new_spawn != old_thresh:
+                state["calibration"]["threshold_adjustments"] = int(state["calibration"].get("threshold_adjustments", 0)) + 1
+                pol.incubate_threshold = round(max(0.30, min(0.65, pol.spawn_threshold - 0.24)), 3)
+                pol.release_threshold = round(max(0.20, min(0.55, pol.incubate_threshold - 0.08)), 3)
             if runtime_tag:
                 rt_rec = per_rt.setdefault(runtime_tag, {"accepted": 0, "dismissed_overbot": 0, "forced_underbot": 0})
                 rt_rec["forced_underbot"] = int(rt_rec.get("forced_underbot", 0)) + 1
@@ -720,13 +1168,9 @@ def record_operator_feedback(
             }
 
         # Guarantee strict Schmitt-Trigger ordering: release < incubate < spawn
-        if pol.incubate_threshold > round(pol.spawn_threshold - 0.14, 3):
-            pol.incubate_threshold = round(max(0.30, pol.spawn_threshold - 0.14), 3)
-        if pol.release_threshold > round(pol.incubate_threshold - 0.06, 3):
-            pol.release_threshold = round(max(0.20, pol.incubate_threshold - 0.06), 3)
-
+        pol = GovernorPolicy.from_dict(pol.to_dict())
         state["policy"] = pol.to_dict()
-        save_state(state)
+        _save_state_unlocked(state)
 
     ev = append_ledger({
         "event": f"FEEDBACK_{kind.upper()}",
@@ -734,7 +1178,7 @@ def record_operator_feedback(
         "session_id": session_id,
         "old_threshold": old_thresh,
         "new_threshold": pol.spawn_threshold,
-        "note": note[:200],
+        "note": str(note or "")[:200],
     })
     return {
         "ok": True,
@@ -749,38 +1193,69 @@ def record_operator_feedback(
 
 
 def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: bool = True) -> dict[str, Any]:
-    """Merge an overlapping/duplicate bot into the canonical survivor and clean up the duplicate."""
-    k_slug = slugify(keep_id)
-    a_slug = slugify(absorb_id)
+    """
+    Merge an overlapping/duplicate bot into the canonical survivor and clean up the duplicate.
+    Fetches full remote memories before merging, respects sync_to_bot_os, and ONLY deletes
+    the absorbed remote bot if survivor upsert succeeded.
+    """
+    k_slug = strict_slugify(keep_id)
+    a_slug = strict_slugify(absorb_id)
     if not k_slug or not a_slug or k_slug == a_slug:
         raise ValueError("keep_id and absorb_id must be distinct non-empty bot IDs")
 
-    unified = get_unified_bots()
+    unified = get_unified_bots(force_refresh=sync_to_bot_os)
     by_id = {b["id"]: b for b in unified["bots"]}
     if k_slug not in by_id or a_slug not in by_id:
         raise KeyError("One or both bot IDs were not found in the unified fleet")
 
-    merged = lifecycle.merge_bot_records(by_id[k_slug], by_id[a_slug])
+    primary = dict(by_id[k_slug])
+    secondary = dict(by_id[a_slug])
 
-    with _LOCK:
-        state = load_state()
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote:
+        # Hydrate full remote memories (omitted from /api/bots summary list) before merging
+        if primary.get("source") == "zoth-bot-os":
+            det_k = _fetch_remote_bot_detail(k_slug)
+            if det_k and det_k.get("pinned_memories"):
+                primary["pinned_memories"] = _merge_unique_str_list(primary.get("pinned_memories"), det_k.get("pinned_memories"))
+        if secondary.get("source") == "zoth-bot-os":
+            det_a = _fetch_remote_bot_detail(a_slug)
+            if det_a and det_a.get("pinned_memories"):
+                secondary["pinned_memories"] = _merge_unique_str_list(secondary.get("pinned_memories"), det_a.get("pinned_memories"))
+
+    merged = lifecycle.merge_bot_records(primary, secondary)
+
+    with _state_file_lock():
+        state = _load_state_unlocked()
         state.setdefault("local_bots", {})[k_slug] = merged
         state["local_bots"].pop(a_slug, None)
         state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
-        save_state(state)
+        _save_state_unlocked(state)
 
     synced = False
-    if sync_to_bot_os and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1":
-        res = forge_or_evolve_bot(
+    remote_deleted = False
+    delete_status = 0
+    bot_os_error = ""
+    if allow_remote:
+        migrated_mems = list(secondary.get("pinned_memories") or [])
+        if secondary.get("tagline"):
+            migrated_mems.append(f"Consolidated from '{secondary.get('name') or a_slug}' ({a_slug}): {secondary.get('tagline')}")
+        synced, _, bot_os_error, _, _ = _sync_bot_to_bot_os(
+            k_slug,
             merged,
             action="EVOLVE_BOT",
-            evolution_delta=merged.get("pinned_memories") or [],
-            sync_to_bot_os=True,
+            memories_to_push=migrated_mems[:6],
         )
-        synced = bool(res.get("synced_to_bot_os"))
-        _http_json(f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(a_slug)}", method="DELETE", timeout=2.0)
-
-    if synced:
+        # ONLY delete remote duplicate if survivor sync succeeded (prevents data loss!)
+        if synced:
+            delete_status, _ = _http_json(
+                f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(a_slug, safe='')}",
+                method="DELETE",
+                timeout=2.0,
+            )
+            remote_deleted = delete_status in (200, 204, 404)
         invalidate_bot_os_cache()
 
     ev = append_ledger({
@@ -789,6 +1264,17 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
         "absorb_id": a_slug,
         "bot_name": merged.get("name"),
         "synced_to_bot_os": synced,
+        "remote_deleted": remote_deleted,
+        "delete_status": delete_status,
+        "bot_os_error": bot_os_error,
     })
-    return {"ok": True, "merged_bot": merged, "removed_id": a_slug, "synced_to_bot_os": synced, "ledger_event": ev}
-
+    return {
+        "ok": True,
+        "merged_bot": merged,
+        "removed_id": a_slug,
+        "synced_to_bot_os": synced,
+        "remote_deleted": remote_deleted,
+        "delete_status": delete_status,
+        "bot_os_error": bot_os_error,
+        "ledger_event": ev,
+    }

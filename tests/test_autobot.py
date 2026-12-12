@@ -342,7 +342,7 @@ def test_fleet_hygiene_detects_duplicates_dormant_and_merges_cleanly():
 def test_mcp_stdio_jsonrpc_protocol_and_tools(isolated_env: Path):
     init_resp = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init_resp["result"]["serverInfo"]["name"] == "zoth-autobot-mcp"
-    assert init_resp["result"]["serverInfo"]["version"] == "2.3.0"
+    assert init_resp["result"]["serverInfo"]["version"] == server.VERSION
 
     list_resp = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = {t["name"] for t in list_resp["result"]["tools"]}
@@ -397,7 +397,7 @@ def test_mcp_stdio_jsonrpc_protocol_and_tools(isolated_env: Path):
 # ----------------------------------------------------------------------------
 def test_http_health_overview_calibration_export_and_static_ui(live_server: str):
     st, health = _http_json(live_server, "/health")
-    assert st == 200 and health["ok"] is True and health["service"] == "zoth-autobot" and health["version"] == "2.3.0"
+    assert st == 200 and health["ok"] is True and health["service"] == "zoth-autobot" and health["version"] == server.VERSION
 
     st_ov, ov = _http_json(live_server, "/api/overview?refresh=1")
     assert st_ov == 200 and ov["ok"] is True
@@ -735,7 +735,7 @@ def test_cli_local_commands_and_mcp_handoffs(isolated_env: Path, capsys: pytest.
     rc_status = cli.run_cli(["--local", "status"])
     assert rc_status == 0
     st_out = json.loads(capsys.readouterr().out)
-    assert st_out["version"] == "2.3.0"
+    assert st_out["version"] == server.VERSION
 
     rc_scan = cli.run_cli(["--local", "scan", "--runtime", "muse"])
     assert rc_scan == 0
@@ -785,7 +785,7 @@ def test_cli_local_commands_and_mcp_handoffs(isolated_env: Path, capsys: pytest.
 # ----------------------------------------------------------------------------
 def test_compaction_horizon_timeline_and_rolling_ring_buffer(live_server: str):
     st1, tl1 = _http_json(live_server, "/api/timeline?refresh=1")
-    assert st1 == 200 and tl1["ok"] is True and tl1["version"] == "2.3.0"
+    assert st1 == 200 and tl1["ok"] is True and tl1["version"] == server.VERSION
     assert [r["runtime"] for r in tl1["runtimes"]] == ["agy", "hermes", "muse"]
     muse_rt = next(r for r in tl1["runtimes"] if r["runtime"] == "muse")
     assert muse_rt["session_count"] == 2
@@ -942,12 +942,12 @@ def test_global_cli_wrapper_delegates_all_v220_commands_and_matches_chroot(tmp_p
     }
 
     help_res = subprocess.run([str(local_bin), "--help"], capture_output=True, text=True, check=True, env=env)
-    assert "v2.2.0" in help_res.stdout
-    for token in ("open", "serve", "scan", "--runtime", "handoffs", "timeline", "simulate", "--local"):
+    assert f"v{server.VERSION}" in help_res.stdout
+    for token in ("open", "serve", "scan", "--runtime", "handoffs", "continuity", "timeline", "simulate", "--local"):
         assert token in help_res.stdout
 
     st_res = subprocess.run([str(local_bin), "--local", "status"], capture_output=True, text=True, check=True, env=env)
-    assert json.loads(st_res.stdout)["version"] == "2.3.0"
+    assert json.loads(st_res.stdout)["version"] == server.VERSION
 
     muse_res = subprocess.run([str(local_bin), "scan", "--runtime", "muse", "--local"], capture_output=True, text=True, check=True, env=env)
     muse_data = json.loads(muse_res.stdout)

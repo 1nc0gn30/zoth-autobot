@@ -1,26 +1,72 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.2.0 — 5-Axis Context-Window Equilibrium Governor.
+Zoth AutoBot v2.4.0 — 5-Axis Context-Window Equilibrium Governor.
 
-Upgrades in v2.2.0:
-  - Rolling Compaction Horizon & Burn-Rate telemetry enrichment on cross-agent handoffs.
-  - Interactive Live Governor Simulator (`simulate_session_profile`) exposing exact
-    per-axis weighted contributions, boosts, Schmitt-Trigger hysteresis transitions,
-    and deterministic step-by-step decision reasoning.
-  - First-class Meta Muse Code session governance (`muse-spark` / `muse-wonder`),
-    cross-agent handoff continuity (AGY ↔ Hermes ↔ Muse), compaction maturity
-    protection, subagent suppression, and 9-Scenario Mathematical Proof Suite.
+Upgrades in v2.4.0:
+  - Hardened GovernorPolicy.from_dict with strict Schmitt-Trigger ordering
+    (release < incubate < spawn), safe numeric coercion, and explicit validate_patch().
+  - Capped dwell_ticks (eliminating 6s SSD disk churn) & preserved dwell across the
+    Schmitt-Trigger hysteresis hold band [release_threshold, incubate_threshold) for
+    both INCUBATING and FORGE_BOT previous states.
+  - Eliminated cross-repo keyword hijacking, entropy-guard EVOLVE_BOT bypass,
+    post-forge spurious EVOLVE_BOT, dead eff_r pressure branch, 2-repo 50/50 tie
+    ambiguity, clock-skew budget pinning, and simulator budget spacing overflow.
+  - Hardened cross-agent handoff clustering (active requirement, bounded activity gap,
+    cross-runtime sibling alignment, full-cluster matched_bot check, 3-tier urgency sort).
 """
 
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass, asdict
 from typing import Any
 
 from context_monitor import SessionSnapshot, build_synthetic_snapshot
-from synthesizer import slugify, synthesize_bot_blueprint
+from synthesizer import slugify, strict_slugify, synthesize_bot_blueprint
+
+_GENERIC_SIM_STOPWORDS = frozenset({
+    "bot", "api", "app", "web", "os", "pro", "studio", "v2", "v3",
+    "server", "client", "ai", "zoth", "project", "local", "tool", "tools",
+})
+
+_MEMORY_BOILERPLATE_PREFIXES = (
+    "learned guardrail (observed error):",
+    "[vault continuity]",
+    "high-activity files:",
+    "core active files:",
+    "verified build/test checks:",
+    "verification gates:",
+    "latest git state:",
+    "active objective:",
+    "multi-repo product family unified:",
+)
+
+
+def _safe_float(raw: dict[str, Any], key: str, default: float, lo: float, hi: float) -> float:
+    val = raw.get(key, default)
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        if not math.isfinite(f):
+            return default
+        return round(max(lo, min(hi, f)), 3)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(raw: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+    val = raw.get(key, default)
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        if isinstance(val, float) and not math.isfinite(val):
+            return default
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass
@@ -42,6 +88,65 @@ class GovernorPolicy:
         return asdict(self)
 
     @classmethod
+    def validate_patch(cls, patch: dict[str, Any]) -> dict[str, Any]:
+        """Strictly validate an incoming API policy patch, raising ValueError on invalid types."""
+        if not isinstance(patch, dict):
+            raise ValueError("Policy payload must be a JSON object")
+        cleaned: dict[str, Any] = {}
+        float_fields = {
+            "spawn_threshold": (0.55, 0.88),
+            "incubate_threshold": (0.30, 0.65),
+            "release_threshold": (0.20, 0.55),
+            "pre_compaction_fill": (0.50, 0.90),
+            "min_dominant_share": (0.30, 0.75),
+            "similarity_dedupe_threshold": (0.35, 0.85),
+        }
+        int_fields = {
+            "min_dwell_ticks": (1, 6),
+            "max_spawns_per_hour": (1, 20),
+            "cooldown_sec": (15, 1800),
+        }
+        bool_fields = {"suppress_subagent_spawns", "sync_to_bot_os"}
+
+        if "mode" in patch:
+            mode = str(patch["mode"] or "").strip().lower()
+            if mode not in {"copilot", "autonomous", "observe"}:
+                raise ValueError("mode must be one of: copilot, autonomous, observe")
+            cleaned["mode"] = mode
+
+        for k, (lo, hi) in float_fields.items():
+            if k in patch:
+                v = patch[k]
+                if v is None or isinstance(v, bool):
+                    raise ValueError(f"{k} must be a finite number")
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{k} must be a finite number") from exc
+                if not math.isfinite(fv):
+                    raise ValueError(f"{k} must be a finite number")
+                cleaned[k] = round(max(lo, min(hi, fv)), 3)
+
+        for k, (lo, hi) in int_fields.items():
+            if k in patch:
+                v = patch[k]
+                if v is None or isinstance(v, bool):
+                    raise ValueError(f"{k} must be an integer")
+                try:
+                    iv = int(v)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{k} must be an integer") from exc
+                cleaned[k] = max(lo, min(hi, iv))
+
+        for k in bool_fields:
+            if k in patch:
+                if not isinstance(patch[k], bool):
+                    raise ValueError(f"{k} must be a boolean")
+                cleaned[k] = patch[k]
+
+        return cleaned
+
+    @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> "GovernorPolicy":
         if not isinstance(raw, dict):
             return cls()
@@ -49,24 +154,43 @@ class GovernorPolicy:
         mode = str(raw.get("mode") or base.mode).strip().lower()
         if mode not in {"copilot", "autonomous", "observe"}:
             mode = base.mode
+        spawn = _safe_float(raw, "spawn_threshold", base.spawn_threshold, 0.55, 0.88)
+        incubate = _safe_float(raw, "incubate_threshold", base.incubate_threshold, 0.30, 0.65)
+        release = _safe_float(raw, "release_threshold", base.release_threshold, 0.20, 0.55)
+
+        # Enforce strict Schmitt-Trigger ordering: release < incubate < spawn
+        if incubate > round(spawn - 0.08, 3):
+            incubate = round(max(0.30, spawn - 0.08), 3)
+        if release > round(incubate - 0.05, 3):
+            release = round(max(0.20, incubate - 0.05), 3)
+
         return cls(
             mode=mode,
-            spawn_threshold=round(max(0.55, min(0.88, float(raw.get("spawn_threshold", base.spawn_threshold)))), 3),
-            incubate_threshold=round(max(0.30, min(0.65, float(raw.get("incubate_threshold", base.incubate_threshold)))), 3),
-            release_threshold=round(max(0.20, min(0.55, float(raw.get("release_threshold", base.release_threshold)))), 3),
-            pre_compaction_fill=round(max(0.50, min(0.90, float(raw.get("pre_compaction_fill", base.pre_compaction_fill)))), 3),
-            min_dominant_share=round(max(0.30, min(0.75, float(raw.get("min_dominant_share", base.min_dominant_share)))), 3),
-            min_dwell_ticks=max(1, min(6, int(raw.get("min_dwell_ticks", base.min_dwell_ticks)))),
-            max_spawns_per_hour=max(1, min(20, int(raw.get("max_spawns_per_hour", base.max_spawns_per_hour)))),
-            cooldown_sec=max(15, min(1800, int(raw.get("cooldown_sec", base.cooldown_sec)))),
-            similarity_dedupe_threshold=round(max(0.35, min(0.85, float(raw.get("similarity_dedupe_threshold", base.similarity_dedupe_threshold)))), 3),
+            spawn_threshold=spawn,
+            incubate_threshold=incubate,
+            release_threshold=release,
+            pre_compaction_fill=_safe_float(raw, "pre_compaction_fill", base.pre_compaction_fill, 0.50, 0.90),
+            min_dominant_share=_safe_float(raw, "min_dominant_share", base.min_dominant_share, 0.30, 0.75),
+            min_dwell_ticks=_safe_int(raw, "min_dwell_ticks", base.min_dwell_ticks, 1, 6),
+            max_spawns_per_hour=_safe_int(raw, "max_spawns_per_hour", base.max_spawns_per_hour, 1, 20),
+            cooldown_sec=_safe_int(raw, "cooldown_sec", base.cooldown_sec, 15, 1800),
+            similarity_dedupe_threshold=_safe_float(raw, "similarity_dedupe_threshold", base.similarity_dedupe_threshold, 0.35, 0.85),
             suppress_subagent_spawns=bool(raw.get("suppress_subagent_spawns", base.suppress_subagent_spawns)),
             sync_to_bot_os=bool(raw.get("sync_to_bot_os", base.sync_to_bot_os)),
         )
 
 
-def compute_focus_concentration(entity_counts: dict[str, int]) -> tuple[float, float, float]:
-    clean = {k: int(v) for k, v in (entity_counts or {}).items() if int(v) > 0}
+def compute_focus_concentration(entity_counts: dict[str, Any]) -> tuple[float, float, float]:
+    clean: dict[str, float] = {}
+    for k, v in (entity_counts or {}).items():
+        if not str(k or "").strip() or isinstance(v, bool):
+            continue
+        try:
+            fv = float(v)
+            if math.isfinite(fv) and fv > 0:
+                clean[str(k)] = fv
+        except (TypeError, ValueError):
+            continue
     if not clean:
         return 0.0, 0.0, 1.0
     total = sum(clean.values())
@@ -91,12 +215,29 @@ def compute_context_pressure_score(
     compaction_count: int = 0,
     peak_fill_ratio: float = 0.0,
 ) -> tuple[float, str]:
-    r = max(0.0, float(fill_ratio))
-    eff_r = max(r, float(peak_fill_ratio) * 0.88 if compaction_count >= 1 else r)
-    vel_bonus = min(0.08, max(0.0, (token_velocity - 4000.0) / 40_000.0))
+    r = max(0.0, float(fill_ratio or 0.0))
+    peak_r = max(r, float(peak_fill_ratio or 0.0))
+    comp_cnt = max(0, int(compaction_count or 0))
+    fail_streaks = max(0, int(compression_streaks or 0))
 
-    if r >= pre_compaction_fill or compression_streaks >= 1 or compaction_count >= 1 or (est_turns_left is not None and est_turns_left <= 4.0 and r >= 0.56):
-        return round(min(1.0, 0.94 + min(0.06, max(0.0, r - pre_compaction_fill) * 0.25 + (compression_streaks + compaction_count) * 0.025)), 4), "PRE_COMPACTION_RESCUE"
+    # Effective maturity carries forward after a compaction without blindly latching rescue
+    eff_r = max(r, peak_r * 0.88) if comp_cnt >= 1 else r
+    vel_bonus = min(0.08, max(0.0, (float(token_velocity or 0.0) - 4000.0) / 40_000.0))
+
+    # Scale turn-countdown rescue floor with custom pre_compaction_fill
+    turns_cliff_floor = max(0.35, round(pre_compaction_fill - 0.12, 3))
+    high_peak_compaction = comp_cnt >= 1 and (peak_r >= min(pre_compaction_fill, 0.50) or r >= pre_compaction_fill * 0.75)
+
+    if (
+        r >= pre_compaction_fill
+        or fail_streaks >= 1
+        or high_peak_compaction
+        or (est_turns_left is not None and est_turns_left <= 4.0 and r >= turns_cliff_floor)
+    ):
+        # Avoid double-counting compression_streaks + compaction_count
+        severity_count = max(fail_streaks, comp_cnt)
+        bonus = min(0.06, max(0.0, max(r, peak_r) - pre_compaction_fill) * 0.25 + severity_count * 0.025)
+        return round(min(1.0, 0.94 + bonus), 4), "PRE_COMPACTION_RESCUE"
     if eff_r >= 0.15:
         progress = (eff_r - 0.15) / max(0.05, pre_compaction_fill - 0.15)
         return round(min(0.92, 0.66 + progress * 0.22 + vel_bonus), 4), "OPTIMAL_WINDOW"
@@ -106,14 +247,21 @@ def compute_context_pressure_score(
     return round(max(0.08, eff_r * 6.5), 4), "TOO_EARLY"
 
 
-def _token_set(text: str) -> set[str]:
-    return {t for t in slugify(text).split("-") if len(t) >= 2}
+def _token_set(text: str, *, drop_generic: bool = True) -> set[str]:
+    slug = strict_slugify(text)
+    if not slug:
+        return set()
+    toks = {t for t in slug.split("-") if len(t) >= 2}
+    if drop_generic:
+        specific = toks - _GENERIC_SIM_STOPWORDS
+        return specific if specific else toks
+    return toks
 
 
 def compute_bot_similarity(snapshot: SessionSnapshot, bot: dict[str, Any]) -> float:
     score = 0.0
-    dom_ent = slugify(snapshot.dominant_entity) if snapshot.dominant_entity else ""
-    bot_id = slugify(str(bot.get("id") or bot.get("name") or ""))
+    dom_ent = strict_slugify(snapshot.dominant_entity) if snapshot.dominant_entity else ""
+    bot_id = strict_slugify(str(bot.get("id") or bot.get("name") or ""))
     bot_domain = str(bot.get("domain") or "").strip().lower()
     bot_path = str(bot.get("project_path") or "").strip().rstrip("/").lower()
     snap_path = (snapshot.workspace_path or "").strip().rstrip("/").lower()
@@ -123,33 +271,84 @@ def compute_bot_similarity(snapshot: SessionSnapshot, bot: dict[str, Any]) -> fl
         return 1.0
     if snap_dom and bot_domain and snap_dom == bot_domain:
         return 0.98
-    if snap_path and bot_path and (snap_path == bot_path or (snap_path.endswith("/" + bot_id) and bot_path.endswith("/" + bot_id))):
+    if snap_path and bot_path and (
+        snap_path == bot_path
+        or (bot_id and snap_path.endswith("/" + bot_id) and bot_path.endswith("/" + bot_id))
+    ):
         return 0.96
 
-    snap_tokens = set()
+    snap_tokens: set[str] = set()
     if dom_ent:
         snap_tokens |= _token_set(dom_ent)
     for fm in (snapshot.family_members or []):
-        snap_tokens |= _token_set(fm)
+        snap_tokens |= _token_set(str(fm))
     if snap_dom:
         snap_tokens |= _token_set(snap_dom.split(".")[0])
     if snap_path:
         snap_tokens |= _token_set(snap_path.rsplit("/", 1)[-1])
 
-    bot_tokens = _token_set(bot_id) | _token_set(str(bot.get("name") or ""))
-    for kw in (bot.get("keywords") or []):
-        bot_tokens |= _token_set(str(kw))
+    # Primary bot identity tokens (id, name, path tail) weighted higher than secondary keywords
+    primary_bot_tokens = _token_set(bot_id) | _token_set(str(bot.get("name") or ""))
     if bot_path:
-        bot_tokens |= _token_set(bot_path.rsplit("/", 1)[-1])
+        primary_bot_tokens |= _token_set(bot_path.rsplit("/", 1)[-1])
 
-    if snap_tokens and bot_tokens:
-        inter = len(snap_tokens & bot_tokens)
-        union = len(snap_tokens | bot_tokens)
+    kw_tokens: set[str] = set()
+    raw_kws = bot.get("keywords")
+    if isinstance(raw_kws, list):
+        for kw in raw_kws:
+            kw_tokens |= _token_set(str(kw))
+
+    def _sim_pair(a: set[str], b: set[str], contain_weight: float) -> float:
+        if not a or not b:
+            return 0.0
+        inter = len(a & b)
+        if inter == 0:
+            return 0.0
+        union = len(a | b)
         jaccard = inter / max(1, union)
-        containment = inter / max(1, min(len(snap_tokens), len(bot_tokens)))
-        score = max(jaccard, containment * 0.82)
+        # Prevent 1-token overlap against multi-token unrelated repos from inflating to 0.82
+        min_len = min(len(a), len(b))
+        if inter >= 2 or (inter == 1 and min_len == 1 and max(len(a), len(b)) <= 3):
+            containment = inter / max(1, min_len)
+            return max(jaccard, containment * contain_weight)
+        return jaccard
 
+    primary_sim = _sim_pair(snap_tokens, primary_bot_tokens, 0.82)
+    kw_sim = _sim_pair(snap_tokens, primary_bot_tokens | kw_tokens, 0.68)
+    score = max(primary_sim, kw_sim)
     return round(min(1.0, score), 4)
+
+
+def _normalize_memory_body(text: str) -> str:
+    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    # Strip leading [Archetype] tags and boilerplate headers
+    low = re.sub(r"^\[[^\]]{2,40}\]\s*", "", low)
+    for pref in _MEMORY_BOILERPLATE_PREFIXES:
+        if low.startswith(pref):
+            low = low[len(pref):].strip()
+    return low
+
+
+def _is_memory_covered(candidate: str, existing_memories: list[str], existing_blob: str) -> bool:
+    norm_cand = _normalize_memory_body(candidate)
+    if not norm_cand:
+        return True
+    if norm_cand in existing_blob:
+        return True
+    cand_toks = {t for t in re.findall(r"[a-z0-9_./:-]{3,}", norm_cand)}
+    for ex in existing_memories:
+        norm_ex = _normalize_memory_body(ex)
+        if not norm_ex:
+            continue
+        if norm_cand == norm_ex or norm_cand in norm_ex or norm_ex in norm_cand:
+            return True
+        if cand_toks:
+            ex_toks = {t for t in re.findall(r"[a-z0-9_./:-]{3,}", norm_ex)}
+            if ex_toks:
+                inter = len(cand_toks & ex_toks)
+                if inter / max(1, min(len(cand_toks), len(ex_toks))) >= 0.78:
+                    return True
+    return False
 
 
 def evaluate_session(
@@ -166,15 +365,31 @@ def evaluate_session(
 ) -> dict[str, Any]:
     pol = policy or GovernorPolicy()
     now_ts = now if now is not None else time.time()
-    bots = existing_bots or []
-    prev = session_memory or {}
-    snoozed = snoozed_entities or {}
-    recent_spawns = [ts for ts in (recent_spawn_timestamps or []) if (now_ts - ts) <= 3600.0]
+    bots = [b for b in (existing_bots or []) if isinstance(b, dict)]
+    prev = session_memory if isinstance(session_memory, dict) else {}
+    snoozed = snoozed_entities if isinstance(snoozed_entities, dict) else {}
+    # Guard against future/clock-skew timestamps pinning budget or cooldown
+    recent_spawns = [
+        float(ts) for ts in (recent_spawn_timestamps or [])
+        if isinstance(ts, (int, float)) and 0.0 <= (now_ts - float(ts)) <= 3600.0
+    ]
 
     # Axis 1: Entity Gravity & Shannon Focus Concentration (G)
-    concentration, dom_share, norm_entropy = compute_focus_concentration(snapshot.entity_counts)
-    entity_count_distinct = len([k for k, v in (snapshot.entity_counts or {}).items() if v > 0])
-    has_entity = bool(snapshot.dominant_entity)
+    concentration, recomputed_share, norm_entropy = compute_focus_concentration(snapshot.entity_counts)
+    # Respect un-truncated dominant_share if entity_counts was top-10 truncated
+    if snapshot.dominant_share and 0.0 < float(snapshot.dominant_share) < recomputed_share:
+        dom_share = round(float(snapshot.dominant_share), 4)
+    else:
+        dom_share = recomputed_share
+
+    clean_entities = [k for k, v in (snapshot.entity_counts or {}).items() if isinstance(v, (int, float)) and v > 0]
+    entity_count_distinct = len(clean_entities)
+    total_entity_weight = sum(float(v) for v in (snapshot.entity_counts or {}).values() if isinstance(v, (int, float)) and v > 0)
+    has_entity = bool((snapshot.dominant_entity or "").strip())
+
+    is_high_entropy_sweep = bool(entity_count_distinct >= 3 and dom_share < pol.min_dominant_share)
+    is_two_repo_tie = bool(entity_count_distinct == 2 and norm_entropy >= 0.96 and not snapshot.explicit_bot_request)
+
     specificity_bonus = 0.0
     if snapshot.dominant_entity_type == "repo" and snapshot.workspace_path:
         specificity_bonus = 0.22
@@ -189,23 +404,38 @@ def evaluate_session(
         axis_entity_gravity = 0.0
     else:
         raw_g = (dom_share * 0.52) + (concentration * 0.28) + specificity_bonus
-        if entity_count_distinct >= 3 and dom_share < pol.min_dominant_share:
+        if is_high_entropy_sweep:
             raw_g *= 0.45
+        elif is_two_repo_tie:
+            raw_g *= 0.65
+        elif total_entity_weight <= 1.0 and snapshot.mutation_count == 0 and snapshot.turn_count <= 1:
+            raw_g *= 0.55
         axis_entity_gravity = round(min(1.0, max(0.0, raw_g)), 4)
 
     # Axis 2: Sustained Commitment & Mutation Depth (D)
-    turn_score = min(1.0, snapshot.turn_count / 5.0)
-    mutation_score = min(1.0, (snapshot.mutation_count * 1.0 + snapshot.read_count * 0.18) / 5.0)
-    time_score = min(1.0, snapshot.duration_min / 15.0)
-    recurrence_bonus = min(0.24, max(0, recurrence_count - 1) * 0.12)
-    compaction_maturity = 0.12 if snapshot.compaction_count >= 1 else 0.0
+    turn_score = min(1.0, max(0.0, float(snapshot.turn_count or 0)) / 5.0)
+    mutation_score = min(1.0, (max(0.0, float(snapshot.mutation_count or 0)) * 1.0 + max(0.0, float(snapshot.read_count or 0)) * 0.18) / 5.0)
+    time_score = min(1.0, max(0.0, float(snapshot.duration_min or 0.0)) / 15.0)
+    recurrence_bonus = min(0.24, max(0, int(recurrence_count or 1) - 1) * 0.12)
+    compaction_maturity = 0.12 if int(snapshot.compaction_count or 0) >= 1 else 0.0
     axis_commitment = round(
-        min(1.0, turn_score * 0.30 + mutation_score * 0.45 + time_score * 0.15 + recurrence_bonus + compaction_maturity + (0.10 if snapshot.verified_commands else 0.0)),
+        max(
+            0.0,
+            min(
+                1.0,
+                turn_score * 0.30
+                + mutation_score * 0.45
+                + time_score * 0.15
+                + recurrence_bonus
+                + compaction_maturity
+                + (0.10 if snapshot.verified_commands else 0.0),
+            ),
+        ),
         4,
     )
 
     # Axis 3: Context Window Pressure & Compaction Timing (W)
-    peak_fill = round(min(1.0, snapshot.peak_context_tokens / max(1, snapshot.compaction_ceiling)), 4)
+    peak_fill = round(min(1.0, max(0.0, float(snapshot.peak_context_tokens or 0)) / max(1, int(snapshot.compaction_ceiling or 1))), 4)
     axis_context_pressure, timing_phase = compute_context_pressure_score(
         snapshot.context_fill_ratio,
         snapshot.token_velocity_per_min,
@@ -217,27 +447,28 @@ def evaluate_session(
     )
 
     # Axis 4: Friction & Specialization Gain (F)
-    stack_total = sum((snapshot.stack_signals or {}).values())
-    ext_total = sum((snapshot.extensions or {}).values())
+    stack_total = sum(max(0.0, float(v)) for v in (snapshot.stack_signals or {}).values() if isinstance(v, (int, float)))
+    ext_total = sum(max(0.0, float(v)) for v in (snapshot.extensions or {}).values() if isinstance(v, (int, float)))
     spec_density = min(1.0, (stack_total * 0.06) + (ext_total * 0.05) + (0.18 if snapshot.ports else 0.0))
-    friction_gain = min(0.45, snapshot.error_count * 0.11 + len(snapshot.pitfalls) * 0.08)
-    axis_specialization = round(min(1.0, spec_density * 0.65 + friction_gain + (0.12 if len(snapshot.key_files) >= 3 else 0.0)), 4)
+    friction_gain = min(0.45, max(0.0, float(snapshot.error_count or 0)) * 0.11 + len(snapshot.pitfalls or []) * 0.08)
+    axis_specialization = round(
+        max(0.0, min(1.0, spec_density * 0.65 + friction_gain + (0.12 if len(snapshot.key_files or []) >= 3 else 0.0))),
+        4,
+    )
 
     # Axis 5: Anti-Bloat Novelty & Deduplication (N)
     best_match_bot: dict[str, Any] | None = None
     best_similarity = 0.0
-    for bot in bots:
-        sim = compute_bot_similarity(snapshot, bot)
-        if sim > best_similarity:
-            best_similarity = sim
-            best_match_bot = bot
+    if has_entity and not is_high_entropy_sweep:
+        for bot in bots:
+            sim = compute_bot_similarity(snapshot, bot)
+            if sim > best_similarity:
+                best_similarity = sim
+                best_match_bot = bot
 
     matched_existing = None
-    if best_similarity >= pol.similarity_dedupe_threshold:
-        dom_slug_check = slugify(snapshot.dominant_entity) if has_entity else ""
-        bot_slug_check = slugify(str(best_match_bot.get("id") or best_match_bot.get("name") or "")) if best_match_bot else ""
-        if not (entity_count_distinct >= 3 and dom_share < pol.min_dominant_share) or dom_slug_check == bot_slug_check:
-            matched_existing = best_match_bot
+    if best_match_bot is not None and best_similarity >= pol.similarity_dedupe_threshold and not is_high_entropy_sweep:
+        matched_existing = best_match_bot
     axis_novelty = round(max(0.0, 1.0 - (best_similarity if matched_existing else 0.0)), 4)
 
     anti_overbot_guards: list[str] = []
@@ -258,6 +489,7 @@ def evaluate_session(
     is_cross_agent_handoff = bool(
         has_entity
         and not snapshot.is_subagent
+        and not is_high_entropy_sweep
         and len(handoff_runtimes) >= 2
         and dom_share >= pol.min_dominant_share
         and (snapshot.turn_count >= 2 or snapshot.mutation_count >= 1)
@@ -272,6 +504,7 @@ def evaluate_session(
     pre_compaction_rescue = (
         timing_phase == "PRE_COMPACTION_RESCUE"
         and has_entity
+        and not is_high_entropy_sweep
         and dom_share >= pol.min_dominant_share
         and (snapshot.turn_count >= 2 or snapshot.mutation_count >= 1 or snapshot.compaction_count >= 1)
     )
@@ -306,7 +539,7 @@ def evaluate_session(
 
     blueprint = synthesize_bot_blueprint(snapshot, matched_existing=matched_existing) if has_entity else None
 
-    dom_slug = slugify(snapshot.dominant_entity) if has_entity else ""
+    dom_slug = strict_slugify(snapshot.dominant_entity) if has_entity else ""
     snooze_until = float(snoozed.get(dom_slug, 0.0)) if dom_slug else 0.0
     is_snoozed = snooze_until > now_ts and not snapshot.explicit_bot_request
 
@@ -317,17 +550,20 @@ def evaluate_session(
     subagent_blocked = bool(snapshot.is_subagent and pol.suppress_subagent_spawns and not snapshot.explicit_bot_request)
     if subagent_blocked:
         anti_overbot_guards.append(
-            f"Worker subagent of {snapshot.parent_session_id[:16]} — independent bot forging suppressed to prevent parallel sprawl"
+            f"Worker subagent of {(snapshot.parent_session_id or 'parent')[:16]} — independent bot forging suppressed to prevent parallel sprawl"
         )
 
     if not has_entity:
         anti_overbot_guards.append("No anchored repo, domain, or named project detected (general Q&A)")
         missing_to_forge.append("Anchor work to a specific repo, domain, or named project")
-    elif entity_count_distinct >= 3 and dom_share < pol.min_dominant_share:
+    elif is_high_entropy_sweep:
         anti_overbot_guards.append(
             f"High entity entropy ({entity_count_distinct} targets, dominant share {round(dom_share * 100)}% < {round(pol.min_dominant_share * 100)}% floor)"
         )
         missing_to_forge.append(f"Focus >= {round(pol.min_dominant_share * 100)}% of activity on one target")
+    elif is_two_repo_tie:
+        anti_overbot_guards.append("Ambiguous 50/50 split across 2 repos — waiting for clear dominant focus")
+        missing_to_forge.append("Concentrate edits on one primary repository")
 
     is_shallow_single_turn = (
         snapshot.turn_count <= 1
@@ -340,7 +576,7 @@ def evaluate_session(
         anti_overbot_guards.append("Single-turn read-only interaction — insufficient commitment depth")
         missing_to_forge.append("Sustained multi-turn work or real file/build mutations")
 
-    if timing_phase == "TOO_EARLY" and not snapshot.explicit_bot_request:
+    if timing_phase == "TOO_EARLY" and not snapshot.explicit_bot_request and not pre_compaction_rescue and composite < pol.spawn_threshold:
         anti_overbot_guards.append(f"Context window too immature ({round(snapshot.context_fill_ratio * 100)}% fill) — waiting for richer signal")
         missing_to_forge.append("Accumulate meaningful context before crystallizing bot memories")
 
@@ -355,41 +591,75 @@ def evaluate_session(
 
     # Schmitt-Trigger Hysteresis & State Machine
     prev_state = str(prev.get("decision") or "HOLD_OBSERVE")
-    prev_dwell = int(prev.get("dwell_ticks") or 0)
+    prev_dwell = max(0, int(prev.get("dwell_ticks") or 0))
     prev_entity = str(prev.get("dominant_entity") or "")
     same_entity = bool(dom_slug and dom_slug == prev_entity)
-    dwell_ticks = (prev_dwell + 1) if (same_entity and composite >= pol.incubate_threshold) else (1 if composite >= pol.incubate_threshold else 0)
+    dwell_cap = max(pol.min_dwell_ticks, 6)
+    in_hysteresis_hold = (
+        same_entity
+        and prev_state in {"INCUBATING", "FORGE_BOT"}
+        and pol.release_threshold <= composite < pol.incubate_threshold
+    )
+    if same_entity and composite >= pol.incubate_threshold:
+        dwell_ticks = min(dwell_cap, prev_dwell + 1)
+    elif in_hysteresis_hold:
+        # Preserve accumulated dwell inside hysteresis band instead of resetting to 0
+        dwell_ticks = min(dwell_cap, max(1, prev_dwell))
+    elif composite >= pol.incubate_threshold:
+        dwell_ticks = 1
+    else:
+        dwell_ticks = 0
 
     decision = "HOLD_OBSERVE"
     verdict_summary = ""
     evolution_delta: list[str] = []
 
     if matched_existing is not None:
+        matched_name = str(matched_existing.get("name") or matched_existing.get("id") or "bot")
         anti_overbot_guards.append(
-            f"Matched existing bot '{matched_existing.get('name')}' (similarity {round(best_similarity * 100)}%) — duplicate forge blocked"
+            f"Matched existing bot '{matched_name}' (similarity {round(best_similarity * 100)}%) — duplicate forge blocked"
         )
         if blueprint:
-            existing_text = (str(matched_existing.get("system_prompt") or "") + " " + str(matched_existing.get("tagline") or "")).lower()
-            for mem in blueprint.get("pinned_memories") or []:
-                if mem[:45].lower() not in existing_text:
-                    evolution_delta.append(mem)
+            ex_mems = [
+                str(m) for m in (matched_existing.get("pinned_memories") or [])
+                if str(m or "").strip()
+            ] + [
+                str(g) for g in (matched_existing.get("guardrails") or [])
+                if str(g or "").strip()
+            ]
+            ex_blob = (
+                str(matched_existing.get("system_prompt") or "")
+                + "\n"
+                + str(matched_existing.get("tagline") or "")
+                + "\n"
+                + "\n".join(ex_mems)
+            ).lower()
+            candidates = blueprint.get("fresh_memories") or blueprint.get("pinned_memories") or []
+            for mem in candidates:
+                if not _is_memory_covered(str(mem), ex_mems, ex_blob):
+                    evolution_delta.append(str(mem))
+
         should_evolve = bool(
             evolution_delta
             and not subagent_blocked
+            and not is_snoozed
+            and not is_two_repo_tie
             and (snapshot.mutation_count >= 2 or pre_compaction_rescue or is_cross_agent_handoff or snapshot.error_count >= 1 or snapshot.context_fill_ratio >= 0.40)
         )
         if should_evolve:
             decision = "EVOLVE_BOT"
-            verdict_summary = f"Matched '{matched_existing['name']}' — harvest {len(evolution_delta)} fresh context insights into existing bot memory."
+            verdict_summary = f"Matched '{matched_name}' — harvest {len(evolution_delta)} fresh context insights into existing bot memory."
         else:
             decision = "ROUTE_EXISTING"
-            verdict_summary = f"Bind session to existing '{matched_existing['name']}' ({matched_existing.get('memory_tag')}) with zero sprawl."
+            matched_tag = matched_existing.get("memory_tag") or f"bot:{matched_existing.get('id') or ''}"
+            verdict_summary = f"Bind session to existing '{matched_name}' ({matched_tag}) with zero sprawl."
     else:
         hard_blocked = (
             not has_entity
             or is_snoozed
             or subagent_blocked
-            or (entity_count_distinct >= 3 and dom_share < pol.min_dominant_share and not snapshot.explicit_bot_request)
+            or (is_high_entropy_sweep and not snapshot.explicit_bot_request)
+            or is_two_repo_tie
             or is_shallow_single_turn
         )
 
@@ -416,7 +686,7 @@ def evaluate_session(
                 verdict_summary = (
                     f"Optimal moment reached ({timing_phase.replace('_', ' ').lower()}) — forge '{blueprint['name']}' as {blueprint['role_title']}."
                 )
-        elif composite >= pol.incubate_threshold or (prev_state == "INCUBATING" and same_entity and composite >= pol.release_threshold):
+        elif composite >= pol.incubate_threshold or in_hysteresis_hold:
             decision = "INCUBATING"
             gap = round(max(0.01, pol.spawn_threshold - composite), 2)
             missing_to_forge.append(f"Need +{gap:.2f} composite evidence (currently {composite:.2f} / {pol.spawn_threshold:.2f})")
@@ -499,7 +769,7 @@ def evaluate_session(
         },
         "matched_bot": {
             "id": matched_existing.get("id"),
-            "name": matched_existing.get("name"),
+            "name": matched_existing.get("name") or matched_existing.get("id"),
             "memory_tag": matched_existing.get("memory_tag"),
             "similarity": best_similarity,
         } if matched_existing else None,
@@ -511,26 +781,80 @@ def evaluate_session(
     }
 
 
-def compute_cross_agent_handoffs(verdicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_URGENCY_RANK = {"CRITICAL": 2, "WARNING": 1, "NOMINAL": 0}
+
+
+def compute_cross_agent_handoffs(
+    verdicts: list[dict[str, Any]],
+    *,
+    min_dominant_share: float = 0.45,
+    max_activity_gap_sec: float = 7200.0,
+) -> list[dict[str, Any]]:
     """Aggregate active multi-runtime project clusters (AGY <-> Hermes <-> Meta Muse Code)."""
+    # Build canonical sibling stem map across verdicts so e.g. acme + acme-api unify across runtimes
+    all_slugs: set[str] = set()
+    for v in verdicts:
+        if v.get("is_subagent"):
+            continue
+        ent = str((v.get("focus") or {}).get("dominant_entity") or "").strip()
+        slug = strict_slugify(ent)
+        if slug:
+            all_slugs.add(slug)
+
+    def _canonical_group_slug(slug: str) -> str:
+        for suf in ("-api", "-admin", "-web", "-ui", "-cli", "-android", "-vr", "-server", "-client"):
+            if slug.endswith(suf) and len(slug) > len(suf) + 2:
+                stem = slug[: -len(suf)]
+                if stem in all_slugs:
+                    return stem
+        return slug
+
     groups: dict[str, list[dict[str, Any]]] = {}
     for v in verdicts:
         if v.get("is_subagent"):
             continue
         ent = str((v.get("focus") or {}).get("dominant_entity") or "").strip()
         share = float((v.get("focus") or {}).get("dominant_share") or 0.0)
-        if not ent or share < 0.45:
+        if not ent or share < min_dominant_share:
             continue
-        slug = slugify(ent)
-        groups.setdefault(slug, []).append(v)
+        slug = strict_slugify(ent)
+        if not slug:
+            continue
+        groups.setdefault(_canonical_group_slug(slug), []).append(v)
 
     handoffs: list[dict[str, Any]] = []
     for slug, members in groups.items():
-        runtimes = sorted({str(m.get("runtime") or "") for m in members if m.get("runtime") and m.get("runtime") != "synthetic"})
+        # Filter to recent/proximate sessions around the most recently active member
+        ts_vals = [float((m.get("telemetry") or {}).get("last_activity_at") or 0.0) for m in members]
+        max_ts = max(ts_vals) if ts_vals else 0.0
+        if max_ts > 0.0:
+            proximate = [
+                m for m, ts in zip(members, ts_vals)
+                if ts <= 0.0 or (max_ts - ts) <= max_activity_gap_sec
+            ]
+        else:
+            proximate = list(members)
+
+        # Require at least one live/active session (avoid clustering purely dead archived sessions)
+        if not any(bool(m.get("is_active", True)) for m in proximate):
+            continue
+
+        runtimes = sorted({
+            str(m.get("runtime") or "").strip().lower()
+            for m in proximate
+            if m.get("runtime") and str(m.get("runtime")).strip().lower() != "synthetic"
+        })
         if len(runtimes) < 2:
             continue
-        primary = sorted(members, key=lambda m: (float(m.get("composite_score") or 0.0), float((m.get("telemetry") or {}).get("last_activity_at") or 0.0)), reverse=True)[0]
-        matched = primary.get("matched_bot")
+
+        members = proximate
+        primary = sorted(
+            members,
+            key=lambda m: (float(m.get("composite_score") or 0.0), float((m.get("telemetry") or {}).get("last_activity_at") or 0.0)),
+            reverse=True,
+        )[0]
+        # Check ALL cluster members for an existing bot match (not just primary)
+        matched = primary.get("matched_bot") or next((m.get("matched_bot") for m in members if m.get("matched_bot")), None)
         max_fill = max(float((m.get("context_window") or {}).get("fill_pct") or 0.0) for m in members)
         etas: list[float] = []
         turns_left: list[float] = []
@@ -591,7 +915,10 @@ def compute_cross_agent_handoffs(verdicts: list[dict[str, Any]]) -> list[dict[st
             "summary": f"{' ↔ '.join(r.upper() for r in runtimes)} active on '{slug}' — unify context under shared Project Bot memory.",
         })
 
-    handoffs.sort(key=lambda h: (1 if h["urgency"] == "CRITICAL" else 0, h["session_count"], h["max_context_fill_pct"]), reverse=True)
+    handoffs.sort(
+        key=lambda h: (_URGENCY_RANK.get(h["urgency"], 0), h["session_count"], h["max_context_fill_pct"]),
+        reverse=True,
+    )
     return handoffs
 
 
@@ -618,11 +945,6 @@ def simulate_session_profile(
     if isinstance(raw_policy, dict):
         overrides = {**raw_policy, **overrides}
     pol = GovernorPolicy.from_dict({**base_pol_dict, **overrides})
-    # Keep strict Schmitt-Trigger ordering release < incubate < spawn
-    if pol.incubate_threshold >= pol.spawn_threshold:
-        pol.incubate_threshold = round(max(0.30, pol.spawn_threshold - 0.14), 3)
-    if pol.release_threshold >= pol.incubate_threshold:
-        pol.release_threshold = round(max(0.20, pol.incubate_threshold - 0.06), 3)
 
     # Normalize fill ratio if caller passed percentage (0..100)
     if body.get("context_fill_ratio") is None and body.get("context_fill_pct") is not None:
@@ -659,8 +981,8 @@ def simulate_session_profile(
         except (TypeError, ValueError):
             target_dwell = pol.min_dwell_ticks
 
-    dom_slug = slugify(snap.dominant_entity) if snap.dominant_entity else ""
-    if dom_slug and (target_dwell > 1 or prev_decision == "INCUBATING"):
+    dom_slug = strict_slugify(snap.dominant_entity) if snap.dominant_entity else ""
+    if dom_slug and (target_dwell > 1 or prev_decision in {"INCUBATING", "FORGE_BOT"}):
         prev_mem = {
             "decision": prev_decision,
             "dwell_ticks": max(0, target_dwell - 1) if target_dwell > 0 else 0,
@@ -669,20 +991,24 @@ def simulate_session_profile(
     else:
         prev_mem = {}
 
-    recurrence_count = max(1, min(15, int(body.get("recurrence_count") or 1)))
+    recurrence_count = _safe_int(body, "recurrence_count", 1, 1, 15)
     raw_cross = body.get("cross_agent_runtimes")
     cross_rts = [str(r).strip().lower() for r in raw_cross if str(r).strip()] if isinstance(raw_cross, list) else None
 
-    recent_spawns_n = max(0, min(20, int(body.get("recent_spawns_in_hour") or 0)))
-    # Space synthetic spawns beyond cooldown unless budget is hit or cooldown specifically requested
+    recent_spawns_n = _safe_int(body, "recent_spawns_in_hour", 0, 0, 20)
+    # Distribute synthetic spawns strictly inside the 3600s window so budget counts always match
     in_cooldown_flag = bool(body.get("in_cooldown", False))
     if recent_spawns_n > 0:
-        if in_cooldown_flag:
-            recent_spawns = [now_ts - max(10, pol.cooldown_sec // 3) - (i * 200) for i in range(recent_spawns_n)]
+        min_age = max(10.0, pol.cooldown_sec / 3.0) if in_cooldown_flag else min(3500.0, float(pol.cooldown_sec) + 30.0)
+        max_age = 3540.0
+        if recent_spawns_n == 1:
+            recent_spawns = [now_ts - min_age]
         else:
-            recent_spawns = [now_ts - (pol.cooldown_sec + 60) - (i * 180) for i in range(recent_spawns_n)]
+            span = max(1.0, max_age - min_age)
+            step = span / (recent_spawns_n - 1)
+            recent_spawns = [now_ts - (min_age + i * step) for i in range(recent_spawns_n)]
     else:
-        recent_spawns = [now_ts - max(10, pol.cooldown_sec // 3)] if in_cooldown_flag else []
+        recent_spawns = [now_ts - max(10.0, pol.cooldown_sec / 3.0)] if in_cooldown_flag else []
 
     verdict = evaluate_session(
         snap,
@@ -822,7 +1148,7 @@ def simulate_session_profile(
         hyst_zone = "BELOW_RELEASE_GATE"
 
     hard_blocked = verdict["decision"] == "HOLD_OBSERVE" and any(
-        any(tok in g.lower() for tok in ("no anchored", "entropy", "subagent", "single-turn", "snoozed"))
+        any(tok in g.lower() for tok in ("no anchored", "entropy", "50/50 split", "subagent", "single-turn", "snoozed"))
         for g in verdict.get("anti_overbot_guards") or []
     )
     budget_exhausted = recent_spawns_n >= pol.max_spawns_per_hour and not snap.explicit_bot_request
@@ -875,9 +1201,9 @@ def simulate_session_profile(
             f"Schmitt-Trigger passed ({comp:.3f} >= {pol.spawn_threshold:.2f}, dwell {verdict['dwell_ticks']}/{pol.min_dwell_ticks}) → FORGE_BOT '{(verdict.get('blueprint') or {}).get('name')}'."
         )
     elif verdict["decision"] == "INCUBATING":
-        if prev_decision == "INCUBATING" and comp < pol.incubate_threshold and comp >= pol.release_threshold:
+        if prev_decision in {"INCUBATING", "FORGE_BOT"} and comp < pol.incubate_threshold and comp >= pol.release_threshold:
             reasoning.append(
-                f"Schmitt-Trigger hysteresis hold: previous state INCUBATING retained because {comp:.3f} >= release_threshold {pol.release_threshold:.2f} (prevents flicker)."
+                f"Schmitt-Trigger hysteresis hold: previous state {prev_decision} retained because {comp:.3f} >= release_threshold {pol.release_threshold:.2f} (prevents flicker)."
             )
         elif comp >= pol.spawn_threshold:
             reasoning.append(
@@ -1139,15 +1465,17 @@ def run_calibration_suite(policy: GovernorPolicy | None = None) -> dict[str, Any
             snap,
             existing_bots=mock_bots,
             policy=pol,
-            session_memory={"decision": "INCUBATING", "dwell_ticks": pol.min_dwell_ticks, "dominant_entity": slugify(snap.dominant_entity)} if key in {"deep_single_sprint", "project_family_clustering", "muse_deep_sprint"} else {},
+            session_memory={"decision": "INCUBATING", "dwell_ticks": pol.min_dwell_ticks, "dominant_entity": strict_slugify(snap.dominant_entity)} if key in {"deep_single_sprint", "project_family_clustering", "muse_deep_sprint"} else {},
             cross_agent_runtimes=spec.get("cross_agent_runtimes"),
         )
         ok = verdict["decision"] == spec["expected"]
         if ok:
             passed += 1
-        elif spec["expected"] == "HOLD_OBSERVE" and verdict["decision"] in {"FORGE_BOT", "EVOLVE_BOT"}:
+        elif spec["expected"] == "HOLD_OBSERVE" and verdict["decision"] in {"FORGE_BOT", "EVOLVE_BOT", "INCUBATING"}:
             false_positives += 1
-        elif spec["expected"] in {"FORGE_BOT", "EVOLVE_BOT"} and verdict["decision"] == "HOLD_OBSERVE":
+        elif spec["expected"] == "EVOLVE_BOT" and verdict["decision"] == "FORGE_BOT":
+            false_positives += 1
+        elif spec["expected"] in {"FORGE_BOT", "EVOLVE_BOT"} and verdict["decision"] in {"HOLD_OBSERVE", "INCUBATING", "ROUTE_EXISTING"}:
             false_negatives += 1
 
         if spec["expected"] == "HOLD_OBSERVE":
@@ -1192,7 +1520,7 @@ def run_calibration_suite(policy: GovernorPolicy | None = None) -> dict[str, Any
             "underbot_triggers": {"passed": underbot_passed, "total": underbot_total},
             "dedupe_guards": {"passed": dedupe_passed, "total": dedupe_total},
             "muse_and_handoff": {"passed": muse_passed, "total": muse_total},
-            "false_positive_rate_pct": round((false_positives / max(1, overbot_total)) * 100.0, 1),
+            "false_positive_rate_pct": round((false_positives / max(1, overbot_total + dedupe_total)) * 100.0, 1),
             "false_negative_rate_pct": round((false_negatives / max(1, underbot_total + dedupe_total)) * 100.0, 1),
         },
         "scenarios": results,

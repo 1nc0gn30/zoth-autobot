@@ -1,11 +1,12 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.2.0 — Python CLI (HTTP daemon client + offline --local mode).
+Zoth AutoBot v2.4.0 — Python CLI (HTTP daemon client + offline --local mode).
 
 Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
-handoffs, rolling Compaction Horizon timelines, interactive Live Governor
-simulations, calibration proofs, fleet hygiene, policy updates, forging, and
-blueprint export from either the live :8192 daemon or directly offline (--local).
+handoffs, Chronicle Vault continuity recall, rolling Compaction Horizon timelines,
+interactive Live Governor simulations, calibration proofs, fleet hygiene, policy
+updates, forging, and blueprint export from either the live :8192 daemon or
+directly offline (--local) without mutating governor_state.json on read-only queries.
 """
 
 from __future__ import annotations
@@ -30,6 +31,12 @@ import lifecycle
 import mcp_server
 import server as autobot_server
 
+_VALUE_TAKING_OPTIONS = frozenset({
+    "--runtime", "--project", "--limit", "--prompt", "--fill", "--turns",
+    "--mutations", "--errors", "--dwell", "--recurrence", "--compactions",
+    "--prev-decision", "--recent-spawns", "--spawn-threshold", "--rescue-fill",
+})
+
 
 def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -42,26 +49,34 @@ def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str,
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")
-    except urllib.error.URLError as exc:
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", None) or exc
         return 0, json.dumps(
             {
                 "ok": False,
                 "error": "daemon_unreachable",
                 "url": base_url,
-                "detail": str(exc.reason or exc),
-                "hint": "Pass --local for offline execution or start the daemon via 'zoth-autobot serve'.",
+                "detail": str(reason),
+                "hint": "Pass --local for offline execution or start the daemon via 'systemctl --user start zoth-autobot.service'.",
             },
             indent=2,
         )
 
 
 def _hoist_global_flags(argv: list[str]) -> list[str]:
-    """Allow --local, --json, and --url to appear before or after the subcommand."""
+    """Allow --local, --json, and --url before or after the subcommand without eating option values or args after `--`."""
     front: list[str] = []
     rest: list[str] = []
     i = 0
     while i < len(argv):
         tok = argv[i]
+        if tok == "--":
+            rest.extend(argv[i:])
+            break
+        if tok in _VALUE_TAKING_OPTIONS and i + 1 < len(argv):
+            rest.extend([tok, argv[i + 1]])
+            i += 2
+            continue
         if tok in {"--local", "--json"}:
             front.append(tok)
             i += 1
@@ -123,7 +138,7 @@ def run_cli(argv: list[str] | None = None) -> int:
         help="Governor daemon base URL",
     )
     parser.add_argument("--local", action="store_true", help="Run directly in-process without contacting HTTP daemon")
-    parser.add_argument("--json", action="store_true", help="Output JSON (default; kept for backwards compatibility)")
+    parser.add_argument("--json", action="store_true", help="Force JSON output (including export)")
 
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status", help="Query governor daemon health")
@@ -203,10 +218,12 @@ def run_cli(argv: list[str] | None = None) -> int:
                 json.dumps(
                     {
                         "ok": True,
+                        "status": "ok",
                         "service": "zoth-autobot",
                         "version": autobot_server.VERSION,
                         "mode": pol.mode,
                         "spawn_threshold": pol.spawn_threshold,
+                        "local": True,
                     },
                     indent=2,
                 )
@@ -227,9 +244,11 @@ def run_cli(argv: list[str] | None = None) -> int:
             return 0
         if cmd == "policy":
             if args.mode:
-                state["policy"] = governor.GovernorPolicy.from_dict({**state["policy"], "mode": args.mode}).to_dict()
-                bridge.save_state(state)
-            print(json.dumps({"ok": True, "policy": state["policy"]}, indent=2))
+                _, new_pol = bridge.update_policy({"mode": args.mode})
+                bridge.append_ledger({"event": "POLICY_UPDATED", "policy": new_pol, "source": "cli_local"})
+                print(json.dumps({"ok": True, "policy": new_pol}, indent=2))
+            else:
+                print(json.dumps({"ok": True, "policy": state["policy"]}, indent=2))
             return 0
         if cmd == "simulate":
             sim_payload = _build_sim_payload(args)
@@ -248,46 +267,73 @@ def run_cli(argv: list[str] | None = None) -> int:
                 runtime=args.runtime,
                 limit=args.limit,
                 include_subagents=bool(args.include_subagents),
+                persist_state=False,
             )
             print(json.dumps(tl, indent=2))
             return 0
         if cmd in {"scan", "handoffs", "overview"}:
             eng = autobot_server.AutoBotEngine()
-            ov = eng.build_overview(force_refresh=True)
+            ov = eng.build_overview(force_refresh=True, persist_state=False)
             if cmd == "overview":
                 print(json.dumps(ov, indent=2))
             elif cmd == "handoffs":
-                print(json.dumps({"ok": True, "count": len(ov["handoffs"]), "handoffs": ov["handoffs"]}, indent=2))
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "count": len(ov["handoffs"]),
+                            "vault_online": ov["summary"]["vault_online"],
+                            "runtime_counts": ov["summary"]["runtime_counts"],
+                            "handoffs": ov["handoffs"],
+                        },
+                        indent=2,
+                    )
+                )
             else:
                 sessions = ov["sessions"]
                 if args.runtime != "all":
                     sessions = [s for s in sessions if s.get("runtime") == args.runtime]
                 print(
                     json.dumps(
-                        {"ok": True, "count": len(sessions), "runtime_filter": args.runtime, "sessions": sessions},
+                        {
+                            "ok": True,
+                            "count": len(sessions),
+                            "runtime_filter": args.runtime,
+                            "runtime_counts": ov["summary"]["runtime_counts"],
+                            "sessions": sessions,
+                        },
                         indent=2,
                     )
                 )
             return 0
         if cmd == "forge":
             eng = autobot_server.AutoBotEngine()
-            verdict = eng.get_session(args.session_id)
+            verdict = eng.get_session(args.session_id, persist_state=False)
             if not verdict or not verdict.get("blueprint"):
                 print(json.dumps({"ok": False, "error": "blueprint_not_found", "session_id": args.session_id}))
                 return 1
+            action = "EVOLVE_BOT" if verdict.get("decision") == "EVOLVE_BOT" else "FORGE_BOT"
             res = bridge.forge_or_evolve_bot(
-                verdict["blueprint"], session_id=args.session_id, sync_to_bot_os=pol.sync_to_bot_os
+                verdict["blueprint"],
+                action=action,
+                session_id=args.session_id,
+                evolution_delta=verdict.get("evolution_delta") or [],
+                sync_to_bot_os=pol.sync_to_bot_os,
             )
             print(json.dumps(res, indent=2))
             return 0
         if cmd == "export":
             eng = autobot_server.AutoBotEngine()
-            verdict = eng.get_session(args.session_id)
+            verdict = eng.get_session(args.session_id, persist_state=False)
             bp = verdict.get("blueprint") if verdict else None
             if not bp:
                 print(json.dumps({"ok": False, "error": "blueprint_not_found", "session_id": args.session_id}))
                 return 1
-            print(json.dumps({"ok": True, "session_id": args.session_id, "blueprint": bp}, indent=2))
+            eff_fmt = "json" if args.json else args.format
+            if eff_fmt == "md":
+                sys.stdout.write(autobot_server.render_blueprint_markdown(bp))
+            else:
+                print(json.dumps({"ok": True, "session_id": args.session_id, "blueprint": bp}, indent=2))
             return 0
 
     # HTTP daemon client mode
@@ -299,7 +345,7 @@ def run_cli(argv: list[str] | None = None) -> int:
     elif cmd == "handoffs":
         code, text = _http_call(args.url, "/api/handoffs?refresh=1")
     elif cmd == "continuity":
-        params = {}
+        params: dict[str, str] = {}
         if args.query:
             params["q"] = args.query
         if args.project:
@@ -309,10 +355,10 @@ def run_cli(argv: list[str] | None = None) -> int:
         qs_part = f"?{urllib.parse.urlencode(params)}" if params else ""
         code, text = _http_call(args.url, f"/api/continuity/project{qs_part}")
     elif cmd == "timeline":
-        params = [f"runtime={urllib.parse.quote(args.runtime)}", f"limit={int(args.limit)}"]
+        params_list = [f"runtime={urllib.parse.quote(args.runtime)}", f"limit={int(args.limit)}"]
         if args.include_subagents:
-            params.append("include_subagents=1")
-        code, text = _http_call(args.url, f"/api/timeline?{'&'.join(params)}")
+            params_list.append("include_subagents=1")
+        code, text = _http_call(args.url, f"/api/timeline?{'&'.join(params_list)}")
     elif cmd == "simulate":
         code, text = _http_call(args.url, "/api/simulate/session", method="POST", body=_build_sim_payload(args))
     elif cmd == "overview":
@@ -333,8 +379,9 @@ def run_cli(argv: list[str] | None = None) -> int:
     elif cmd == "forge":
         code, text = _http_call(args.url, "/api/forge", method="POST", body={"session_id": args.session_id})
     elif cmd == "export":
+        eff_fmt = "json" if args.json else args.format
         code, text = _http_call(
-            args.url, f"/api/export/blueprint/{urllib.parse.quote(args.session_id)}?format={args.format}"
+            args.url, f"/api/export/blueprint/{urllib.parse.quote(args.session_id, safe='')}?format={eff_fmt}"
         )
     else:
         parser.print_help()

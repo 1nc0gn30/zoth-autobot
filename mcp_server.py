@@ -1,18 +1,19 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.2.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v2.4.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes Zoth AutoBot's context-window equilibrium governor directly to Antigravity
-(AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
-  - autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
-  - autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs
-  - autobot_timeline           : Inspect rolling Compaction Horizon & Burn-Rate timeline
-  - autobot_simulate_session   : Run What-If session profiles through the 5-axis Governor
-  - autobot_evaluate_context   : Score an arbitrary context trajectory without spawning
-  - autobot_forge_bot          : Forge or evolve a bot and sync to Zoth Bot OS (:8190)
-  - autobot_feedback           : Submit over-bot/under-bot calibration feedback
-  - autobot_fleet_audit        : Audit bot fleet for duplicates & dormant sprawl
-  - autobot_calibration_prove  : Run the 9-scenario mathematical equilibrium proof suite
+Exposes all 10 Zoth AutoBot context-window equilibrium governor tools directly to
+Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
+  1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
+  2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
+  3. autobot_timeline           : Inspect rolling Compaction Horizon & Burn-Rate timeline
+  4. autobot_simulate_session   : Run What-If session profiles through the 5-axis Governor
+  5. autobot_evaluate_context   : Score an arbitrary context trajectory without spawning
+  6. autobot_forge_bot          : Forge or evolve a bot and sync to Zoth Bot OS (:8190)
+  7. autobot_feedback           : Submit over-bot/under-bot calibration feedback
+  8. autobot_fleet_audit        : Audit bot fleet for duplicates & dormant sprawl
+  9. autobot_calibration_prove  : Run the 9-scenario mathematical equilibrium proof suite
+ 10. autobot_project_continuity : Query Chronicle Vault (:8161) continuity recall bridge
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.3.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.4.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -43,16 +44,16 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agy_limit": {"type": "integer", "default": 10},
-                "hermes_limit": {"type": "integer", "default": 4},
-                "muse_limit": {"type": "integer", "default": 5},
+                "agy_limit": {"type": "integer", "default": 10, "minimum": 0, "maximum": 50},
+                "hermes_limit": {"type": "integer", "default": 4, "minimum": 0, "maximum": 50},
+                "muse_limit": {"type": "integer", "default": 5, "minimum": 0, "maximum": 50},
                 "runtime": {"type": "string", "enum": ["all", "agy", "hermes", "muse"], "default": "all"},
             },
         },
     },
     {
         "name": "autobot_handoffs",
-        "description": "Detect projects actively shared across multiple AI agent runtimes (AGY, Hermes, Meta Muse Code) that benefit from shared Project Bot memory sync.",
+        "description": "Detect projects actively shared across multiple AI agent runtimes (AGY, Hermes, Meta Muse Code) enriched with Chronicle Vault continuity warnings.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -62,7 +63,8 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "runtime": {"type": "string", "enum": ["all", "agy", "hermes", "muse"], "default": "all"},
-                "limit": {"type": "integer", "default": 16},
+                "limit": {"type": "integer", "default": 16, "minimum": 1, "maximum": 100},
+                "include_subagents": {"type": "boolean", "default": False},
             },
         },
     },
@@ -79,7 +81,16 @@ TOOLS: list[dict[str, Any]] = [
                 "turn_count": {"type": "integer", "default": 5},
                 "mutation_count": {"type": "integer", "default": 4},
                 "error_count": {"type": "integer", "default": 1},
+                "duration_min": {"type": "number", "default": 12.0},
                 "dwell_ticks": {"type": "integer", "default": 2},
+                "recurrence_count": {"type": "integer", "default": 1},
+                "compaction_count": {"type": "integer", "default": 0},
+                "prev_decision": {"type": "string", "enum": ["HOLD_OBSERVE", "INCUBATING", "FORGE_BOT"], "default": "HOLD_OBSERVE"},
+                "is_subagent": {"type": "boolean", "default": False},
+                "explicit_bot_request": {"type": "boolean", "default": False},
+                "recent_spawns_in_hour": {"type": "integer", "default": 0},
+                "in_cooldown": {"type": "boolean", "default": False},
+                "use_live_bots": {"type": "boolean", "default": True},
                 "cross_agent_runtimes": {"type": "array", "items": {"type": "string"}},
                 "policy_overrides": {"type": "object"},
             },
@@ -112,13 +123,14 @@ TOOLS: list[dict[str, Any]] = [
                 "blueprint": {"type": "object"},
                 "action": {"type": "string", "enum": ["FORGE_BOT", "EVOLVE_BOT"], "default": "FORGE_BOT"},
                 "session_id": {"type": "string", "default": ""},
+                "evolution_delta": {"type": "array", "items": {"type": "string"}},
                 "sync_to_bot_os": {"type": "boolean", "default": True},
             },
         },
     },
     {
         "name": "autobot_feedback",
-        "description": "Calibrate the Governor threshold using operator feedback ('dismiss_overbot', 'force_underbot', 'approve', 'unsnooze').",
+        "description": "Calibrate the Governor threshold using operator feedback ('dismiss_overbot', 'force_underbot', 'approve', 'unsnooze', 'reset_calibration').",
         "inputSchema": {
             "type": "object",
             "required": ["feedback_type"],
@@ -126,6 +138,7 @@ TOOLS: list[dict[str, Any]] = [
                 "feedback_type": {"type": "string", "enum": ["dismiss_overbot", "force_underbot", "approve", "unsnooze", "reset_calibration"]},
                 "entity": {"type": "string", "default": ""},
                 "session_id": {"type": "string", "default": ""},
+                "snooze_minutes": {"type": "integer", "default": 120, "minimum": 5, "maximum": 10080},
                 "note": {"type": "string", "default": ""},
             },
         },
@@ -155,6 +168,13 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _int_arg(args: dict[str, Any], key: str, default: int, lo: int = 0, hi: int = 100) -> int:
+    val = args.get(key)
+    if val is None or isinstance(val, bool):
+        return default
+    return max(lo, min(hi, int(val)))
+
+
 def _scan_and_evaluate_live(
     *,
     agy_limit: int = 10,
@@ -163,36 +183,47 @@ def _scan_and_evaluate_live(
     runtime_filter: str = "all",
     existing_bots: list[dict[str, Any]],
     pol: governor.GovernorPolicy,
+    state: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    st = state if isinstance(state, dict) else bridge.load_state()
+    session_mem = dict(st.get("session_memory") or {})
+    snoozed = dict(st.get("snoozed_entities") or {})
+    recent_spawns = list(st.get("recent_spawn_timestamps") or [])
+    forged_sessions = dict(st.get("forged_sessions") or {})
+
     snaps = context_monitor.scan_all_live_sessions(
         agy_limit=agy_limit,
         hermes_limit=hermes_limit,
         muse_limit=muse_limit,
     )
     recurrence = Counter(
-        synthesizer.slugify(s.dominant_entity)
+        synthesizer.strict_slugify(s.dominant_entity)
         for s in snaps
-        if s.dominant_entity and s.dominant_share >= 0.45 and not s.is_subagent
+        if s.dominant_entity and s.dominant_share >= pol.min_dominant_share and not s.is_subagent
     )
     entity_runtimes: dict[str, set[str]] = {}
     for s in snaps:
-        if s.dominant_entity and s.dominant_share >= 0.45 and not s.is_subagent:
-            slug = synthesizer.slugify(s.dominant_entity)
-            entity_runtimes.setdefault(slug, set()).add(s.runtime)
+        if s.dominant_entity and s.dominant_share >= pol.min_dominant_share and not s.is_subagent:
+            slug = synthesizer.strict_slugify(s.dominant_entity)
+            if slug and s.runtime and s.runtime != "synthetic":
+                entity_runtimes.setdefault(slug, set()).add(s.runtime)
 
     verdicts: list[dict[str, Any]] = []
     for s in snaps:
-        slug = synthesizer.slugify(s.dominant_entity) if s.dominant_entity else ""
-        verdicts.append(
-            governor.evaluate_session(
-                s,
-                existing_bots=existing_bots,
-                policy=pol,
-                recurrence_count=max(1, recurrence.get(slug, 1)) if slug else 1,
-                cross_agent_runtimes=sorted(entity_runtimes.get(slug, set())) if slug else None,
-            )
+        slug = synthesizer.strict_slugify(s.dominant_entity) if s.dominant_entity else ""
+        verdict = governor.evaluate_session(
+            s,
+            existing_bots=existing_bots,
+            policy=pol,
+            session_memory=session_mem.get(s.session_id),
+            recurrence_count=max(1, recurrence.get(slug, 1)) if slug else 1,
+            cross_agent_runtimes=sorted(entity_runtimes.get(slug, set())) if slug else None,
+            snoozed_entities=snoozed,
+            recent_spawn_timestamps=recent_spawns,
         )
-    handoffs = governor.compute_cross_agent_handoffs(verdicts)
+        verdict["already_forged"] = s.session_id in forged_sessions
+        verdicts.append(verdict)
+    handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share)
     runtime_counts = dict(Counter(v["runtime"] for v in verdicts))
     rt = (runtime_filter or "all").strip().lower()
     if rt and rt != "all":
@@ -204,16 +235,17 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
     args = arguments if isinstance(arguments, dict) else {}
     state = bridge.load_state()
     pol = governor.GovernorPolicy.from_dict(state.get("policy"))
-    unified = bridge.get_unified_bots()
 
     if name == "autobot_scan_windows":
+        unified = bridge.get_unified_bots()
         verdicts, handoffs, runtime_counts = _scan_and_evaluate_live(
-            agy_limit=int(args.get("agy_limit") or 10),
-            hermes_limit=int(args.get("hermes_limit") or 4),
-            muse_limit=int(args.get("muse_limit") or 5),
+            agy_limit=_int_arg(args, "agy_limit", 10, 0, 50),
+            hermes_limit=_int_arg(args, "hermes_limit", 4, 0, 50),
+            muse_limit=_int_arg(args, "muse_limit", 5, 0, 50),
             runtime_filter=str(args.get("runtime") or "all"),
             existing_bots=unified["bots"],
             pol=pol,
+            state=state,
         )
         return {
             "ok": True,
@@ -225,9 +257,11 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         }
 
     if name == "autobot_handoffs":
+        unified = bridge.get_unified_bots()
         _, handoffs, runtime_counts = _scan_and_evaluate_live(
             existing_bots=unified["bots"],
             pol=pol,
+            state=state,
         )
         handoffs, vault_online = bridge.enrich_handoffs_with_vault(handoffs, force=False)
         return {
@@ -245,24 +279,29 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         return eng.build_timeline(
             force_refresh=True,
             runtime=str(args.get("runtime") or "all"),
-            limit=int(args.get("limit") or 16),
+            limit=_int_arg(args, "limit", 16, 1, 100),
+            include_subagents=bool(args.get("include_subagents", False)),
+            persist_state=False,
         )
 
     if name == "autobot_simulate_session":
+        use_live = bool(args.get("use_live_bots", True))
+        existing = bridge.get_unified_bots()["bots"] if use_live else []
         return governor.simulate_session_profile(
             args,
-            existing_bots=unified["bots"] if bool(args.get("use_live_bots", True)) else [],
+            existing_bots=existing,
             base_policy=pol,
         )
 
     if name == "autobot_evaluate_context":
+        unified = bridge.get_unified_bots()
         snap = context_monitor.build_synthetic_snapshot(args)
         cross_rt = args.get("cross_agent_runtimes") if isinstance(args.get("cross_agent_runtimes"), list) else None
         verdict = governor.evaluate_session(
             snap,
             existing_bots=unified["bots"],
             policy=pol,
-            session_memory={"decision": "INCUBATING", "dwell_ticks": pol.min_dwell_ticks, "dominant_entity": synthesizer.slugify(snap.dominant_entity)} if snap.dominant_entity else {},
+            session_memory={"decision": "INCUBATING", "dwell_ticks": pol.min_dwell_ticks, "dominant_entity": synthesizer.strict_slugify(snap.dominant_entity)} if snap.dominant_entity else {},
             cross_agent_runtimes=cross_rt,
         )
         return {"ok": True, "verdict": verdict}
@@ -271,11 +310,14 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         bp = args.get("blueprint")
         if not isinstance(bp, dict):
             raise ValueError("blueprint object is required")
+        raw_delta = args.get("evolution_delta")
+        evo_delta = [str(x) for x in raw_delta if str(x or "").strip()] if isinstance(raw_delta, list) else None
         return bridge.forge_or_evolve_bot(
             bp,
             action=str(args.get("action") or "FORGE_BOT"),
             session_id=str(args.get("session_id") or ""),
-            sync_to_bot_os=bool(args.get("sync_to_bot_os", True)),
+            evolution_delta=evo_delta,
+            sync_to_bot_os=bool(args.get("sync_to_bot_os", pol.sync_to_bot_os)),
         )
 
     if name == "autobot_feedback":
@@ -283,10 +325,12 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             str(args.get("feedback_type") or ""),
             entity=str(args.get("entity") or ""),
             session_id=str(args.get("session_id") or ""),
+            snooze_minutes=_int_arg(args, "snooze_minutes", 120, 5, 10080),
             note=str(args.get("note") or ""),
         )
 
     if name == "autobot_fleet_audit":
+        unified = bridge.get_unified_bots()
         return lifecycle.audit_fleet_hygiene(unified["bots"])
 
     if name == "autobot_calibration_prove":
@@ -303,12 +347,17 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
 
 
 def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
-    req_id = req.get("id")
     method = str(req.get("method") or "")
+    has_id = "id" in req
+    req_id = req.get("id")
     params = req.get("params") if isinstance(req.get("params"), dict) else {}
 
-    if method == "notifications/initialized":
+    # JSON-RPC 2.0: notifications (no "id" or notifications/*) must NEVER receive a reply
+    if not has_id or method.startswith("notifications/"):
         return None
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "initialize":
         return {
@@ -355,20 +404,37 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> None:
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-            if not isinstance(req, dict):
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
                 continue
-        except Exception:
-            continue
-        resp = handle_rpc_request(req)
-        if resp is not None:
-            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            try:
+                req = json.loads(line)
+            except Exception as exc:
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+                continue
+            if not isinstance(req, dict):
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+                }
+                sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+                continue
+            resp = handle_rpc_request(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+    except BrokenPipeError:
+        return
 
 
 if __name__ == "__main__":

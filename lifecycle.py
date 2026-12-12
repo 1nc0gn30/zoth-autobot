@@ -1,6 +1,6 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.0.0 — Fleet Hygiene, Duplicate Detection & Bot Consolidation Engine.
+Zoth AutoBot v2.4.0 — Fleet Hygiene, Duplicate Detection & Bot Consolidation Engine.
 
 Prevents long-term bot sprawl by:
   - Detecting overlapping/duplicate bot pairs across the unified fleet
@@ -15,11 +15,40 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from synthesizer import slugify
+from synthesizer import strict_slugify
+
+_GENERIC_IDENTITY_TOKENS = frozenset({
+    "bot", "api", "app", "web", "os", "pro", "studio", "v2", "v3",
+    "server", "client", "ai", "zoth", "project", "local", "tool", "tools",
+})
 
 
-def _token_set(text: str) -> set[str]:
-    return {t for t in slugify(text).split("-") if len(t) >= 2}
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_list(val: Any) -> list[Any]:
+    if isinstance(val, list):
+        return val
+    if isinstance(val, tuple):
+        return list(val)
+    return []
+
+
+def _token_set(text: str, *, drop_generic: bool = True) -> set[str]:
+    slug = strict_slugify(text)
+    if not slug:
+        return set()
+    toks = {t for t in slug.split("-") if len(t) >= 2}
+    if drop_generic:
+        specific = toks - _GENERIC_IDENTITY_TOKENS
+        return specific if specific else toks
+    return toks
 
 
 def _parse_iso_age_days(raw: str | None, now: float) -> float | None:
@@ -29,7 +58,10 @@ def _parse_iso_age_days(raw: str | None, now: float) -> float | None:
         t = str(raw).strip()
         if t.endswith("Z"):
             t = t[:-1] + "+00:00"
-        ts = datetime.fromisoformat(t).timestamp()
+        dt = datetime.fromisoformat(t)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ts = dt.timestamp()
         return round(max(0.0, (now - ts) / 86400.0), 1)
     except Exception:
         return None
@@ -40,9 +72,9 @@ def pairwise_bot_similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float
     reasons: list[str] = []
     score = 0.0
 
-    id_a = slugify(str(a.get("id") or a.get("name") or ""))
-    id_b = slugify(str(b.get("id") or b.get("name") or ""))
-    if id_a and id_a == id_b:
+    id_a = strict_slugify(str(a.get("id") or a.get("name") or ""))
+    id_b = strict_slugify(str(b.get("id") or b.get("name") or ""))
+    if id_a and id_b and id_a == id_b:
         return 1.0, ["Identical bot slug"]
 
     dom_a = str(a.get("domain") or "").strip().lower()
@@ -63,23 +95,33 @@ def pairwise_bot_similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float
 
     tok_a = _token_set(id_a) | _token_set(str(a.get("name") or ""))
     tok_b = _token_set(id_b) | _token_set(str(b.get("name") or ""))
-    for kw in (a.get("keywords") or []):
+    for kw in _as_list(a.get("keywords")):
         tok_a |= _token_set(str(kw))
-    for kw in (b.get("keywords") or []):
+    for kw in _as_list(b.get("keywords")):
         tok_b |= _token_set(str(kw))
 
     if tok_a and tok_b:
         inter = tok_a & tok_b
         union = tok_a | tok_b
         jacc = len(inter) / max(1, len(union))
-        contain = len(inter) / max(1, min(len(tok_a), len(tok_b)))
-        tok_sim = max(jacc, contain * 0.78)
+        # Avoid single-token coincidence hijacking unless it is a distinctive multi-char stem
+        if len(inter) >= 2 or (len(inter) == 1 and min(len(tok_a), len(tok_b)) == 1):
+            contain = len(inter) / max(1, min(len(tok_a), len(tok_b)))
+            tok_sim = max(jacc, contain * 0.78)
+        else:
+            tok_sim = jacc
         if tok_sim > score:
             score = tok_sim
         if inter and tok_sim >= 0.45:
             reasons.append(f"Shared identity tokens: {', '.join(sorted(inter)[:4])}")
 
     return round(min(1.0, score), 3), reasons
+
+
+def _bot_memory_count(bot: dict[str, Any]) -> int:
+    if bot.get("memory_count") is not None:
+        return max(0, _safe_int(bot.get("memory_count"), 0))
+    return len(_as_list(bot.get("pinned_memories")))
 
 
 def audit_fleet_hygiene(
@@ -96,18 +138,22 @@ def audit_fleet_hygiene(
     duplicate_pairs: list[dict[str, Any]] = []
     for i in range(len(clean_bots)):
         for j in range(i + 1, len(clean_bots)):
-            sim, reasons = pairwise_bot_similarity(clean_bots[i], clean_bots[j])
+            a, b = clean_bots[i], clean_bots[j]
+            id_a = strict_slugify(str(a.get("id") or a.get("name") or ""))
+            id_b = strict_slugify(str(b.get("id") or b.get("name") or ""))
+            if not id_a or not id_b or id_a == id_b:
+                continue
+            sim, reasons = pairwise_bot_similarity(a, b)
             if sim >= duplicate_threshold:
                 # Recommend keeping the bot with more memories or synced to Bot OS
-                a, b = clean_bots[i], clean_bots[j]
-                a_rank = (int(a.get("memory_count") or len(a.get("pinned_memories") or [])), 1 if a.get("source") == "zoth-bot-os" else 0)
-                b_rank = (int(b.get("memory_count") or len(b.get("pinned_memories") or [])), 1 if b.get("source") == "zoth-bot-os" else 0)
+                a_rank = (_bot_memory_count(a), 1 if a.get("source") == "zoth-bot-os" else 0)
+                b_rank = (_bot_memory_count(b), 1 if b.get("source") == "zoth-bot-os" else 0)
                 keep, absorb = (a, b) if a_rank >= b_rank else (b, a)
                 duplicate_pairs.append({
-                    "keep_id": keep.get("id"),
-                    "keep_name": keep.get("name"),
-                    "absorb_id": absorb.get("id"),
-                    "absorb_name": absorb.get("name"),
+                    "keep_id": keep.get("id") or strict_slugify(str(keep.get("name") or "")),
+                    "keep_name": keep.get("name") or keep.get("id"),
+                    "absorb_id": absorb.get("id") or strict_slugify(str(absorb.get("name") or "")),
+                    "absorb_name": absorb.get("name") or absorb.get("id"),
                     "similarity": sim,
                     "reasons": reasons,
                 })
@@ -116,7 +162,7 @@ def audit_fleet_hygiene(
     low_memory_bots: list[dict[str, Any]] = []
     for b in clean_bots:
         age = _parse_iso_age_days(b.get("last_used_at") or b.get("updated_at") or b.get("created_at"), now_ts)
-        mem_count = int(b.get("memory_count") if b.get("memory_count") is not None else len(b.get("pinned_memories") or []))
+        mem_count = _bot_memory_count(b)
         if age is not None and age >= dormant_days and mem_count <= 2:
             dormant_bots.append({
                 "id": b.get("id"),
@@ -156,27 +202,51 @@ def audit_fleet_hygiene(
 def merge_bot_records(primary: dict[str, Any], secondary: dict[str, Any]) -> dict[str, Any]:
     """Merge two overlapping bot blueprints/records into a clean deduplicated survivor."""
     merged = dict(primary)
-    # Union keywords
+
+    # Union keywords safely (never iterate raw strings char-by-char)
     kws: list[str] = []
-    for src in (primary.get("keywords") or [], secondary.get("keywords") or [], [secondary.get("id"), secondary.get("name")]):
+    for src in (_as_list(primary.get("keywords")), _as_list(secondary.get("keywords")), [secondary.get("id"), secondary.get("name")]):
         for kw in src:
             clean = str(kw or "").strip().lower()
             if len(clean) >= 2 and clean not in kws:
                 kws.append(clean)
     merged["keywords"] = kws[:16]
 
-    # Union pinned memories
+    # Union pinned memories while always preserving secondary highlights + consolidation note
     mems: list[str] = []
-    for src in (primary.get("pinned_memories") or [], secondary.get("pinned_memories") or []):
+    seen_low: set[str] = set()
+    for src in (_as_list(primary.get("pinned_memories")), _as_list(secondary.get("pinned_memories"))):
         for m in src:
             clean = str(m or "").strip()
-            if clean and clean not in mems:
+            low = clean.lower()
+            if clean and low not in seen_low:
+                seen_low.add(low)
                 mems.append(clean)
+
+    note = ""
     if secondary.get("tagline"):
-        note = f"Consolidated from '{secondary.get('name')}' ({secondary.get('id')}): {secondary.get('tagline')}"
-        if note not in mems:
+        note = f"Consolidated from '{secondary.get('name') or secondary.get('id')}' ({secondary.get('id')}): {secondary.get('tagline')}"
+
+    max_mems = 14
+    if note and note.lower() not in seen_low:
+        if len(mems) >= max_mems:
+            mems = mems[: max_mems - 1] + [note]
+        else:
             mems.append(note)
-    merged["pinned_memories"] = mems[:10]
+    else:
+        mems = mems[:max_mems]
+    merged["pinned_memories"] = mems
+    merged["memory_count"] = max(len(mems), _bot_memory_count(primary), _bot_memory_count(secondary))
+
+    # Union verified commands & guardrails when present
+    cmds: list[str] = []
+    for src in (_as_list(primary.get("verified_commands")), _as_list(secondary.get("verified_commands"))):
+        for c in src:
+            clean = str(c or "").strip()
+            if clean and clean not in cmds:
+                cmds.append(clean)
+    if cmds:
+        merged["verified_commands"] = cmds[:8]
 
     # Fill missing domain/path from secondary
     if not merged.get("domain") and secondary.get("domain"):
@@ -184,6 +254,10 @@ def merge_bot_records(primary: dict[str, Any], secondary: dict[str, Any]) -> dic
     if not merged.get("project_path") and secondary.get("project_path"):
         merged["project_path"] = secondary["project_path"]
 
-    merged["merged_from"] = list(dict.fromkeys([*(primary.get("merged_from") or []), str(secondary.get("id") or "")]))
+    prev_merged = [str(x).strip() for x in _as_list(primary.get("merged_from")) if str(x or "").strip()]
+    sec_id = str(secondary.get("id") or "").strip()
+    if sec_id:
+        prev_merged.append(sec_id)
+    merged["merged_from"] = list(dict.fromkeys(prev_merged))
     merged["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     return merged
