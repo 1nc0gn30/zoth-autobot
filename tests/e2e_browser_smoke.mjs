@@ -110,7 +110,23 @@ async function main() {
     const replaySteps = await evalVal(`document.querySelectorAll('#replay-drawer .replay-step').length`);
     assert.ok(replaySteps >= 2, `Expected >= 2 trajectory replay steps, got ${replaySteps}`);
 
-    // 1c. Click ⚗ Lab handoff button & verify Tab 02 opens with populated prompt + sweep SVG
+    // 1c. Exercise session search & sort controls in Tab 01 Radar
+    await evalVal(`(() => {
+      const sel = document.querySelector('#session-sort');
+      if (sel) { sel.value = 'fill'; sel.dispatchEvent(new Event('change')); }
+      const inp = document.querySelector('#session-search');
+      if (inp) { inp.value = 'zzz-unlikely-match-token'; inp.dispatchEvent(new Event('input')); }
+    })()`);
+    await sleep(200);
+    const filteredEmpty = await evalVal(`document.querySelectorAll('.session-card').length`);
+    assert.equal(filteredEmpty, 0, 'Session search did not filter unmatched query to 0');
+    await evalVal(`(() => {
+      const inp = document.querySelector('#session-search');
+      if (inp) { inp.value = ''; inp.dispatchEvent(new Event('input')); }
+    })()`);
+    await sleep(200);
+
+    // 1d. Click ⚗ Lab handoff button & verify Tab 02 opens with populated prompt + sweep SVG
     await evalVal(`document.querySelector('[data-send-to-lab]')?.click()`);
     await sleep(900);
     const labActive = await evalVal(`document.querySelector('#tab-lab')?.getAttribute('aria-selected')`);
@@ -157,7 +173,7 @@ async function main() {
     // 5. Switch to Tab 04 Policy, Audit Ledger & System Doctor
     await evalVal(`document.querySelector('[data-tab="policy"]')?.click()`);
     await sleep(300);
-    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv') && document.querySelector('#btn-backup-state'))`);
+    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv') && document.querySelector('#btn-backup-state') && document.querySelector('#btn-restore-state'))`);
     assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger/Backup controls missing in Tab 04');
     await evalVal(`document.querySelector('[data-policy-preset="strict"]')?.click()`);
     await sleep(150);

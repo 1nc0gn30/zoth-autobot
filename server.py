@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64

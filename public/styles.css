@@ -2107,3 +2107,33 @@ pre {
   align-items: center;
   gap: 8px;
 }
+.radar-toolbar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.radar-search-input {
+  min-height: 36px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+}
+.radar-sort-select {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  width: auto;
+  min-width: 170px;
+}
+.sr-only-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .radar-toolbar { grid-template-columns: 1fr; }
+  .radar-sort-select { width: 100%; }
+}

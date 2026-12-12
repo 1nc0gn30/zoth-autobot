@@ -34,6 +34,8 @@
     doctor: null,
     selectedSessionId: null,
     filter: 'all',
+    searchQuery: '',
+    sortBy: 'default',
     ledgerFilter: 'all',
     activeTab: 'radar',
     editingBlueprint: false,
@@ -391,21 +393,32 @@
   }
 
   function filteredSessions() {
-    const list = state.overview?.sessions || [];
+    let list = [...(state.overview?.sessions || [])];
     if (state.filter === 'agy' || state.filter === 'hermes' || state.filter === 'muse') {
-      return list.filter((s) => s.runtime === state.filter);
+      list = list.filter((s) => s.runtime === state.filter);
+    } else if (state.filter === 'primary') {
+      list = list.filter((s) => !s.is_subagent);
+    } else if (state.filter === 'actionable') {
+      list = list.filter((s) => ['FORGE_BOT', 'EVOLVE_BOT', 'INCUBATING'].includes(s.decision));
+    } else if (state.filter === 'rescue') {
+      list = list.filter((s) => s.pre_compaction_rescue || s.timing_phase === 'PRE_COMPACTION_RESCUE');
+    } else if (state.filter === 'handoff') {
+      list = list.filter((s) => Boolean(s.handoff?.cross_agent));
     }
-    if (state.filter === 'primary') {
-      return list.filter((s) => !s.is_subagent);
+    const q = (state.searchQuery || '').trim().toLowerCase();
+    if (q) {
+      list = list.filter((s) => {
+        const hay = `${s.title || ''} ${s.session_id || ''} ${s.runtime || ''} ${s.focus?.dominant_entity || ''} ${s.blueprint?.archetype_label || ''} ${s.decision || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
     }
-    if (state.filter === 'actionable') {
-      return list.filter((s) => ['FORGE_BOT', 'EVOLVE_BOT', 'INCUBATING'].includes(s.decision));
-    }
-    if (state.filter === 'rescue') {
-      return list.filter((s) => s.pre_compaction_rescue || s.timing_phase === 'PRE_COMPACTION_RESCUE');
-    }
-    if (state.filter === 'handoff') {
-      return list.filter((s) => Boolean(s.handoff?.cross_agent));
+    if (state.sortBy === 'actionable') {
+      const rank = { FORGE_BOT: 0, EVOLVE_BOT: 1, INCUBATING: 2, ROUTE_EXISTING: 3, HOLD_OBSERVE: 4 };
+      list.sort((a, b) => (rank[a.decision] ?? 9) - (rank[b.decision] ?? 9) || Number(b.composite_score || 0) - Number(a.composite_score || 0));
+    } else if (state.sortBy === 'fill') {
+      list.sort((a, b) => Number(b.context_window?.fill_pct || 0) - Number(a.context_window?.fill_pct || 0));
+    } else if (state.sortBy === 'score') {
+      list.sort((a, b) => Number(b.composite_score || 0) - Number(a.composite_score || 0));
     }
     return list;
   }
@@ -1832,6 +1845,54 @@
       }
     });
 
+    $('#btn-restore-state')?.addEventListener('click', () => {
+      $('#restore-state-file')?.click();
+    });
+
+    $('#restore-state-file')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON object');
+        if (state.offlineMode) {
+          if (parsed.policy && state.overview) {
+            state.overview.policy = { ...state.overview.policy, ...clampPolicyThresholds(parsed.policy) };
+            renderPolicyAndLedger({ force: true });
+            toast('Applied backup policy in offline preview mode');
+          } else {
+            toast('Connect local daemon (:8192) to restore full state backup');
+          }
+          return;
+        }
+        const res = await api('/api/state/import', { method: 'POST', body: { bundle: parsed, merge_bots: true } });
+        if (res && res.ok) {
+          state.policyDirty = false;
+          toast(`State restored (${Number(res.bots_restored || 0)} bots, ${Number(res.snoozed_count || 0)} snoozes)`);
+          await refreshAll(true);
+          renderPolicyAndLedger({ force: true });
+        } else {
+          toast(`Restore rejected: ${res?.message || res?.error || 'invalid bundle'}`);
+        }
+      } catch (err) {
+        toast(`Invalid backup JSON: ${err?.message || 'parse error'}`);
+      }
+    });
+
+    $('#session-search')?.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value || '';
+      renderSessionList();
+      renderInspector({ force: true });
+    });
+
+    $('#session-sort')?.addEventListener('change', (e) => {
+      state.sortBy = e.target.value || 'default';
+      renderSessionList();
+      renderInspector({ force: true });
+    });
+
     polForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (state.offlineMode) {
@@ -1978,7 +2039,10 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
-      if (e.key === '1') switchTab('radar');
+      if (e.key === '/' && state.activeTab === 'radar') {
+        e.preventDefault();
+        $('#session-search')?.focus();
+      } else if (e.key === '1') switchTab('radar');
       else if (e.key === '2') switchTab('lab');
       else if (e.key === '3') switchTab('fleet');
       else if (e.key === '4') switchTab('policy');

@@ -139,14 +139,28 @@ _HOME_NON_PROJECTS = {
 }
 _PROJECT_MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "build.gradle", "quest.json", "ProjectSettings", "server.py")
 
-# Domain matcher: fast lowercase \b matcher + explicit Python boundary guard (excludes .java.io / System.IO.File)
-_DOMAIN_RE = re.compile(
-    r"\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|tech|io|app|org|net|dev|ai|pro))\b"
-)
+# Literal-dot anchored matchers (enables C-level memchr('.') jumps — 10x-40x faster on cold transcripts)
+_TLD_DOT_RE = re.compile(r"\.(?:com|tech|io|app|org|net|dev|ai|pro)\b")
 _CODE_IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from|using|package|namespace)\b", re.I)
-_FILE_EXT_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(py|js|jsx|ts|tsx|mjs|vue|svelte|java|kt|kts|gradle|swift|xml|cs|unity|glsl|wgsl|rs|go|sh|sql|toml|yaml|yml|css|html|md|sol|yar|yara|c|cpp|h)\b")
-# Port matcher (run on lowercased text with C-level substring pre-guard)
-_PORT_RE = re.compile(r"(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):|(?:--port|port)\s+)(8[0-9]{3}|3000|5173|8768)\b")
+_FILE_EXT_RE = re.compile(r"\.(py|js|jsx|ts|tsx|mjs|vue|svelte|java|kt|kts|gradle|swift|xml|cs|unity|glsl|wgsl|rs|go|sh|sql|toml|yaml|yml|css|html|md|sol|yar|yara|c|cpp|h)\b")
+# Port matcher (run on lowercased text with strict C-level substring pre-guard)
+_PORT_RE = re.compile(r"(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):|(?:--port|\bport)\s+)(8[0-9]{3}|3000|5173|8768)\b")
+_ERROR_SUBSTRINGS = (
+    "command exited with code ",
+    "assertionerror",
+    "traceback (most recent",
+    "securityerror",
+    "syntaxerror",
+    "typeerror",
+    "referenceerror",
+    "permission denied",
+    "build failed",
+    "failed tests/",
+    "error:",
+    "exception:",
+)
+_VERIFY_SUBSTRINGS = ("pytest", "gradlew", "npm ", "cargo ", "go test", "node --check", "curl ", "systemctl")
+_TOKEN_SPLIT_TRANS = str.maketrans({c: " " for c in ".,;:!?()[]{}<>\"'/\\|`~@#$%^&*+=-"})
 _SUBAGENT_SENDER_RE = re.compile(r"sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", re.I)
 _NAMED_PROJECT_RE = re.compile(
     r"(?:new\s+(?:repo|project|bot)|working\s+on|build(?:ing)?\s+(?:a\s+)?(?:site|app|bot|repo)\s+(?:for|called|named)|dedicated\s+bot\s+for|focused\s+(?:strictly\s+)?on)\s+[\"']?([A-Za-z0-9][A-Za-z0-9&._-]{1,36}(?:\s+[A-Za-z0-9&._-]{1,24}){0,2})[\"']?",
@@ -211,7 +225,6 @@ _STACK_KEYWORDS_RAW: dict[str, tuple[str, ...]] = {
     "content_social": ("instagram", "youtube", "x.com", "tweet", "thread", "playbook", "social", "showreel", "video", "caption"),
     "client_ops": ("client", "pricing", "invoice", "delivery", "pantry", "bin valet", "hatchvb", "coastalcurb", "hushvb", "business", "storefront"),
 }
-_SIMPLE_TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _SINGLE_KW_TO_ARCHS: dict[str, list[str]] = {}
 _PHRASE_KW_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = []
 for _arch, _kws in _STACK_KEYWORDS_RAW.items():
@@ -633,7 +646,8 @@ class _SignalAccumulator:
             if not text:
                 continue
             weight = 3 if role == "user" else 1
-            is_file_read_dump = role == "tool" and ("Showing lines " in text[:80] or "Showing binary file" in text[:80])
+            head_probe = text[:240]
+            is_file_read_dump = role == "tool" and ("Showing lines " in head_probe or "Showing binary file" in head_probe)
 
             if "<CONTEXT_SUMMARY>" in text:
                 self.summary_compactions += 1
@@ -655,7 +669,7 @@ class _SignalAccumulator:
                     self.mutation_count += 1
                 elif "Command exited with code 0" in tool_slice:
                     self.read_count += 1
-                if _ERROR_LINE_RE.search(tool_low):
+                if any(esub in tool_low for esub in _ERROR_SUBSTRINGS) and _ERROR_LINE_RE.search(tool_low):
                     self.error_count += 1
                     for line in tool_slice.splitlines():
                         if _ERROR_LINE_RE.search(line.lower()):
@@ -663,7 +677,10 @@ class _SignalAccumulator:
                             if clean_err and clean_err not in self.pitfalls and len(self.pitfalls) < 8:
                                 self.pitfalls.append(clean_err)
                             break
-                if "Command exited with code 0" in tool_slice or "BUILD SUCCESSFUL" in tool_slice or "passed in" in tool_slice:
+                if (
+                    ("Command exited with code 0" in tool_slice or "BUILD SUCCESSFUL" in tool_slice or "passed in" in tool_slice)
+                    and any(vsub in tool_low for vsub in _VERIFY_SUBSTRINGS)
+                ):
                     for m in _VERIFY_CMD_RE.finditer(tool_slice):
                         cmd = " ".join(m.group(0).strip().split())[:120]
                         if cmd and cmd not in self.verified_cmds and len(self.verified_cmds) < 8:
@@ -723,26 +740,33 @@ class _SignalAccumulator:
 
             if "." in low:
                 low_len = len(low)
-                for m in _DOMAIN_RE.finditer(low):
-                    start, end = m.start(1), m.end(1)
-                    if start > 0 and low[start - 1] in "._/-":
-                        continue
+                for m in _TLD_DOT_RE.finditer(low):
+                    dot_pos = m.start()
+                    end = m.end()
                     if end < low_len and low[end] == "." and end + 1 < low_len and low[end + 1].isalpha():
                         continue
-                    dom = m.group(1)
+                    i = dot_pos - 1
+                    min_i = max(0, dot_pos - 63)
+                    while i >= min_i and (low[i].isalnum() or low[i] == "-"):
+                        i -= 1
+                    start = i + 1
+                    if start >= dot_pos or low[start] == "-" or low[dot_pos - 1] == "-":
+                        continue
+                    if start > 0 and low[start - 1] in "._/-":
+                        continue
+                    dom = low[start:end]
                     if dom in _STOP_DOMAINS or dom.endswith(".ts.net"):
                         continue
                     line_start = low.rfind("\n", 0, start) + 1
                     if _CODE_IMPORT_LINE_RE.match(low[line_start : start + 16]):
                         continue
-                    parts = dom.split(".")
-                    if parts[0] in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
+                    label = low[start:dot_pos]
+                    if label in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
                         continue
                     self.domains[dom] += weight
-                    ent_key = parts[0]
-                    if ent_key not in self.raw_entity_counts:
-                        self.entity_types[ent_key] = "domain"
-                    self.raw_entity_counts[ent_key] += weight
+                    if label not in self.raw_entity_counts:
+                        self.entity_types[label] = "domain"
+                    self.raw_entity_counts[label] += weight
 
             if role == "user":
                 clean_u = _clean_user_text(scan_text)
@@ -762,12 +786,14 @@ class _SignalAccumulator:
 
             if "." in scan_text:
                 for m in _FILE_EXT_RE.finditer(scan_text):
-                    self.extensions[m.group(1).lower()] += 1
-            if "127.0.0.1:" in low or "localhost:" in low or "0.0.0.0:" in low or "[::1]:" in low or "port " in low:
+                    st_ext = m.start()
+                    if st_ext > 0 and (scan_text[st_ext - 1].isalnum() or scan_text[st_ext - 1] in "_-"):
+                        self.extensions[m.group(1).lower()] += 1
+            if "127.0.0.1:" in low or "localhost:" in low or "0.0.0.0:" in low or "[::1]:" in low or "--port " in low or " port " in low:
                 for m in _PORT_RE.finditer(low):
                     self.ports[m.group(1)] += 1
 
-            tokens = set(_SIMPLE_TOKEN_RE.findall(low))
+            tokens = set(low.translate(_TOKEN_SPLIT_TRANS).split())
             for kw in (tokens & _ALL_SINGLE_STACK_KWS):
                 for arch_key in _SINGLE_KW_TO_ARCHS[kw]:
                     self.stack_counts[arch_key] += 1
@@ -958,6 +984,16 @@ def _read_jsonl_window(path: Path, max_lines: int = 240) -> list[dict[str, Any]]
     return parsed
 
 
+def _safe_nonneg_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        v = int(val)
+        return v if v >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _ingest_agy_steps(
     acc: dict[str, Any],
     steps: list[dict[str, Any]],
@@ -998,12 +1034,11 @@ def _ingest_agy_steps(
                     acc["title"] = clean_t
             texts.append(("user", stype, content[:2500]))
         elif stype == "PLANNER_RESPONSE":
-            in_tok = int(step.get("input_tokens") or 0)
-            cache_tok = int(step.get("cache_read_tokens") or 0)
-            out_tok = int(step.get("output_tokens") or 0)
+            in_tok = _safe_nonneg_int(step.get("input_tokens"), 0)
+            cache_tok = _safe_nonneg_int(step.get("cache_read_tokens"), 0)
+            out_tok = _safe_nonneg_int(step.get("output_tokens"), 0)
             ctx_tok = in_tok + cache_tok
-            raw_sidx = step.get("step_index")
-            step_num = int(raw_sidx) if raw_sidx is not None else len(acc["token_series"])
+            step_num = _safe_nonneg_int(step.get("step_index"), len(acc["token_series"]))
             if ctx_tok > 0:
                 if acc["prev_ctx_tokens"] >= 40_000 and ctx_tok < int(acc["prev_ctx_tokens"] * 0.60):
                     acc["compaction_count"] += 1
@@ -2033,13 +2068,12 @@ def _ingest_muse_events(acc: dict[str, Any], events: list[dict[str, Any]]) -> No
             if ev.get("model"):
                 acc["model"] = str(ev["model"])
             usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-            in_tok = int(usage.get("input_tokens") or 0)
-            est_tok = int(ev.get("estimated_prompt_tokens") or 0)
-            cache_tok = int(usage.get("cache_read_tokens") or usage.get("cached_tokens") or 0)
-            out_tok = int(usage.get("output_tokens") or 0)
+            in_tok = _safe_nonneg_int(usage.get("input_tokens"), 0)
+            est_tok = _safe_nonneg_int(ev.get("estimated_prompt_tokens"), 0)
+            cache_tok = _safe_nonneg_int(usage.get("cache_read_tokens") or usage.get("cached_tokens"), 0)
+            out_tok = _safe_nonneg_int(usage.get("output_tokens"), 0)
             ctx_tok = max(in_tok, est_tok, cache_tok)
-            raw_seq = rec.get("sequence")
-            step_num = int(raw_seq) if raw_seq is not None else len(acc["token_series"]) + 1
+            step_num = _safe_nonneg_int(rec.get("sequence"), len(acc["token_series"]) + 1)
             if ctx_tok > 0:
                 compacted_here = False
                 if acc["pending_compaction_marker"]:
@@ -2075,7 +2109,7 @@ def _ingest_muse_events(acc: dict[str, Any], events: list[dict[str, Any]]) -> No
             if owner_type == "main_root" or (acc["is_subagent"] and owner_type == "workflow_child"):
                 raw_qty = grec.get("quantity")
                 qty: dict[str, Any] = raw_qty if isinstance(raw_qty, dict) else {}
-                q_in = int(qty.get("input_tokens") or 0)
+                q_in = _safe_nonneg_int(qty.get("input_tokens"), 0)
                 if q_in > acc["fallback_ctx_tokens"]:
                     acc["fallback_ctx_tokens"] = q_in
 
