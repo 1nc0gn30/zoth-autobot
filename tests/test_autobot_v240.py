@@ -27,7 +27,6 @@ if str(ROOT) not in sys.path:
 import bridge
 import cli
 import context_monitor
-import diagnostics
 import git_enricher
 import governor
 import lifecycle

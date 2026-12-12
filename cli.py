@@ -415,5 +415,9 @@ def run_cli(argv: list[str] | None = None) -> int:
     return 0 if 200 <= code < 300 else 1
 
 
+def main(argv: list[str] | None = None) -> int:
+    return run_cli(argv)
+
+
 if __name__ == "__main__":
-    raise SystemExit(run_cli())
+    raise SystemExit(main())

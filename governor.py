@@ -24,7 +24,7 @@ from dataclasses import dataclass, asdict
 from typing import Any
 
 from context_monitor import SessionSnapshot, build_synthetic_snapshot
-from synthesizer import slugify, strict_slugify, synthesize_bot_blueprint
+from synthesizer import strict_slugify, synthesize_bot_blueprint
 
 _GENERIC_SIM_STOPWORDS = frozenset({
     "bot", "api", "app", "web", "os", "pro", "studio", "v2", "v3",

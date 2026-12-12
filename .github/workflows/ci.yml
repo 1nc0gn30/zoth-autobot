@@ -1,0 +1,56 @@
+name: Zoth AutoBot CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test tooling
+        run: python -m pip install --upgrade pytest pytest-cov flake8
+      - name: Byte-compile and static lint
+        run: |
+          python -m py_compile *.py tests/*.py
+          flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
+      - name: Run Python test suite with coverage
+        run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=server --cov=synthesizer --cov-report=term tests/
+
+  frontend-and-guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check and Node engine unit tests
+        run: |
+          node --check public/autobot_engine.js
+          node --check public/app.js
+          node --test tests/test_frontend_engine.mjs
+      - name: Verify SEO, Schema.org JSON-LD, open-access links and assets
+        run: |
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          html = Path("public/index.html").read_text(encoding="utf-8")
+          m = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S)
+          assert m, "Missing Schema.org JSON-LD"
+          graph = json.loads(m.group(1))
+          types = {n.get("@type") if isinstance(n.get("@type"), str) else tuple(n.get("@type", [])) for n in graph.get("@graph", [])}
+          assert "FAQPage" in types, "Missing FAQPage in JSON-LD @graph"
+          assert "https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" in html
+          assert "GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK" in html
+          assert "filter: blur" not in Path("public/styles.css").read_text(encoding="utf-8").lower()
+          for req in ("public/robots.txt", "public/sitemap.xml", "public/og-autobot.png", "public/zoth-ui.css", "netlify.toml"):
+              assert Path(req).is_file(), f"Missing required asset: {req}"
+          print("GUARDRAILS_OK")
+          PY

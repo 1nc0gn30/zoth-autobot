@@ -27,7 +27,6 @@ import governor
 import lifecycle
 import mcp_server
 import server
-import synthesizer
 
 
 @pytest.fixture()

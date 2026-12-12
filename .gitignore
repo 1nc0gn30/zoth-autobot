@@ -1,6 +1,16 @@
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 data/
 *.log
+*.egg-info/
+dist/
+build/
 .DS_Store
+.env
+.env.*

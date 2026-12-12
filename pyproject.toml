@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zoth-autobot"
+version = "2.5.0"
+description = "Context-window Autonomous Bot Governor for Antigravity (AGY), Hermes Agent, and Meta Muse Code."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Neal Frazier", email = "neal@nullai.tech" }]
+license = { text = "MIT" }
+dependencies = []
+
+[project.urls]
+Homepage = "https://zoth.nullai.tech/tools/zoth-autobot"
+Repository = "https://github.com/1nc0gn30/zoth-autobot"
+
+[project.scripts]
+zoth-autobot = "cli:main"
+zoth-autobot-server = "server:main"
+zoth-autobot-mcp = "mcp_server:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+  "ignore:co_lnotab is deprecated:DeprecationWarning",
+]
+
+[tool.coverage.run]
+branch = false
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
