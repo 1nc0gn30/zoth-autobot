@@ -37,6 +37,7 @@ from typing import Any
 WORKSPACE_ROOT = Path(os.environ.get("ZOTH_WORKSPACE_ROOT", str(Path.home() / "NullAITech")))
 AGY_BRAIN_ROOT = Path(os.environ.get("ZOTH_AGY_BRAIN_ROOT", str(Path.home() / ".gemini" / "antigravity-cli" / "brain")))
 HERMES_DB_PATH = Path(os.environ.get("ZOTH_HERMES_DB", str(Path.home() / ".hermes" / "state.db")))
+HERMES_PROFILES_ROOT = Path(os.environ.get("ZOTH_HERMES_PROFILES_ROOT", str(Path.home() / ".hermes" / "profiles")))
 MUSE_SESSIONS_ROOT = Path(os.environ.get("ZOTH_MUSE_SESSIONS_ROOT", str(Path.home() / ".local" / "share" / "muse" / "sessions")))
 MUSE_TUI_HISTORY_PATH = Path(os.environ.get("ZOTH_MUSE_TUI_HISTORY", str(Path.home() / ".local" / "share" / "muse" / "tui-history.jsonl")))
 MUSE_RUNTIME_SESSIONS_ROOT = Path(
@@ -1292,13 +1293,14 @@ def scan_agy_sessions(
     return out
 
 
-def scan_hermes_sessions(
+def _scan_hermes_db(
     *,
-    db_path: Path = HERMES_DB_PATH,
+    db_path: Path,
     limit: int = 6,
     max_age_sec: float = 86_400.0,
+    profile_name: str = "",
 ) -> list[SessionSnapshot]:
-    """Read recent Hermes Agent sessions safely in read-only mode with WAL-aware caching."""
+    """Read recent sessions from a single Hermes SQLite state.db safely in read-only mode with WAL-aware caching."""
     if not db_path.is_file() or limit <= 0:
         return []
     now = time.time()
@@ -1521,10 +1523,13 @@ def scan_hermes_sessions(
             else:
                 t_series = []
 
+            full_sid = f"hermes:{profile_name}:{sid}" if profile_name else f"hermes:{sid}"
+            full_parent = (f"hermes:{profile_name}:{parent_sid}" if profile_name else f"hermes:{parent_sid}") if parent_sid else ""
+            titled = f"[{profile_name}] {clean_title}" if (profile_name and not clean_title.startswith(f"[{profile_name}]")) else clean_title
             snap = SessionSnapshot(
-                session_id=f"hermes:{sid}",
+                session_id=full_sid,
                 runtime="hermes",
-                title=clean_title,
+                title=titled,
                 model=model,
                 is_active=(r["ended_at"] is None and (now - last_ts) <= 1800.0),
                 started_at=round(started_at, 1),
@@ -1548,7 +1553,7 @@ def scan_hermes_sessions(
                 est_turns_to_compaction=round(rem / max(2500, est_ctx / max(1, msg_count)), 1) if est_ctx > 0 else None,
                 compression_streaks=streaks,
                 is_subagent=is_subagent,
-                parent_session_id=f"hermes:{parent_sid}" if parent_sid else "",
+                parent_session_id=full_parent,
                 explicit_bot_request=signals["explicit_bot_request"],
                 dominant_entity=signals["dominant_entity"],
                 dominant_entity_type=signals["dominant_entity_type"],
@@ -1602,6 +1607,80 @@ def scan_hermes_sessions(
             _HERMES_CACHE.pop(oldest_k, None)
         _HERMES_CACHE[cache_key] = {"sig": sig, "fetched_at": now, "snapshots": list(out)}
     return [dataclasses.replace(s) for s in out]
+
+
+def discover_hermes_profile_dbs(
+    profiles_root: Path = HERMES_PROFILES_ROOT,
+    *,
+    max_age_sec: float = 86_400.0,
+) -> list[tuple[str, Path]]:
+    """Discover recently active ~/.hermes/profiles/<profile>/state.db databases cleanly."""
+    if not profiles_root.is_dir():
+        return []
+    now = time.time()
+    found: list[tuple[float, str, Path]] = []
+    try:
+        with os.scandir(profiles_root) as it:
+            for entry in it:
+                if not entry.is_dir(follow_symlinks=False) or entry.name.startswith("."):
+                    continue
+                cand = Path(entry.path) / "state.db"
+                if not cand.is_file():
+                    continue
+                try:
+                    mtime = cand.stat().st_mtime
+                    wal = cand.with_name("state.db-wal")
+                    if wal.is_file():
+                        mtime = max(mtime, wal.stat().st_mtime)
+                except OSError:
+                    continue
+                if max_age_sec > 0 and (now - mtime) > max_age_sec:
+                    continue
+                found.append((mtime, entry.name, cand))
+    except OSError:
+        return []
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [(name, p) for _, name, p in found]
+
+
+def scan_hermes_sessions(
+    *,
+    db_path: Path = HERMES_DB_PATH,
+    profiles_root: Path | None = None,
+    include_profiles: bool = True,
+    limit: int = 6,
+    max_age_sec: float = 86_400.0,
+) -> list[SessionSnapshot]:
+    """Read recent Hermes Agent sessions across main state.db AND active ~/.hermes/profiles/*/state.db."""
+    if limit <= 0:
+        return []
+    all_snaps: list[SessionSnapshot] = []
+    if db_path.is_file():
+        all_snaps.extend(_scan_hermes_db(db_path=db_path, limit=limit, max_age_sec=max_age_sec, profile_name=""))
+
+    # Only scan profiles automatically when using default HERMES_DB_PATH or an explicit profiles_root
+    eff_profiles = profiles_root if profiles_root is not None else (HERMES_PROFILES_ROOT if include_profiles and db_path == HERMES_DB_PATH else None)
+    if include_profiles and eff_profiles is not None and eff_profiles.is_dir():
+        per_prof_lim = max(2, min(limit, 4))
+        for prof_name, prof_db in discover_hermes_profile_dbs(eff_profiles, max_age_sec=max_age_sec)[:6]:
+            if prof_db.resolve() == db_path.resolve():
+                continue
+            all_snaps.extend(
+                _scan_hermes_db(db_path=prof_db, limit=per_prof_lim, max_age_sec=max_age_sec, profile_name=prof_name)
+            )
+
+    if len(all_snaps) <= limit:
+        all_snaps.sort(key=lambda s: (0 if not s.is_subagent else 1, -s.last_activity_at))
+        return all_snaps
+
+    primaries = [s for s in all_snaps if not s.is_subagent]
+    subagents = [s for s in all_snaps if s.is_subagent]
+    primaries.sort(key=lambda s: s.last_activity_at, reverse=True)
+    subagents.sort(key=lambda s: s.last_activity_at, reverse=True)
+    merged = primaries[:limit]
+    if len(merged) < limit:
+        merged.extend(subagents[: limit - len(merged)])
+    return merged
 
 
 def _parse_muse_ts(raw: Any) -> float:

@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -131,6 +131,7 @@ class AutoBotEngine:
         self._last_watcher_error: str = ""
         self._verdicts: list[dict[str, Any]] = []
         self._verdicts_by_id: dict[str, dict[str, Any]] = {}
+        self._snapshots_by_id: dict[str, context_monitor.SessionSnapshot] = {}
         self._timeline_history: deque[dict[str, Any]] = deque(maxlen=120)
         self._subscribers: list[queue.Queue[str | None]] = []
         self._stop_event = threading.Event()
@@ -371,6 +372,7 @@ class AutoBotEngine:
             with self._lock:
                 self._verdicts = verdicts
                 self._verdicts_by_id = {v["session_id"]: v for v in verdicts}
+                self._snapshots_by_id = {s.session_id: s for s in snapshots}
                 self._last_scan_ts = now_ts
                 self._scan_count += 1
                 scan_count_now = self._scan_count
@@ -682,6 +684,12 @@ class AutoBotEngine:
             )
         with self._lock:
             return list(self._verdicts)
+
+    def get_snapshot(self, session_id: str, *, persist_state: bool = False) -> context_monitor.SessionSnapshot | None:
+        if not self._snapshots_by_id:
+            self.scan_and_evaluate(allow_autonomous=False, persist_state=persist_state)
+        with self._lock:
+            return self._snapshots_by_id.get(session_id)
 
     def get_session(self, session_id: str, *, persist_state: bool = True) -> dict[str, Any] | None:
         self.get_sessions(force_refresh=False, persist_state=persist_state)
@@ -1125,6 +1133,26 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path.startswith("/api/replay/"):
+                sid = urllib.parse.unquote(path[len("/api/replay/"):])
+                snap = ENGINE.get_snapshot(sid, persist_state=False)
+                if snap is None:
+                    self._send_json({"ok": False, "error": "session_not_found", "session_id": sid}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                existing_bots = bridge.get_unified_bots()["bots"]
+                verdict = ENGINE.get_session(sid, persist_state=False)
+                cross_rts = (verdict or {}).get("handoff", {}).get("runtimes")
+                rep = governor.replay_session_trajectory(
+                    snap,
+                    policy=pol,
+                    existing_bots=existing_bots,
+                    cross_agent_runtimes=cross_rts if isinstance(cross_rts, list) and len(cross_rts) >= 2 else None,
+                )
+                self._send_json(rep, head_only=head_only)
+                return
+
             if path == "/api/calibration":
                 state = bridge.load_state()
                 pol = governor.GovernorPolicy.from_dict(state.get("policy"))
@@ -1203,6 +1231,24 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     base_policy=base_pol,
                 )
                 self._send_json(sim_result)
+                return
+
+            if path == "/api/simulate/sweep":
+                state = bridge.load_state()
+                base_pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                use_live_bots = bool(body.get("use_live_bots", False))
+                raw_bots = body.get("existing_bots")
+                if raw_bots is not None and not isinstance(raw_bots, list):
+                    raise _BadRequestError("existing_bots must be a list")
+                existing_bots = [b for b in (raw_bots or []) if isinstance(b, dict)]
+                if use_live_bots and not existing_bots:
+                    existing_bots = bridge.get_unified_bots()["bots"]
+                sweep_result = governor.sweep_threshold_sensitivity(
+                    body,
+                    existing_bots=existing_bots,
+                    base_policy=base_pol,
+                )
+                self._send_json(sweep_result)
                 return
 
             if path == "/api/forge":

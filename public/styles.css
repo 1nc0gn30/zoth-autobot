@@ -2023,3 +2023,64 @@ pre {
   .snooze-add-row { grid-template-columns: 1fr; }
   .doctor-grid { grid-template-columns: 1fr; }
 }
+
+/* v2.6.0 Equilibrium Trajectory Replay & Sensitivity Tipping Curve */
+.replay-box, .sweep-box {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--bg-well);
+}
+.replay-head, .sweep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.replay-head .eyebrow, .sweep-head .eyebrow {
+  margin-bottom: 0;
+}
+.replay-head .btn-sm {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.replay-strip {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.replay-step {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.7rem;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.replay-step--FORGE_BOT, .replay-step--EVOLVE_BOT {
+  border-color: var(--border-accent);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 700;
+}
+.replay-step--INCUBATING {
+  border-color: color-mix(in srgb, var(--info) 45%, transparent);
+  background: var(--info-dim);
+}
+.replay-step--ROUTE_EXISTING {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: var(--ok-dim);
+  color: var(--ok);
+}
+.sweep-svg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 600 / 92;
+  display: block;
+}

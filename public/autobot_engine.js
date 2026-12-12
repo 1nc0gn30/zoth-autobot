@@ -408,7 +408,7 @@
     const passed = scenarios.filter((s) => s.passed).length;
     const overview = {
       ok: true,
-      version: '2.5.0',
+      version: '2.6.0',
       offline: true,
       monitor_metrics: { last_scan_ms: 1.2, cache_hit_ratio: 1.0, incremental_hits: 0 },
       fleet_hygiene: { fleet_count: 0, health_score: 100, grade: 'OPTIMAL', duplicate_pairs: [], dormant_bots: [] },
@@ -490,6 +490,126 @@
     return { overview, timeline, calibration };
   }
 
+  function offlineSweepSensitivity(payload = {}, basePolicy = {}) {
+    const clamped = clampPolicyThresholds(basePolicy);
+    const fill_curve = [];
+    let incubate_tipping_fill_pct = null;
+    let forge_tipping_fill_pct = null;
+    for (let pct = 5; pct <= 95; pct += 5) {
+      const sim = offlineSimulate({ ...payload, context_fill_ratio: Number((pct / 100).toFixed(2)) }, basePolicy);
+      const v = sim.verdict;
+      fill_curve.push({
+        fill_pct: pct,
+        decision: v.decision,
+        composite_score: v.composite_score,
+        timing_phase: v.timing_phase,
+        pre_compaction_rescue: v.pre_compaction_rescue,
+      });
+      if (incubate_tipping_fill_pct === null && ['INCUBATING', 'FORGE_BOT', 'EVOLVE_BOT'].includes(v.decision)) {
+        incubate_tipping_fill_pct = pct;
+      }
+      if (forge_tipping_fill_pct === null && ['FORGE_BOT', 'EVOLVE_BOT'].includes(v.decision)) {
+        forge_tipping_fill_pct = pct;
+      }
+    }
+    const gate_sweep = [];
+    let safe_gate_ceiling = null;
+    for (let gInt = 55; gInt <= 85; gInt += 5) {
+      const gate = Number((gInt / 100).toFixed(2));
+      const ov = { ...(payload.policy_overrides || {}), spawn_threshold: gate };
+      const sim = offlineSimulate({ ...payload, policy_overrides: ov }, basePolicy);
+      const v = sim.verdict;
+      gate_sweep.push({
+        spawn_threshold: gate,
+        decision: v.decision,
+        composite_score: v.composite_score,
+        margin: Number((v.composite_score - gate).toFixed(4)),
+      });
+      if (['FORGE_BOT', 'EVOLVE_BOT'].includes(v.decision)) {
+        safe_gate_ceiling = gate;
+      }
+    }
+    return {
+      ok: true,
+      offline: true,
+      runtime: payload.runtime || 'agy',
+      active_spawn_threshold: clamped.spawn_threshold,
+      incubate_tipping_fill_pct,
+      forge_tipping_fill_pct,
+      safe_gate_ceiling,
+      fill_curve,
+      gate_sweep,
+    };
+  }
+
+  function offlineReplayVerdict(v = {}, basePolicy = {}) {
+    const cw = v.context_window || {};
+    const ceiling = Math.max(1, Number(cw.compaction_ceiling || 360000));
+    const series = Array.isArray(cw.token_series) && cw.token_series.length >= 2
+      ? cw.token_series
+      : [0.15, 0.35, 0.55, 0.78, 1.0].map((f, i) => ({ step: i + 1, tokens: Math.round(Number(cw.current_tokens || ceiling * 0.4) * f), compacted: false }));
+    const timeline = [];
+    let prevDec = 'HOLD_OBSERVE';
+    let dwell = 0;
+    let firstInc = null;
+    let tipping = null;
+    const cleanTitle = String(v.title || '').replace(/(?:~\/|\/home\/[^/\s]+\/)NullAITech\/[a-z0-9._/-]*/gi, '').trim();
+    const prompt = v.focus?.dominant_entity
+      ? `Replay work on ~/NullAITech/${v.focus.dominant_entity} ${cleanTitle}`.trim()
+      : (v.title || 'Q&A');
+    for (let i = 0; i < series.length; i++) {
+      const progress = (i + 1) / series.length;
+      const tok = Math.max(0, Number(series[i].tokens || 0));
+      const fill = Math.min(1, tok / ceiling);
+      const sim = offlineSimulate({
+        prompt,
+        runtime: v.runtime || 'agy',
+        context_fill_ratio: fill,
+        turn_count: Math.max(1, Math.round(Number(v.telemetry?.turn_count || 5) * progress)),
+        mutation_count: Math.round(Number(v.telemetry?.mutation_count || 4) * progress),
+        error_count: Math.round(Number(v.telemetry?.error_count || 1) * progress),
+        prev_decision: prevDec,
+        dwell_ticks: dwell,
+        is_subagent: Boolean(v.is_subagent),
+      }, basePolicy);
+      const sv = sim.verdict;
+      if (['INCUBATING', 'FORGE_BOT', 'EVOLVE_BOT'].includes(sv.decision)) dwell = Math.min(6, dwell + 1);
+      else dwell = 0;
+      prevDec = sv.decision;
+      const rec = {
+        idx: i,
+        step: Number(series[i].step ?? i + 1),
+        progress_pct: Number((progress * 100).toFixed(1)),
+        tokens: tok,
+        fill_pct: Number((fill * 100).toFixed(1)),
+        decision: sv.decision,
+        composite_score: sv.composite_score,
+        timing_phase: sv.timing_phase,
+        dwell_ticks: dwell,
+        compacted: Boolean(series[i].compacted),
+        pre_compaction_rescue: Boolean(sv.pre_compaction_rescue),
+      };
+      timeline.push(rec);
+      if (!firstInc && ['INCUBATING', 'FORGE_BOT', 'EVOLVE_BOT'].includes(sv.decision)) firstInc = rec;
+      if (!tipping && ['FORGE_BOT', 'EVOLVE_BOT'].includes(sv.decision)) tipping = rec;
+    }
+    const last = timeline[timeline.length - 1] || null;
+    return {
+      ok: true,
+      offline: true,
+      session_id: v.session_id || 'preview',
+      runtime: v.runtime || 'agy',
+      title: v.title || 'Preview Session',
+      dominant_entity: v.focus?.dominant_entity || '',
+      total_steps: timeline.length,
+      first_incubating: firstInc,
+      tipping_point: tipping,
+      final_decision: last?.decision || 'HOLD_OBSERVE',
+      final_score: last?.composite_score || 0,
+      timeline,
+    };
+  }
+
   return {
     esc,
     safeToken,
@@ -502,6 +622,8 @@
     OFFLINE_ARCHETYPES,
     OFFLINE_FAMILY_ALIASES,
     offlineSimulate,
+    offlineSweepSensitivity,
+    offlineReplayVerdict,
     buildOfflineBundle,
   };
 });

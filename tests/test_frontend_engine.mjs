@@ -172,3 +172,34 @@ test('offlineSimulate() enforces family clustering, Muse routing, pre-compaction
   });
   assert.equal(holdBand.verdict.decision, 'INCUBATING');
 });
+
+test('offlineSweepSensitivity() computes 19-point fill curve, 7-point gate sweep, and exact tipping points', () => {
+  const sw = eng.offlineSweepSensitivity({
+    prompt: 'Upgrade Unity combat AI shaders in ~/NullAITech/war-of-zoth',
+    runtime: 'agy', turn_count: 5, mutation_count: 5, error_count: 2, dwell_ticks: 2,
+  });
+  assert.equal(sw.ok, true);
+  assert.equal(sw.fill_curve.length, 19);
+  assert.equal(sw.gate_sweep.length, 7);
+  assert.ok(sw.forge_tipping_fill_pct !== null && sw.forge_tipping_fill_pct <= 40);
+  assert.ok(sw.safe_gate_ceiling !== null && sw.safe_gate_ceiling >= 0.70);
+
+  // Ephemeral Q&A remains HOLD_OBSERVE across ALL 5%..95% fill levels (never over-bots)
+  const qaSw = eng.offlineSweepSensitivity({
+    prompt: 'How do I sort a list in Python?',
+    runtime: 'agy', turn_count: 1, mutation_count: 0, error_count: 0,
+  });
+  assert.equal(qaSw.forge_tipping_fill_pct, null);
+  assert.equal(qaSw.incubate_tipping_fill_pct, null);
+  assert.ok(qaSw.fill_curve.every((pt) => pt.decision === 'HOLD_OBSERVE'));
+});
+
+test('offlineReplayVerdict() steps chronologically through a session verdict', () => {
+  const bundle = eng.buildOfflineBundle();
+  const sprint = bundle.overview.sessions[0];
+  const rep = eng.offlineReplayVerdict(sprint, bundle.overview.policy);
+  assert.equal(rep.ok, true);
+  assert.ok(rep.total_steps >= 4);
+  assert.equal(rep.final_decision, 'FORGE_BOT');
+  assert.ok(rep.tipping_point !== null);
+});

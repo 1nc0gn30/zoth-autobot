@@ -37,6 +37,8 @@
     ledgerFilter: 'all',
     activeTab: 'radar',
     editingBlueprint: false,
+    replayOpenFor: null,
+    replayCache: {},
     policyDirty: false,
     horizonsExpanded: false,
     simPolicyTouched: false,
@@ -56,6 +58,8 @@
     renderLedgerCsv,
     OFFLINE_ARCHETYPES,
     offlineSimulate,
+    offlineSweepSensitivity,
+    offlineReplayVerdict,
     buildOfflineBundle,
   } = ENG;
 
@@ -623,7 +627,10 @@
         </div>
 
         <div class="subpanel">
-          <div class="eyebrow">CONTEXT WINDOW &amp; COMPACTION HORIZON</div>
+          <div class="replay-head">
+            <div class="eyebrow">CONTEXT WINDOW &amp; HORIZON</div>
+            ${interactive ? `<button type="button" class="btn-ghost btn-sm" data-replay-session="${esc(v.session_id)}" aria-expanded="${state.replayOpenFor === v.session_id ? 'true' : 'false'}">${state.replayOpenFor === v.session_id ? '✕ Hide Replay' : '▶ Replay'}</button>` : ''}
+          </div>
           ${renderTokenCurveSvg(cw.token_series, cw.compaction_ceiling)}
           <div class="session-meta-row">
             <span>${fmtTokens(cw.current_tokens)} / ${fmtTokens(cw.compaction_ceiling)} (${Number(cw.fill_pct ?? 0).toFixed(1)}%)</span>
@@ -636,6 +643,7 @@
           </div>
         </div>
       </div>
+      ${interactive ? `<div id="replay-drawer">${(state.replayOpenFor === v.session_id && state.replayCache[v.session_id]) ? renderReplayMarkup(state.replayCache[v.session_id]) : ''}</div>` : ''}
 
       <div class="inspector-two-col">
         <div class="subpanel">
@@ -1125,9 +1133,77 @@
         <div class="sim-boost-row">${boostChips}</div>
 
         <div>
-          <div class="eyebrow" style="margin-bottom:5px;">DECISION REASONING</div>
+          <div class="replay-head">
+            <div class="eyebrow" style="margin-bottom:0;">DECISION REASONING</div>
+            <button type="button" class="btn-ghost btn-sm" id="btn-sim-sweep">⚡ Sweep Tipping Curve (5%–95%)</button>
+          </div>
           <ol class="sim-reasoning-list">${reasonItems}</ol>
         </div>
+        <div id="sim-sweep-box"></div>
+      </div>
+    `;
+  }
+
+  function renderReplayMarkup(rep) {
+    if (!rep || !Array.isArray(rep.timeline)) return '';
+    const tip = rep.tipping_point;
+    const inc = rep.first_incubating;
+    const tipText = tip
+      ? `Tipping point: Step ${tip.step} @ ${tip.fill_pct}% fill (${tip.decision}, score ${Number(tip.composite_score).toFixed(2)})`
+      : (inc ? `Entered INCUBATING @ ${inc.fill_pct}% fill · Never crossed FORGE gate` : 'Remained HOLD_OBSERVE across entire trajectory');
+    const chips = rep.timeline.map((pt) => {
+      const decTok = safeToken(pt.decision, 'HOLD_OBSERVE');
+      const shortDec = pt.decision === 'FORGE_BOT' ? 'FORGE' : (pt.decision === 'EVOLVE_BOT' ? 'EVOLVE' : (pt.decision === 'INCUBATING' ? 'INCUB' : (pt.decision === 'ROUTE_EXISTING' ? 'ROUTE' : 'HOLD')));
+      return `<span class="replay-step replay-step--${decTok}">S${pt.step} · ${Math.round(pt.fill_pct)}% · ${shortDec} ${Number(pt.composite_score).toFixed(2)}${pt.compacted ? ' ⚡C' : ''}</span>`;
+    }).join('');
+    return `
+      <div class="replay-box">
+        <div class="replay-head">
+          <div class="eyebrow">CHRONOLOGICAL EQUILIBRIUM REPLAY (${rep.total_steps} CHECKPOINTS)</div>
+          <span class="kpi-sub">${esc(tipText)}</span>
+        </div>
+        <div class="replay-strip">${chips}</div>
+      </div>
+    `;
+  }
+
+  function renderSweepCurveMarkup(sw) {
+    if (!sw || !Array.isArray(sw.fill_curve) || !sw.fill_curve.length) return '';
+    const pts = sw.fill_curve;
+    const gate = Number(sw.active_spawn_threshold || 0.70);
+    const W = 600;
+    const H = 92;
+    const coords = pts.map((p, i) => {
+      const x = 10 + (i / Math.max(1, pts.length - 1)) * (W - 20);
+      const y = H - 10 - Math.min(1, Math.max(0, Number(p.composite_score || 0))) * (H - 20);
+      return [x, y, p];
+    });
+    const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const gateY = (H - 10 - gate * (H - 20)).toFixed(1);
+    const rescueX = (10 + ((68 - 5) / 90) * (W - 20)).toFixed(1);
+    const dots = coords.map(([x, y, p]) => {
+      const col = ['FORGE_BOT', 'EVOLVE_BOT'].includes(p.decision)
+        ? 'var(--accent)'
+        : (p.decision === 'INCUBATING' ? 'var(--info)' : 'var(--text-muted)');
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.1" fill="${col}"/>`;
+    }).join('');
+    const tipTxt = sw.forge_tipping_fill_pct != null
+      ? `FORGE ignites @ ${sw.forge_tipping_fill_pct}% fill · Safe gate ceiling ${sw.safe_gate_ceiling != null ? sw.safe_gate_ceiling.toFixed(2) : 'n/a'}`
+      : (sw.incubate_tipping_fill_pct != null ? `INCUBATING @ ${sw.incubate_tipping_fill_pct}% fill · Never crosses FORGE` : 'Blocked across 5%–95% fill (zero over-bot)');
+    return `
+      <div class="sweep-box">
+        <div class="sweep-head">
+          <div class="eyebrow">FILL SENSITIVITY TIPPING CURVE (5% → 95%)</div>
+          <span class="kpi-sub">${esc(tipTxt)}</span>
+        </div>
+        <svg class="sweep-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Context fill sensitivity tipping curve">
+          <title>Context fill sensitivity tipping curve</title>
+          <line x1="${rescueX}" y1="6" x2="${rescueX}" y2="${H - 6}" stroke="var(--danger)" stroke-dasharray="3 3" stroke-opacity="0.55" stroke-width="1"/>
+          <line x1="10" y1="${gateY}" x2="${W - 10}" y2="${gateY}" stroke="var(--accent)" stroke-dasharray="4 3" stroke-opacity="0.7" stroke-width="1"/>
+          <polyline fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" points="${poly}"/>
+          ${dots}
+        </svg>
+        <div class="hyst-labels"><span>5% FILL</span><span>GATE ${gate.toFixed(2)}</span><span>68% RESCUE</span><span>95% FILL</span></div>
       </div>
     `;
   }
@@ -1431,6 +1507,40 @@
         return;
       }
 
+      const repBtn = e.target.closest('[data-replay-session]');
+      if (repBtn) {
+        const sid = repBtn.dataset.replaySession;
+        if (state.replayOpenFor === sid) {
+          state.replayOpenFor = null;
+          renderInspector({ force: true });
+          return;
+        }
+        const box = $('#replay-drawer');
+        if (!box) return;
+        repBtn.disabled = true;
+        try {
+          let rep = null;
+          if (state.offlineMode) {
+            const v = (state.overview?.sessions || []).find((x) => x.session_id === sid);
+            rep = v ? offlineReplayVerdict(v, state.overview?.policy) : null;
+          } else {
+            rep = await api(`/api/replay/${encodeURIComponent(sid)}`);
+          }
+          if (rep && rep.ok) {
+            state.replayCache[sid] = rep;
+            state.replayOpenFor = sid;
+            box.innerHTML = renderReplayMarkup(rep);
+            repBtn.textContent = '✕ Hide Replay';
+            repBtn.setAttribute('aria-expanded', 'true');
+          } else {
+            toast(`Replay failed: ${rep?.error || 'unavailable'}`);
+          }
+        } finally {
+          repBtn.disabled = false;
+        }
+        return;
+      }
+
       const expMd = e.target.closest('[data-export-md]');
       if (expMd) {
         const bp = getActiveBlueprintForSession(expMd.dataset.exportMd);
@@ -1574,6 +1684,41 @@
     });
     $$('[data-sim-preset]').forEach((btn) => {
       btn.addEventListener('click', () => applySimPreset(btn.dataset.simPreset));
+    });
+
+    $('#sim-result')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('#btn-sim-sweep');
+      if (!btn) return;
+      const box = $('#sim-sweep-box');
+      if (!box) return;
+      btn.disabled = true;
+      try {
+        const payload = {
+          prompt: ($('#sim-prompt')?.value || '').trim(),
+          runtime: $('#sim-runtime')?.value || 'agy',
+          prev_decision: $('#sim-prev-state')?.value || 'HOLD_OBSERVE',
+          context_fill_ratio: Number($('#sim-fill')?.value || 38) / 100,
+          turn_count: Number($('#sim-turns')?.value || 5),
+          mutation_count: Number($('#sim-muts')?.value || 4),
+          error_count: Number($('#sim-errs')?.value || 1),
+          dwell_ticks: Number($('#sim-dwell')?.value || 2),
+          recurrence_count: Number($('#sim-recurrence')?.value || 1),
+          compaction_count: Boolean($('#sim-compacted')?.checked) ? 1 : 0,
+          is_subagent: Boolean($('#sim-subagent')?.checked),
+          cross_agent_runtimes: Boolean($('#sim-handoff')?.checked) ? ['agy', $('#sim-runtime')?.value === 'agy' ? 'muse' : ($('#sim-runtime')?.value || 'muse')] : [],
+          use_live_bots: $('#sim-live-bots') ? Boolean($('#sim-live-bots').checked) : false,
+        };
+        const sw = state.offlineMode
+          ? offlineSweepSensitivity(payload, state.overview?.policy)
+          : await api('/api/simulate/sweep', { method: 'POST', body: payload });
+        if (sw && sw.ok) {
+          box.innerHTML = renderSweepCurveMarkup(sw);
+        } else {
+          toast(`Sweep failed: ${sw?.error || 'unavailable'}`);
+        }
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     const polForm = $('#policy-form');

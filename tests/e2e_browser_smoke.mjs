@@ -104,6 +104,12 @@ async function main() {
     assert.ok(init.sessions >= 1, 'Expected at least 1 session card rendered');
     assert.equal(init.overflow, 0, `Horizontal overflow on Radar tab: ${init.overflow}px`);
 
+    // 1b. Click ▶ Replay inside Tab 01 Live Inspector & verify chronological checkpoints render
+    await evalVal(`document.querySelector('[data-replay-session]')?.click()`);
+    await sleep(600);
+    const replaySteps = await evalVal(`document.querySelectorAll('#replay-drawer .replay-step').length`);
+    assert.ok(replaySteps >= 2, `Expected >= 2 trajectory replay steps, got ${replaySteps}`);
+
     // 2. Toggle Dark <-> Ivory Light theme
     await evalVal(`document.querySelector('#btn-theme-toggle')?.click()`);
     await sleep(150);
@@ -125,6 +131,12 @@ async function main() {
     await sleep(500);
     const museDecision = await evalVal(`document.querySelector('#sim-decision-badge')?.textContent?.trim() || ''`);
     assert.equal(museDecision, 'FORGE_BOT', `Expected Muse preset FORGE_BOT, got ${museDecision}`);
+
+    // 3b. Click Sweep Tipping Curve inside Tab 02 Simulator & verify SVG curve renders
+    await evalVal(`document.querySelector('#btn-sim-sweep')?.click()`);
+    await sleep(700);
+    const sweepSvg = await evalVal(`Boolean(document.querySelector('#sim-sweep-box svg.sweep-svg polyline'))`);
+    assert.equal(sweepSvg, true, 'Sensitivity tipping curve SVG did not render');
 
     // 4. Switch to Tab 03 Fleet & Archetypes
     await evalVal(`document.querySelector('[data-tab="fleet"]')?.click()`);

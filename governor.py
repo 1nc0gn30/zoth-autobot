@@ -1525,3 +1525,193 @@ def run_calibration_suite(policy: GovernorPolicy | None = None) -> dict[str, Any
         },
         "scenarios": results,
     }
+
+
+def replay_session_trajectory(
+    snapshot: SessionSnapshot,
+    *,
+    policy: GovernorPolicy | None = None,
+    existing_bots: list[dict[str, Any]] | None = None,
+    cross_agent_runtimes: list[str] | None = None,
+    max_steps: int = 16,
+) -> dict[str, Any]:
+    """
+    Chronologically replay a session's context trajectory through the 5-axis Schmitt-Trigger Governor
+    to pinpoint the exact step and context fill % where equilibrium crosses INCUBATING -> FORGE_BOT/EVOLVE_BOT.
+    """
+    import dataclasses
+
+    pol = policy or GovernorPolicy()
+    ceiling = max(1, int(snapshot.compaction_ceiling or 200_000))
+    raw_lim = max(1, int(snapshot.raw_context_limit or ceiling))
+    series = list(snapshot.token_series or [])
+    if len(series) >= 2:
+        if len(series) > max_steps:
+            # Sample uniformly while preserving first, last, and compacted indices
+            pinned: set[int] = {0, len(series) - 1}
+            for i, pt in enumerate(series):
+                if pt.get("compacted"):
+                    pinned.add(i)
+            rem = max(0, max_steps - len(pinned))
+            unpinned = [i for i in range(1, len(series) - 1) if i not in pinned]
+            if unpinned and rem > 0:
+                step = len(unpinned) / float(rem)
+                for k in range(rem):
+                    pinned.add(unpinned[min(len(unpinned) - 1, int(k * step))])
+            points = [series[i] for i in sorted(pinned)[:max_steps]]
+        else:
+            points = series
+    else:
+        # Synthesize 6 progressive fill checkpoints from start to current occupancy
+        cur_tok = max(1, int(snapshot.current_context_tokens or int(snapshot.context_fill_ratio * ceiling)))
+        points = [
+            {"step": i + 1, "tokens": max(1, int(cur_tok * frac)), "compacted": False}
+            for i, frac in enumerate((0.12, 0.25, 0.42, 0.62, 0.82, 1.0))
+        ]
+
+    timeline: list[dict[str, Any]] = []
+    sess_mem: dict[str, Any] = {}
+    peak_so_far = 0
+    compactions_so_far = 0
+    tipping_point: dict[str, Any] | None = None
+    first_incubating: dict[str, Any] | None = None
+    total_pts = len(points)
+
+    for idx, pt in enumerate(points):
+        progress = (idx + 1) / float(max(1, total_pts))
+        tok = max(0, int(pt.get("tokens") or 0))
+        compacted_here = bool(pt.get("compacted"))
+        if compacted_here:
+            compactions_so_far += 1
+        if tok > peak_so_far:
+            peak_so_far = tok
+        fill_r = round(min(1.0, tok / float(ceiling)), 4)
+        raw_r = round(min(1.0, tok / float(raw_lim)), 4)
+
+        step_snap = dataclasses.replace(
+            snapshot,
+            turn_count=max(1, int(round(max(1, snapshot.turn_count) * progress))),
+            step_count=max(1, int(round(max(1, snapshot.step_count) * progress))),
+            mutation_count=int(round(snapshot.mutation_count * progress)),
+            read_count=int(round(snapshot.read_count * progress)),
+            error_count=int(round(snapshot.error_count * progress)),
+            duration_min=max(0.25, round(max(0.25, snapshot.duration_min) * progress, 2)),
+            current_context_tokens=tok,
+            peak_context_tokens=max(peak_so_far, tok),
+            compaction_count=compactions_so_far if series else (snapshot.compaction_count if idx == total_pts - 1 else 0),
+            context_fill_ratio=fill_r,
+            raw_fill_ratio=raw_r,
+        )
+        verdict = evaluate_session(
+            step_snap,
+            existing_bots=existing_bots or [],
+            policy=pol,
+            session_memory=sess_mem,
+            cross_agent_runtimes=cross_agent_runtimes,
+        )
+        sess_mem = {
+            "decision": verdict["decision"],
+            "dwell_ticks": verdict["dwell_ticks"],
+            "dominant_entity": strict_slugify(snapshot.dominant_entity) if snapshot.dominant_entity else "",
+        }
+        rec = {
+            "idx": idx,
+            "step": int(pt.get("step") if pt.get("step") is not None else idx + 1),
+            "progress_pct": round(progress * 100.0, 1),
+            "tokens": tok,
+            "fill_pct": round(fill_r * 100.0, 1),
+            "decision": verdict["decision"],
+            "composite_score": verdict["composite_score"],
+            "timing_phase": verdict["timing_phase"],
+            "dwell_ticks": verdict["dwell_ticks"],
+            "compacted": compacted_here,
+            "pre_compaction_rescue": verdict["pre_compaction_rescue"],
+        }
+        timeline.append(rec)
+        if first_incubating is None and verdict["decision"] in {"INCUBATING", "FORGE_BOT", "EVOLVE_BOT"}:
+            first_incubating = rec
+        if tipping_point is None and verdict["decision"] in {"FORGE_BOT", "EVOLVE_BOT"}:
+            tipping_point = rec
+
+    final = timeline[-1] if timeline else None
+    return {
+        "ok": True,
+        "session_id": snapshot.session_id,
+        "runtime": snapshot.runtime,
+        "title": snapshot.title,
+        "dominant_entity": snapshot.dominant_entity,
+        "total_steps": len(timeline),
+        "spawn_threshold": pol.spawn_threshold,
+        "incubate_threshold": pol.incubate_threshold,
+        "first_incubating": first_incubating,
+        "tipping_point": tipping_point,
+        "final_decision": final["decision"] if final else "HOLD_OBSERVE",
+        "final_score": final["composite_score"] if final else 0.0,
+        "timeline": timeline,
+    }
+
+
+def sweep_threshold_sensitivity(
+    payload: dict[str, Any],
+    *,
+    existing_bots: list[dict[str, Any]] | None = None,
+    base_policy: GovernorPolicy | None = None,
+) -> dict[str, Any]:
+    """
+    Sweep context fill (5%..95%) and spawn threshold (0.55..0.85) for any session profile
+    to compute exact tipping points, decision stability bands, and safety margins.
+    """
+    pol = base_policy or GovernorPolicy()
+    fill_curve: list[dict[str, Any]] = []
+    forge_tipping_fill: float | None = None
+    incubate_tipping_fill: float | None = None
+
+    for pct in range(5, 100, 5):
+        p_step = {
+            **payload,
+            "context_fill_ratio": round(pct / 100.0, 2),
+            "context_fill_pct": pct,
+        }
+        sim = simulate_session_profile(p_step, existing_bots=existing_bots, base_policy=pol)
+        v = sim["verdict"]
+        pt = {
+            "fill_pct": pct,
+            "decision": v["decision"],
+            "composite_score": v["composite_score"],
+            "timing_phase": v["timing_phase"],
+            "pre_compaction_rescue": v["pre_compaction_rescue"],
+        }
+        fill_curve.append(pt)
+        if incubate_tipping_fill is None and v["decision"] in {"INCUBATING", "FORGE_BOT", "EVOLVE_BOT"}:
+            incubate_tipping_fill = float(pct)
+        if forge_tipping_fill is None and v["decision"] in {"FORGE_BOT", "EVOLVE_BOT"}:
+            forge_tipping_fill = float(pct)
+
+    gate_sweep: list[dict[str, Any]] = []
+    safe_gate_ceiling: float | None = None
+    for gate_int in range(55, 90, 5):
+        gate = round(gate_int / 100.0, 2)
+        ov = dict(payload.get("policy_overrides") or {})
+        ov["spawn_threshold"] = gate
+        p_gate = {**payload, "policy_overrides": ov}
+        sim = simulate_session_profile(p_gate, existing_bots=existing_bots, base_policy=pol)
+        v = sim["verdict"]
+        gate_sweep.append({
+            "spawn_threshold": gate,
+            "decision": v["decision"],
+            "composite_score": v["composite_score"],
+            "margin": round(v["composite_score"] - gate, 4),
+        })
+        if v["decision"] in {"FORGE_BOT", "EVOLVE_BOT"}:
+            safe_gate_ceiling = gate
+
+    return {
+        "ok": True,
+        "runtime": str(payload.get("runtime") or "agy"),
+        "active_spawn_threshold": pol.spawn_threshold,
+        "incubate_tipping_fill_pct": incubate_tipping_fill,
+        "forge_tipping_fill_pct": forge_tipping_fill,
+        "safe_gate_ceiling": safe_gate_ceiling,
+        "fill_curve": fill_curve,
+        "gate_sweep": gate_sweep,
+    }

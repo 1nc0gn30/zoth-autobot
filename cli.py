@@ -196,6 +196,32 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_bench = sub.add_parser("benchmark", help="Run repeatable cold, warm, incremental-append & calibration latency benchmark")
     p_bench.add_argument("--iterations", type=int, default=3, help="Warm scan iterations to average (default: 3)")
 
+    p_rep = sub.add_parser("replay", help="Chronologically replay a live session's equilibrium trajectory step-by-step")
+    p_rep.add_argument("session_id")
+
+    p_swp = sub.add_parser("sweep", help="Sweep context fill (5%..95%) and spawn threshold sensitivity for a profile")
+    p_swp.add_argument(
+        "--prompt",
+        default="Upgrade Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks",
+        help="Simulated prompt / transcript excerpt",
+    )
+    p_swp.add_argument("--runtime", choices=["agy", "hermes", "muse"], default="agy")
+    p_swp.add_argument("--fill", type=float, default=0.38)
+    p_swp.add_argument("--turns", type=int, default=5)
+    p_swp.add_argument("--mutations", type=int, default=4)
+    p_swp.add_argument("--errors", type=int, default=1)
+    p_swp.add_argument("--dwell", type=int, default=2)
+    p_swp.add_argument("--recurrence", type=int, default=1)
+    p_swp.add_argument("--compactions", type=int, default=0)
+    p_swp.add_argument("--prev-decision", choices=["HOLD_OBSERVE", "INCUBATING", "FORGE_BOT"], default="HOLD_OBSERVE")
+    p_swp.add_argument("--handoff", action="store_true")
+    p_swp.add_argument("--subagent", action="store_true")
+    p_swp.add_argument("--explicit-request", action="store_true")
+    p_swp.add_argument("--recent-spawns", type=int, default=0)
+    p_swp.add_argument("--spawn-threshold", type=float, default=None)
+    p_swp.add_argument("--rescue-fill", type=float, default=None)
+    p_swp.add_argument("--no-live-bots", action="store_true")
+
     p_pol = sub.add_parser("policy", help="Show or switch governor operating mode")
     p_pol.add_argument("mode", nargs="?", choices=["observe", "copilot", "autonomous"])
 
@@ -260,6 +286,21 @@ def run_cli(argv: list[str] | None = None) -> int:
             doc = diagnostics.run_doctor(version=autobot_server.VERSION, check_bridges=not bool(args.no_bridges))
             print(json.dumps(doc, indent=2))
             return 0 if doc.get("ok") else 1
+        if cmd == "replay":
+            eng = autobot_server.AutoBotEngine()
+            snap = eng.get_snapshot(args.session_id, persist_state=False)
+            if snap is None:
+                print(json.dumps({"ok": False, "error": "session_not_found", "session_id": args.session_id}))
+                return 1
+            res = governor.replay_session_trajectory(snap, policy=pol, existing_bots=bridge.get_unified_bots()["bots"])
+            print(json.dumps(res, indent=2))
+            return 0
+        if cmd == "sweep":
+            sim_payload = _build_sim_payload(args)
+            existing = [] if args.no_live_bots else bridge.get_unified_bots()["bots"]
+            res = governor.sweep_threshold_sensitivity(sim_payload, existing_bots=existing, base_policy=pol)
+            print(json.dumps(res, indent=2))
+            return 0
         if cmd == "policy":
             if args.mode:
                 _, new_pol = bridge.update_policy({"mode": args.mode})
@@ -395,6 +436,10 @@ def run_cli(argv: list[str] | None = None) -> int:
     elif cmd == "doctor":
         qs_b = "?bridges=0" if args.no_bridges else ""
         code, text = _http_call(args.url, f"/api/doctor{qs_b}")
+    elif cmd == "replay":
+        code, text = _http_call(args.url, f"/api/replay/{urllib.parse.quote(args.session_id, safe='')}")
+    elif cmd == "sweep":
+        code, text = _http_call(args.url, "/api/simulate/sweep", method="POST", body=_build_sim_payload(args))
     elif cmd == "policy":
         if args.mode:
             code, text = _http_call(args.url, "/api/policy", method="POST", body={"mode": args.mode})

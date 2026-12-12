@@ -1,8 +1,8 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.5.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v2.6.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes all 11 Zoth AutoBot context-window equilibrium governor tools directly to
+Exposes all 12 Zoth AutoBot context-window equilibrium governor tools directly to
 Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
   2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
@@ -15,6 +15,7 @@ Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   9. autobot_calibration_prove  : Run the 9-scenario mathematical equilibrium proof suite
  10. autobot_project_continuity : Query Chronicle Vault (:8161) continuity recall bridge
  11. autobot_doctor             : Run full operational self-diagnostics & parity checks
+ 12. autobot_replay_trajectory  : Replay a session's chronological Schmitt-Trigger trajectory or sensitivity sweep
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.5.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.6.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -174,6 +175,21 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "check_bridges": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "autobot_replay_trajectory",
+        "description": "Chronologically replay a monitored session_id's context trajectory through the 5-axis Governor to find the exact tipping step & fill %, OR run a 5%..95% fill/threshold sensitivity sweep for a synthetic prompt.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "default": "", "description": "Live monitored session_id to replay chronologically"},
+                "prompt": {"type": "string", "default": "", "description": "Optional synthetic prompt for threshold sensitivity sweep when session_id is omitted"},
+                "runtime": {"type": "string", "enum": ["agy", "hermes", "muse"], "default": "agy"},
+                "turn_count": {"type": "integer", "default": 5},
+                "mutation_count": {"type": "integer", "default": 4},
+                "error_count": {"type": "integer", "default": 1},
             },
         },
     },
@@ -361,6 +377,17 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             version=autobot_server.VERSION,
             check_bridges=bool(args.get("check_bridges", True)),
         )
+
+    if name == "autobot_replay_trajectory":
+        sid = str(args.get("session_id") or "").strip()
+        if sid:
+            import server as autobot_server
+            eng = autobot_server.AutoBotEngine()
+            snap = eng.get_snapshot(sid, persist_state=False)
+            if snap is None:
+                return {"ok": False, "error": "session_not_found", "session_id": sid}
+            return governor.replay_session_trajectory(snap, policy=pol, existing_bots=bridge.get_unified_bots()["bots"])
+        return governor.sweep_threshold_sensitivity(args, existing_bots=[], base_policy=pol)
 
     raise ValueError(f"Unknown tool: {name}")
 

@@ -80,8 +80,9 @@ def run_doctor(
     else:
         _add("agy_transcripts", "Antigravity (AGY) Transcripts", "warn", f"Not present at {agy_root}")
 
-    # 4. Hermes SQLite DB read-only health
+    # 4. Hermes SQLite DB + multi-profile read-only health
     hermes_db = context_monitor.HERMES_DB_PATH
+    prof_dbs = context_monitor.discover_hermes_profile_dbs(max_age_sec=0)
     if hermes_db.is_file():
         try:
             uri = f"file:{hermes_db}?mode=ro"
@@ -95,7 +96,7 @@ def run_doctor(
                 "hermes_sqlite",
                 "Hermes SQLite State DB",
                 "pass" if "id" in cols else "warn",
-                f"{hermes_db} readable ({sess_cnt} sessions, {len(cols)} columns)",
+                f"{hermes_db} readable ({sess_cnt} sessions, {len(cols)} cols, {len(prof_dbs)} profiles)",
             )
         except Exception as exc:
             _add("hermes_sqlite", "Hermes SQLite State DB", "warn", f"Read-only check failed: {exc}")
