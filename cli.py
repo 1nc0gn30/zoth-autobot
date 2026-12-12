@@ -36,17 +36,23 @@ _VALUE_TAKING_OPTIONS = frozenset({
     "--runtime", "--project", "--limit", "--prompt", "--fill", "--turns",
     "--mutations", "--errors", "--dwell", "--recurrence", "--compactions",
     "--prev-decision", "--recent-spawns", "--spawn-threshold", "--rescue-fill",
+    "--type", "--iterations", "--out", "--severity", "--interval", "--count",
 })
 
 
 def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
+    full_url = f"{base_url.rstrip('/')}{path}"
+    parsed = urllib.parse.urlparse(full_url)
+    if parsed.scheme not in {"http", "https"}:
+        return 0, json.dumps({"ok": False, "error": "disallowed_url_scheme", "scheme": parsed.scheme})
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(f"{base_url.rstrip('/')}{path}", data=data, headers=headers, method=method)
+    req = urllib.request.Request(full_url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        # Scheme strictly validated as http/https above
+        with urllib.request.urlopen(req, timeout=8.0) as resp:  # nosec B310
             return resp.status, resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")
@@ -347,6 +353,7 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_rst.add_argument("--replace-bots", action="store_true", help="Replace local_bots catalog instead of merging")
 
     sub.add_parser("metrics", help="Print Prometheus/OpenMetrics 0.0.4 telemetry exposition")
+    sub.add_parser("analytics", help="Show equilibrium block rates, operator precision, runtime & archetype distribution")
 
     p_al = sub.add_parser("alerts", help="Show recent equilibrium state-transition alerts (rescue / forge promotions)")
     p_al.add_argument("--limit", type=int, default=20, help="Max alerts to display (default: 20)")
@@ -539,6 +546,10 @@ def run_cli(argv: list[str] | None = None) -> int:
             eng = autobot_server.AutoBotEngine()
             sys.stdout.write(eng.render_prometheus_metrics())
             return 0
+        if cmd == "analytics":
+            eng = autobot_server.AutoBotEngine()
+            print(json.dumps(eng.build_analytics(force_refresh=True, persist_state=False), indent=2))
+            return 0
         if cmd == "alerts":
             eng = autobot_server.AutoBotEngine()
             eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
@@ -641,6 +652,8 @@ def run_cli(argv: list[str] | None = None) -> int:
         )
     elif cmd == "metrics":
         code, text = _http_call(args.url, "/metrics")
+    elif cmd == "analytics":
+        code, text = _http_call(args.url, "/api/analytics")
     elif cmd == "alerts":
         params_a = [f"limit={int(args.limit)}"]
         if args.severity:

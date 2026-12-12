@@ -1,4 +1,4 @@
-# Zoth AutoBot (`zoth-autobot` · v2.9.0)
+# Zoth AutoBot (`zoth-autobot` · v3.0.0)
 
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
 
@@ -56,6 +56,8 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 | `GET /api/replay/<session_id>` | Chronological Schmitt-Trigger step-by-step replay returning `first_incubating`, exact `tipping_point`, and checkpoint timeline |
 | `GET /api/timeline?runtime=...` | Rolling Compaction Horizon burn sparklines, burn velocity (`tok/min`), and compaction ETA |
 | `GET /api/alerts?limit=30&severity=...` | Bounded transition alert ring buffer (`PRE_COMPACTION_RESCUE` crossings & `FORGE_BOT`/`EVOLVE_BOT` promotions) |
+| `POST /api/alerts/clear` | Acknowledge and clear buffered transition alerts |
+| `GET /api/analytics` | Live equilibrium effectiveness (over-bot block rate, operator precision, runtime & archetype distribution) |
 | `GET /api/handoffs` | Active multi-runtime handoff clusters enriched with Chronicle Vault (`:8161`) continuity warnings |
 | `GET /api/continuity/project?q=...&project=...` | TTL-cached Chronicle Vault continuity recall with graceful offline fallback |
 | `POST /api/simulate/session` | Interactive non-destructive What-If 5-axis simulator with full axis breakdown & Schmitt-Trigger trace |
@@ -106,6 +108,7 @@ zoth-autobot export <session_id> md
 zoth-autobot backup --out autobot-state.json
 zoth-autobot restore autobot-state.json
 zoth-autobot metrics               # Prometheus 0.0.4 exposition
+zoth-autobot analytics             # Block rate, operator precision, runtime & archetype breakdown
 zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (13 tools)
 zoth-autobot open                  # Open http://127.0.0.1:8192
 ```
@@ -118,11 +121,11 @@ zoth-autobot open                  # Open http://127.0.0.1:8192
 ## Verification & Test Suite
 
 ```bash
-# Full automated Python verification suite (100 tests, 92% statement coverage across all 10 modules)
+# Full automated Python verification suite (104 tests, 92%+ statement coverage across all 10 modules)
 /opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=server --cov=synthesizer tests/
 
-# Static byte-compile & flake8 check (zero warnings)
-python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
+# Static byte-compile, flake8 & Bandit security check (0 warnings, 0 Medium/High)
+python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll -ii *.py
 
 # Zero-dependency Node.js shared browser engine unit tests (12 tests)
 node --test tests/test_frontend_engine.mjs

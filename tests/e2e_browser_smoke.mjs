@@ -136,6 +136,14 @@ async function main() {
     await evalVal(`document.querySelector('[data-tab="radar"]')?.click()`);
     await sleep(250);
 
+    // 1e. Open topbar ⚡ Alerts drawer & verify it opens cleanly
+    await evalVal(`document.querySelector('#btn-alerts-toggle')?.click()`);
+    await sleep(200);
+    const drawerOpen = await evalVal(`!document.querySelector('#alerts-drawer')?.classList.contains('is-hidden')`);
+    assert.equal(drawerOpen, true, 'Transition Alerts drawer did not open');
+    await evalVal(`document.querySelector('#btn-close-alerts')?.click()`);
+    await sleep(150);
+
     // 2. Toggle Dark <-> Ivory Light theme
     await evalVal(`document.querySelector('#btn-theme-toggle')?.click()`);
     await sleep(150);
@@ -164,9 +172,11 @@ async function main() {
     const sweepSvg = await evalVal(`Boolean(document.querySelector('#sim-sweep-box svg.sweep-svg polyline'))`);
     assert.equal(sweepSvg, true, 'Sensitivity tipping curve SVG did not render');
 
-    // 4. Switch to Tab 03 Fleet & Archetypes
+    // 4. Switch to Tab 03 Fleet, Analytics & Archetypes
     await evalVal(`document.querySelector('[data-tab="fleet"]')?.click()`);
     await sleep(300);
+    const analyticsCards = await evalVal(`document.querySelectorAll('#analytics-grid .analytics-card').length`);
+    assert.equal(analyticsCards, 4, `Expected 4 analytics cards in Tab 03, got ${analyticsCards}`);
     const archCards = await evalVal(`document.querySelectorAll('#archetype-grid .fleet-card').length`);
     assert.equal(archCards, 8, `Expected 8 archetype cards, got ${archCards}`);
 

@@ -32,6 +32,9 @@
     timeline: null,
     calibration: null,
     doctor: null,
+    alerts: [],
+    alertsOpen: false,
+    analytics: null,
     selectedSessionId: null,
     filter: 'all',
     searchQuery: '',
@@ -722,9 +725,74 @@
     `).join('');
   }
 
+  function renderAlertsDrawer() {
+    const badge = $('#alerts-count-badge');
+    const drawer = $('#alerts-drawer');
+    const listEl = $('#alerts-drawer-list');
+    const toggleBtn = $('#btn-alerts-toggle');
+    const alerts = Array.isArray(state.alerts) ? state.alerts : [];
+    if (badge) badge.textContent = String(alerts.length);
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', state.alertsOpen ? 'true' : 'false');
+    if (drawer) drawer.classList.toggle('is-hidden', !state.alertsOpen);
+    if (!listEl) return;
+    if (!alerts.length) {
+      listEl.innerHTML = '<div class="empty-box">No transition alerts buffered yet. Alerts appear when a session crosses Pre-Compaction Rescue or promotes to FORGE_BOT / EVOLVE_BOT.</div>';
+      return;
+    }
+    listEl.innerHTML = alerts.slice(0, 16).map((a) => {
+      const sev = safeToken(a.severity || 'high', 'high');
+      return `
+        <div class="alert-row">
+          <div class="alert-row-left">
+            <span class="alert-sev alert-sev--${sev}">${esc(a.severity || 'high')}</span>
+            <span class="runtime-tag">${esc(String(a.runtime || '').toUpperCase())}</span>
+            <span>${esc(a.message || a.kind || 'Transition')}</span>
+          </div>
+          ${a.session_id ? `<button type="button" class="btn-ghost btn-sm" data-alert-inspect="${esc(a.session_id)}">Inspect →</button>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
   function renderFleetAndArchetypes() {
     const ov = state.overview;
     if (!ov) return;
+
+    const anHost = $('#analytics-grid');
+    if (anHost) {
+      const an = state.analytics;
+      const sessions = ov.sessions || [];
+      const totalS = Math.max(1, sessions.length);
+      const blocked = Number(ov.summary?.hold_observe || 0) + Number(ov.summary?.route_existing || 0);
+      const blockRate = an ? Number(an.overbot_block_rate_pct ?? 0) : Number(((blocked / totalS) * 100).toFixed(1));
+      const prec = an ? Number(an.operator_precision_pct ?? 100) : 100.0;
+      const topArch = an?.top_archetype?.label || sessions[0]?.blueprint?.archetype_label || 'Observer';
+      const topArchCnt = an?.top_archetype?.count ?? 0;
+      const rts = ov.summary?.runtime_counts || {};
+      const rtStr = `${Number(rts.agy || 0)}A · ${Number(rts.hermes || 0)}H · ${Number(rts.muse || 0)}M`;
+      anHost.innerHTML = `
+        <article class="analytics-card">
+          <div class="eyebrow">OVER-BOT BLOCK RATE</div>
+          <div class="analytics-val" style="color:var(--ok);">${blockRate.toFixed(1)}%</div>
+          <div class="kpi-sub">${blocked} of ${sessions.length} windows held/routed</div>
+        </article>
+        <article class="analytics-card">
+          <div class="eyebrow">OPERATOR PRECISION</div>
+          <div class="analytics-val" style="color:var(--accent);">${prec.toFixed(1)}%</div>
+          <div class="kpi-sub">${Number(ov.calibration?.accepted || 0)} accepted · ${Number(ov.calibration?.dismissed_overbot || 0)} dismissed</div>
+        </article>
+        <article class="analytics-card">
+          <div class="eyebrow">TOP ACTIVE ARCHETYPE</div>
+          <div class="analytics-val" style="font-size:0.98rem;">${esc(topArch)}</div>
+          <div class="kpi-sub">${topArchCnt ? `${topArchCnt} active window(s)` : 'Dynamic synthesis across 8 roles'}</div>
+        </article>
+        <article class="analytics-card">
+          <div class="eyebrow">RUNTIME DISTRIBUTION</div>
+          <div class="analytics-val">${esc(rtStr)}</div>
+          <div class="kpi-sub">${(ov.hermes_profiles || []).length ? `${ov.hermes_profiles.length} Hermes profile(s)` : 'AGY · Hermes · Muse unified'}</div>
+        </article>
+      `;
+    }
 
     const hyg = ov.fleet_hygiene || {};
     const hBadge = $('#fleet-health-badge');
@@ -1026,10 +1094,21 @@
     state.overview = bundle.overview;
     state.timeline = bundle.timeline;
     state.calibration = bundle.calibration;
+    state.alerts = [
+      {
+        id: 'preview-rescue-1',
+        severity: 'critical',
+        kind: 'PRE_COMPACTION_RESCUE',
+        runtime: 'hermes',
+        session_id: 'hermes:preview-cliff',
+        message: "HERMES 'orbital-sentinel' crossed rescue horizon (74% fill → FORGE_BOT)",
+      },
+    ];
     if (!state.simPolicyTouched) {
       syncSimPolicyOverridesFromLive(bundle.overview.policy);
     }
     renderKpis();
+    renderAlertsDrawer();
     renderSessionList();
     renderInspector({ force: true });
     renderFleetAndArchetypes();
@@ -1055,10 +1134,22 @@
       renderFleetAndArchetypes();
       renderPolicyAndLedger();
 
-      const tl = await api('/api/timeline');
+      const [tl, al, an] = await Promise.all([
+        api('/api/timeline'),
+        api('/api/alerts?limit=24'),
+        api('/api/analytics'),
+      ]);
       if (seq === refreshSeq && tl && tl.ok) {
         state.timeline = tl;
         renderCompactionTimeline();
+      }
+      if (seq === refreshSeq && al && al.ok) {
+        state.alerts = Array.isArray(al.alerts) ? al.alerts : [];
+        renderAlertsDrawer();
+      }
+      if (seq === refreshSeq && an && an.ok) {
+        state.analytics = an;
+        renderFleetAndArchetypes();
       }
       return;
     }
@@ -1462,6 +1553,42 @@
           btn.disabled = false;
         }
       });
+    });
+
+    $('#btn-alerts-toggle')?.addEventListener('click', () => {
+      state.alertsOpen = !state.alertsOpen;
+      renderAlertsDrawer();
+    });
+
+    $('#btn-close-alerts')?.addEventListener('click', () => {
+      state.alertsOpen = false;
+      renderAlertsDrawer();
+    });
+
+    $('#btn-clear-alerts')?.addEventListener('click', async () => {
+      if (state.offlineMode) {
+        state.alerts = [];
+        renderAlertsDrawer();
+        return;
+      }
+      const res = await api('/api/alerts/clear', { method: 'POST', body: {} });
+      if (res && res.ok) {
+        state.alerts = [];
+        renderAlertsDrawer();
+        toast(`Cleared ${Number(res.cleared || 0)} transition alert(s)`);
+      }
+    });
+
+    $('#alerts-drawer-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-alert-inspect]');
+      if (!btn) return;
+      state.selectedSessionId = btn.dataset.alertInspect;
+      state.alertsOpen = false;
+      state.filter = 'all';
+      renderAlertsDrawer();
+      switchTab('radar');
+      renderSessionList();
+      renderInspector({ force: true });
     });
 
     $('#btn-scan-now')?.addEventListener('click', async (e) => {
@@ -2087,6 +2214,8 @@
         try {
           const al = JSON.parse(ev.data || '{}');
           if (al && al.message) {
+            state.alerts = [al, ...(state.alerts || []).filter((x) => x.id !== al.id)].slice(0, 32);
+            renderAlertsDrawer();
             toast(`⚡ ${al.message}`);
           }
         } catch {}

@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "2.9.0",
+        "softwareVersion": "3.0.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -101,7 +101,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.9.0</span></h1>
+            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.0.0</span></h1>
             <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
           </div>
         </div>
@@ -118,6 +118,7 @@
             <button type="button" class="mode-btn" data-mode="autonomous" aria-pressed="false">Autonomous</button>
           </div>
 
+          <button type="button" class="btn-ghost" id="btn-alerts-toggle" aria-expanded="false" aria-controls="alerts-drawer">⚡ Alerts <span id="alerts-count-badge">0</span></button>
           <button type="button" class="btn-ghost" id="btn-scan-now">↻ Scan</button>
           <button type="button" class="btn-ghost" id="btn-theme-toggle" aria-label="Toggle dark and light theme" aria-pressed="false">Ivory Light</button>
         </div>
@@ -137,6 +138,22 @@
       <div class="offline-banner is-hidden" id="offline-banner" role="status">
         <strong>Browser Preview Mode</strong> — Local daemon (<code>127.0.0.1:8192</code>) not reachable; running deterministic 5-axis Governor, 9-scenario proof suite &amp; What-If Simulator 100% in-browser.
       </div>
+
+      <section class="alerts-drawer is-hidden" id="alerts-drawer" aria-label="Equilibrium Transition Alerts">
+        <div class="section-head" style="margin-bottom:8px;">
+          <div>
+            <div class="eyebrow">REAL-TIME EQUILIBRIUM TRANSITIONS · SSE LIVE FEED</div>
+            <h2 class="section-title" style="font-size:15px;">Pre-Compaction Rescue &amp; Forge Promotion Alerts</h2>
+          </div>
+          <div class="ledger-tools">
+            <button type="button" class="btn-ghost btn-sm" id="btn-clear-alerts">Clear All</button>
+            <button type="button" class="btn-ghost btn-sm" id="btn-close-alerts">✕ Close</button>
+          </div>
+        </div>
+        <div id="alerts-drawer-list">
+          <div class="empty-box">No transition alerts buffered yet.</div>
+        </div>
+      </section>
 
       <!-- Live 4-Card Equilibrium Summary Strip -->
       <section class="kpi-grid" aria-label="Governor Equilibrium Telemetry">
@@ -371,6 +388,8 @@
 
       <!-- TAB 3: BOT FLEET & ARCHETYPES -->
       <section class="view-panel" id="view-fleet" role="tabpanel" aria-labelledby="tab-fleet" hidden>
+        <section class="analytics-grid" id="analytics-grid" aria-label="Equilibrium Analytics"></section>
+
         <section class="card" style="margin-bottom:16px;" id="fleet-hygiene-card">
           <div class="section-head">
             <div>

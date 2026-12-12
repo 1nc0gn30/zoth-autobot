@@ -15,11 +15,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test tooling
-        run: python -m pip install --upgrade pytest pytest-cov flake8
-      - name: Byte-compile and static lint
+        run: python -m pip install --upgrade pytest pytest-cov flake8 bandit
+      - name: Byte-compile, static lint and Bandit security scan
         run: |
           python -m py_compile *.py tests/*.py
           flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
+          bandit -ll -ii *.py
       - name: Run Python test suite with coverage
         run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=server --cov=synthesizer --cov-report=term tests/
 

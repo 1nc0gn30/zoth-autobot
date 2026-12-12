@@ -1,8 +1,8 @@
 # Zoth AutoBot (`zoth-autobot`) — Engineering Audit & Remediation Roadmap
 
 > **Audit Baseline (`2026-12-11`, `ed43142`):** `v2.3.0` uncommitted tree (`26/26` baseline tests, live daemon stale on `v2.2.0`, `zoth-scaffold audit` `7/8`, cold AGY scan `6,327ms`, warm scan `118–242ms`, `governor_state.json` rewritten every 6s, Studio `:3000` iframe blocked by `X-Frame-Options`).
-> **Verified Release State (`v2.9.0`):** All 6 Waves (Phases 1–14) completed and verified:
-> - **Automated Tests:** `100/100` Python tests (`92%` statement coverage across all 10 modules, `5,408` stmts), `12/12` Node.js shared engine unit tests, Live `:8192` + Static Offline Preview Chrome CDP interactive E2E (`0` console errors, `0` page errors, `0px` desktop/mobile overflow), `py_compile` & `flake8` = 0 warnings.
+> **Verified Release State (`v3.0.0`):** All 7 Waves (Phases 1–15) completed and verified:
+> - **Automated Tests & Security:** `104/104` Python tests (`92.5%` statement coverage across all 10 modules, `5,455` stmts), `12/12` Node.js shared engine unit tests, Live `:8192` + Static Offline Preview Chrome CDP interactive E2E (`0` console errors, `0` page errors, `0px` desktop/mobile overflow), `py_compile`, `flake8` = 0 warnings, and `bandit -ll -ii *.py` = **0 Medium/High findings**.
 > - **Performance (`zoth-autobot benchmark`):** Cold 3-runtime + 8-DB multi-profile scan **`988ms`** (down from `6,327ms`), warm all-runtimes scan **`7.45–8.23ms`** (`126×–298×` speedup), live 1.2 MB JSONL incremental tail append **`0.63ms`** (`48×–134×` speedup), 9/9 calibration proofs **`11.9–13.4ms`** (`100%` accuracy), daemon RSS **`~40–46 MB`**.
 > - **Guardrails & Operational Parity:** `zoth-scaffold audit` **`8/8 (100%)`**, `zoth-autobot doctor` **`HEALTHY 9/9 PASS`**, 13 stdio MCP tools, Prometheus `/metrics`, portable backup/restore, CLI `--table`/`watch`, identical wrappers across `~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot, Zoth Studio v2 `/tools/zoth-autobot` rebuilt & visually verified via `read_file`.
 
@@ -34,11 +34,14 @@
 - [x] **Phase 13 — Anchored Matchers, Parser Fuzz Hardening & 16-Thread Stress Suite** (`1a23610`): literal-dot `memchr`-anchored matchers + `text[:240]` `read_file` dump isolation (`2,348ms -> 988ms` cold scan), `_safe_nonneg_int()` fuzz crash remediation, Tab 01 Search (`/` shortcut) + Sort bar, Tab 04 `↑ Restore (.json)` UI, `tests/test_autobot_security_fuzz.py` (fuzzing, 10-vector secret/injection audit, symlink escape blocking, CORS spoofing, 16-thread HTTP contention).
 
 ### Wave 6 (`v2.9.0`) — Transition Alerts SSE, CLI `--table`/`watch` & 13th MCP Tool (`DONE`)
-- [x] **Phase 14 — Transition Alert Ring Buffer, Human Terminal UI & Release Sync**: bounded `deque(maxlen=64)` alert buffer + `GET /api/alerts` + SSE `event: alert` toast push, zero-dependency `--table` output & `zoth-autobot watch` monitor, 13th MCP tool `autobot_alerts`, `100/100` Python tests (`92%` coverage), Studio v2 `/tools/zoth-autobot` `v2.9.0` sync, and final release audit.
+- [x] **Phase 14 — Transition Alert Ring Buffer, Human Terminal UI & Release Sync** (`ae151f3`): bounded `deque(maxlen=64)` alert buffer + `GET /api/alerts` + SSE `event: alert` toast push, zero-dependency `--table` output & `zoth-autobot watch` monitor, 13th MCP tool `autobot_alerts`, Studio v2 sync.
+
+### Wave 7 (`v3.0.0`) — Bandit CWE-22 Hardening, Live Analytics, Alert Drawer & Studio Replay (`DONE`)
+- [x] **Phase 15 — Bandit Security Gate, `/api/analytics`, Alert Drawer & Studio Replay**: Closed CWE-22 `file://` URL scheme vector in `cli._http_call()`, added `bandit -ll -ii *.py` to CI (0 Medium/High), added `GET /api/analytics` + `zoth-autobot analytics` + Tab 03 4-card Analytics Strip, added `POST /api/alerts/clear` + topbar `⚡ Alerts` drawer with `Inspect →`, upgraded Zoth Studio v2 `ZothAutoBotGodModeTool.jsx` with live `▶ Replay Trajectory` & `Transition Alerts`, expanded suite to `104/104` Python tests (`92.5%` coverage).
 
 ---
 
-## Future Candidates (Post-Publish `v3.0.0` Backlog)
-- [ ] **GitHub Release & Tag (`v2.9.0`)**: Create `1nc0gn30/zoth-autobot` repository (once visibility—public vs. private—is confirmed), push `main`, and verify GitHub Actions CI green.
+## Future Candidates (Post-Publish Backlog)
+- [ ] **GitHub Release & Tag (`v3.0.0`)**: Create `1nc0gn30/zoth-autobot` repository (once visibility—public vs. private—is confirmed), push `main`, and verify GitHub Actions CI green.
 - [ ] **Optional Webhook / Local Desktop Notification Hooks**: Opt-in signed loopback/Tailscale webhook delivery on `PRE_COMPACTION_RESCUE` transition alerts.
 - [ ] **Multi-Host Tailscale Fleet Aggregation**: Aggregate `GET /api/overview` snapshots across multiple ZothOS workstations over Tailscale HTTPS into one unified governor radar.

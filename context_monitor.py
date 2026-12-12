@@ -578,7 +578,8 @@ def _anchor_workspace_hint(
     try:
         p = Path(cleaned).expanduser()
         home = Path.home()
-        if p == home or str(p) in {"/", "/tmp", "/home", str(WORKSPACE_ROOT)}:
+        # Denylist comparison only (no temporary files created)
+        if p == home or str(p) in {"/", "/tmp", "/home", str(WORKSPACE_ROOT)}:  # nosec B108
             return
         name = p.name.rstrip(".,;:)")
         low = name.lower()
@@ -1424,7 +1425,7 @@ def _scan_hermes_db(
             {where_sql}
             ORDER BY {order_expr} DESC
             LIMIT ?
-            """,
+            """,  # nosec B608
             (fetch_limit,),
         ).fetchall()
 
@@ -1474,14 +1475,14 @@ def _scan_hermes_db(
                                SUM(CASE WHEN COALESCE(compacted, 0) = 0 THEN LENGTH(COALESCE(content, '')) ELSE 0 END) AS act_len
                         FROM messages WHERE session_id IN ({placeholders})
                         GROUP BY session_id
-                        """,
+                        """,  # nosec B608
                         sids,
                     ).fetchall()
                     for ar in agg_rows:
                         msg_stats[str(ar["session_id"])] = (int(ar["comp_n"] or 0), int(ar["act_len"] or 0))
                 else:
                     agg_rows = conn.execute(
-                        f"SELECT session_id, SUM(LENGTH(COALESCE(content, ''))) AS act_len FROM messages WHERE session_id IN ({placeholders}) GROUP BY session_id",
+                        f"SELECT session_id, SUM(LENGTH(COALESCE(content, ''))) AS act_len FROM messages WHERE session_id IN ({placeholders}) GROUP BY session_id",  # nosec B608
                         sids,
                     ).fetchall()
                     for ar in agg_rows:

@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.9.0"
+VERSION = "3.0.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -458,6 +458,63 @@ class AutoBotEngine:
         if sev_f in {"critical", "high", "info"}:
             items = [a for a in items if str(a.get("severity") or "").lower() == sev_f]
         return items[:capped]
+
+    def clear_alerts(self) -> int:
+        with self._lock:
+            cleared = len(self._alerts)
+            self._alerts.clear()
+        return cleared
+
+    def build_analytics(self, *, force_refresh: bool = False, persist_state: bool = False) -> dict[str, Any]:
+        """Compute live equilibrium effectiveness, runtime breakdown & archetype distribution (zero disk I/O)."""
+        ov = self.build_overview(force_refresh=force_refresh, persist_state=persist_state)
+        sessions = ov.get("sessions") or []
+        cal = ov.get("calibration") or {}
+        s = ov.get("summary") or {}
+
+        runtime_breakdown: list[dict[str, Any]] = []
+        for rt in ("agy", "hermes", "muse"):
+            members = [v for v in sessions if v.get("runtime") == rt]
+            fills = [float((v.get("context_window") or {}).get("fill_pct") or 0.0) for v in members]
+            runtime_breakdown.append({
+                "runtime": rt,
+                "sessions": len(members),
+                "active": sum(1 for v in members if v.get("is_active")),
+                "forge_ready": sum(1 for v in members if v.get("decision") in {"FORGE_BOT", "EVOLVE_BOT"}),
+                "avg_fill_pct": round(sum(fills) / len(fills), 1) if fills else 0.0,
+                "max_fill_pct": round(max(fills), 1) if fills else 0.0,
+            })
+
+        arch_counts: Counter[str] = Counter()
+        for v in sessions:
+            lbl = (v.get("blueprint") or {}).get("archetype_label") or "Observer"
+            arch_counts[str(lbl)] += 1
+        archetype_distribution = [{"label": lbl, "count": cnt} for lbl, cnt in arch_counts.most_common(8)]
+
+        total_s = max(1, len(sessions))
+        blocked = int(s.get("hold_observe", 0)) + int(s.get("route_existing", 0))
+        overbot_block_rate_pct = round((blocked / total_s) * 100.0, 1) if sessions else 0.0
+
+        accepted = int(cal.get("accepted", 0)) + int(cal.get("evolved", 0))
+        dismissed = int(cal.get("dismissed_overbot", 0))
+        denom = accepted + dismissed
+        precision_pct = round((accepted / denom) * 100.0, 1) if denom > 0 else 100.0
+
+        return {
+            "ok": True,
+            "version": VERSION,
+            "total_sessions": len(sessions),
+            "overbot_block_rate_pct": overbot_block_rate_pct,
+            "operator_precision_pct": precision_pct,
+            "top_archetype": archetype_distribution[0] if archetype_distribution else {"label": "Observer", "count": 0},
+            "runtime_breakdown": runtime_breakdown,
+            "archetype_distribution": archetype_distribution,
+            "hermes_profiles": ov.get("hermes_profiles") or [],
+            "calibration": cal,
+            "monitor_metrics": ov.get("monitor_metrics") or {},
+            "alerts_buffered": len(self._alerts),
+            "timestamp": round(time.time(), 2),
+        }
 
     def _record_timeline_sample_locked(
         self,
@@ -1293,6 +1350,11 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     self.wfile.write(raw)
                 return
 
+            if path == "/api/analytics":
+                refresh = qs.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                self._send_json(ENGINE.build_analytics(force_refresh=refresh, persist_state=False), head_only=head_only)
+                return
+
             if path == "/api/alerts":
                 raw_lim = qs.get("limit", ["30"])[0]
                 sev_f = (qs.get("severity", [""])[0] or "").strip().lower()
@@ -1516,6 +1578,11 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     self._send_json(res)
                 except KeyError as exc:
                     self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
+            if path == "/api/alerts/clear":
+                cleared = ENGINE.clear_alerts()
+                self._send_json({"ok": True, "cleared": cleared, "remaining": 0})
                 return
 
             if path == "/api/scan":

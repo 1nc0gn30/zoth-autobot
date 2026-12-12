@@ -1,6 +1,6 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.9.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v3.0.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
 Exposes all 13 Zoth AutoBot context-window equilibrium governor tools directly to
 Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
@@ -39,7 +39,7 @@ import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.9.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.0.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {

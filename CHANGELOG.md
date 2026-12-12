@@ -2,6 +2,14 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [3.0.0] — 2026-12-12
+
+### Bandit Security Gate, Live Analytics, Topbar Alert Drawer & Studio Replay Parity
+- **Bandit Static Security Gate & CWE-22 CLI Remediation (`cli.py`, `bridge.py`, `context_monitor.py`, `.github/workflows/ci.yml`)**: Enforced strict `http`/`https` URL scheme validation inside `cli._http_call()` (closing a real CWE-22 `file://` vector flagged by Bandit), audited and documented static SQLite/denylist checks so `bandit -ll -ii *.py` exits `0` with **zero Medium/High findings**, and added Bandit to GitHub Actions CI.
+- **Live Equilibrium Analytics & Alert Management (`server.py`, `cli.py`, `public/*`)**: Added `GET /api/analytics` + `zoth-autobot analytics` (over-bot block rate %, operator precision %, runtime split, top active archetype) rendered as a 4-card Telemetry Strip in Tab 03; added `POST /api/alerts/clear` and a topbar **`⚡ Alerts (N)`** toggle drawer with one-click `Inspect →` and `Clear All`.
+- **Zoth Studio v2 God-Mode Replay & Live Alerts (`zoth-studio-v2`)**: Added one-click `▶ Replay Trajectory` checkpoint chips inside the Studio Selected Inspector and a live `Transition Alerts` card sourced from `/api/alerts`.
+- **Verification**: `104/104` Python tests (`92.5%` statement coverage across `5,455` statements), `12/12` Node unit tests, Live + Offline Chrome CDP E2E (`0` errors, `0px` overflow), `zoth-scaffold audit` `8/8`, `bandit` `0` Medium/High.
+
 ## [2.9.0] — 2026-12-12
 
 ### Transition Alerts, Terminal Table/Watch CLI & 13th MCP Tool
