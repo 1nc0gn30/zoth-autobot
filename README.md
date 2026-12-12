@@ -1,4 +1,4 @@
-# Zoth AutoBot (`zoth-autobot` · v3.1.0)
+# Zoth AutoBot (`zoth-autobot` · v3.2.0)
 
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
 
@@ -8,8 +8,8 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool`)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
 - **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, and `watch` live monitor
-- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **13 tools** + `ping` + strict notification compliance)
-- **Observability & Portability:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), SSRF-locked loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), and portable state backup/restore (`zoth-autobot backup` / `restore`)
+- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **14 tools** + `ping` + strict notification compliance)
+- **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), SSRF-locked loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
 
 ---
@@ -60,6 +60,8 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 | `POST /api/alerts/clear` | Acknowledge and clear buffered transition alerts |
 | `POST /api/alerts/test-webhook` | Send a signed `WEBHOOK_TEST` probe to the configured or supplied local/LAN/Tailscale webhook URL |
 | `GET /api/analytics` | Live equilibrium effectiveness (over-bot block rate, operator precision, runtime & archetype distribution) |
+| `GET /api/peers?refresh=1` | Multi-host Tailscale/LAN peer fleet aggregation across local node + up to 8 configured sovereign peer daemons |
+| `POST /api/peers/probe` | Validate (SSRF & DNS-rebinding guarded) and live-probe a candidate sovereign peer URL |
 | `GET /api/handoffs` | Active multi-runtime handoff clusters enriched with Chronicle Vault (`:8161`) continuity warnings |
 | `GET /api/continuity/project?q=...&project=...` | TTL-cached Chronicle Vault continuity recall with graceful offline fallback |
 | `POST /api/simulate/session` | Interactive non-destructive What-If 5-axis simulator with full axis breakdown & Schmitt-Trigger trace |
@@ -81,7 +83,7 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 
 ---
 
-## ZothOS CLI & 13-Tool MCP Server
+## ZothOS CLI & 14-Tool MCP Server
 
 ```bash
 # Manage systemd user daemon
@@ -112,20 +114,21 @@ zoth-autobot backup --out autobot-state.json
 zoth-autobot restore autobot-state.json
 zoth-autobot metrics               # Prometheus 0.0.4 exposition
 zoth-autobot analytics             # Block rate, operator precision, runtime & archetype breakdown
-zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (13 tools)
+zoth-autobot peers --table         # Multi-host Tailscale/LAN peer fleet summary (--probe URL)
+zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (14 tools)
 zoth-autobot open                  # Open http://127.0.0.1:8192
 ```
 
-**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 13 Tools):**
-`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`.
+**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 14 Tools):**
+`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`.
 
 ---
 
 ## Verification & Test Suite
 
 ```bash
-# Full automated Python verification suite (118 tests, 95% statement coverage across all 11 modules)
-/opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=server --cov=synthesizer tests/
+# Full automated Python verification suite (121 tests, 95% statement coverage across all 12 modules)
+/opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer tests/
 
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
 python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py

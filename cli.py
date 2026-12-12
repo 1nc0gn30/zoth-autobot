@@ -31,6 +31,7 @@ import governor
 import lifecycle
 import mcp_server
 import notify
+import peers
 import server as autobot_server
 
 _VALUE_TAKING_OPTIONS = frozenset({
@@ -172,6 +173,23 @@ def _format_table(cmd: str, payload: dict[str, Any]) -> str:
         for b in bots:
             mems = len(b.get("pinned_memories") or []) if isinstance(b.get("pinned_memories"), list) else int(b.get("memory_count") or 0)
             lines.append(f"{str(b.get('id') or '')[:23]:24s} {str(b.get('source') or '')[:13]:14s} {mems:<5d} {b.get('name', '')}")
+        return "\n".join(lines)
+
+    if cmd == "peers":
+        nodes = payload.get("nodes") or []
+        lines = [
+            f"SOVEREIGN PEER FLEET ({payload.get('online_nodes', 0)}/{payload.get('total_nodes', 0)} nodes online · {payload.get('fleet_sessions', 0)} windows · {payload.get('fleet_forge_ready', 0)} forge-ready)",
+            f"{'HOST':28s} {'STATE':8s} {'VER':7s} {'MODE':10s} {'WIN':4s} {'LIVE':4s} {'FORGE':5s} {'LATENCY':9s} DETAIL",
+            "-" * 96,
+        ]
+        for n in nodes:
+            st_txt = "ONLINE" if n.get("online") else "OFFLINE"
+            lat_txt = f"{float(n.get('latency_ms') or 0.0):.1f}ms" if not n.get("is_local") else "local"
+            det = n.get("error") or f"AGY:{(n.get('runtimes') or {}).get('agy',0)} HERMES:{(n.get('runtimes') or {}).get('hermes',0)} MUSE:{(n.get('runtimes') or {}).get('muse',0)}"
+            lines.append(
+                f"{str(n.get('host') or '')[:27]:28s} {st_txt:8s} {str(n.get('version') or '-'):7s} {str(n.get('mode') or '-'):10s} "
+                f"{int(n.get('sessions') or 0):<4d} {int(n.get('active') or 0):<4d} {int(n.get('forge_ready') or 0):<5d} {lat_txt:9s} {det}"
+            )
         return "\n".join(lines)
 
     if cmd == "handoffs":
@@ -365,6 +383,10 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_w.add_argument("--interval", type=float, default=3.0, help="Refresh interval in seconds (default: 3.0)")
     p_w.add_argument("--count", type=int, default=0, help="Number of ticks before exiting (0 = continuous until Ctrl+C)")
     p_w.add_argument("--runtime", choices=["all", "agy", "hermes", "muse"], default="all")
+
+    p_peers = sub.add_parser("peers", help="Aggregate multi-host Tailscale/LAN Zoth AutoBot peers or probe a peer URL")
+    p_peers.add_argument("--refresh", action="store_true", help="Bypass 15s peer cache")
+    p_peers.add_argument("--probe", default="", help="Probe a single candidate peer URL (loopback/LAN/Tailscale only)")
 
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
@@ -580,6 +602,24 @@ def run_cli(argv: list[str] | None = None) -> int:
                 table=args.table and not args.json,
             )
             return 0
+        if cmd == "peers":
+            if args.probe:
+                try:
+                    norm_p = peers.normalize_peer_url(args.probe)
+                except ValueError as exc:
+                    print(json.dumps({"ok": False, "error": "invalid_peer_url", "message": str(exc)}, indent=2))
+                    return 1
+                node = peers.probe_peer(norm_p, use_cache=False)
+                print(json.dumps({"ok": bool(node.get("online")), "node": node}, indent=2))
+                return 0 if node.get("online") else 1
+            eng = autobot_server.AutoBotEngine()
+            st = bridge.load_state()
+            pol = governor.GovernorPolicy.from_dict(st.get("policy"))
+            ov = eng.build_overview(force_refresh=bool(args.refresh), persist_state=False)
+            agg = peers.aggregate_peer_fleet(ov, pol.peer_urls, force_refresh=bool(args.refresh))
+            _emit_output("peers", agg, table=args.table and not args.json)
+            return 0
+
         if cmd == "watch":
             import time as _time
             eng = autobot_server.AutoBotEngine()
@@ -687,6 +727,12 @@ def run_cli(argv: list[str] | None = None) -> int:
             if args.severity:
                 params_a.append(f"severity={urllib.parse.quote(args.severity)}")
             code, text = _http_call(args.url, f"/api/alerts?{'&'.join(params_a)}")
+    elif cmd == "peers":
+        if args.probe:
+            code, text = _http_call(args.url, "/api/peers/probe", method="POST", body={"peer_url": args.probe})
+        else:
+            q_p = "?refresh=1" if args.refresh else ""
+            code, text = _http_call(args.url, f"/api/peers{q_p}")
     elif cmd == "watch":
         import time as _time
         interval = max(0.2, float(args.interval or 3.0))

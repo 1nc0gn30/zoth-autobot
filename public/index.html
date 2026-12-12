@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "3.1.0",
+        "softwareVersion": "3.2.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -101,7 +101,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.1.0</span></h1>
+            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.2.0</span></h1>
             <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
           </div>
         </div>
@@ -412,6 +412,25 @@
             <span class="live-pill" id="bot-os-bridge-pill">Checking :8190…</span>
           </div>
           <div class="fleet-grid" id="fleet-grid"></div>
+        </section>
+
+        <section class="card" style="margin-bottom:16px;" id="peer-fleet-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">MULTI-HOST TAILSCALE &amp; LAN FEDERATION · GET /API/PEERS</div>
+              <h2 class="section-title">Sovereign Peer Fleet Aggregator</h2>
+            </div>
+            <div class="ledger-tools">
+              <span class="live-pill" id="peer-fleet-summary-pill">1/1 NODE ONLINE</span>
+              <button type="button" class="btn-ghost btn-sm" id="btn-refresh-peers">↻ Sync Peers</button>
+            </div>
+          </div>
+          <div class="fleet-grid" id="peer-fleet-grid"></div>
+          <form class="snooze-add-row" id="peer-add-form" aria-label="Add sovereign Tailscale or LAN peer" style="margin-top:12px;">
+            <input type="url" id="peer-url-input" class="input-field" placeholder="http://100.64.x.y:8192 or https://node.ts.net:8192" aria-label="Peer Zoth AutoBot URL">
+            <button type="button" class="btn-ghost btn-sm" id="btn-probe-peer">Probe</button>
+            <button type="submit" class="btn-primary btn-sm">Add Peer</button>
+          </form>
         </section>
 
         <section class="card">

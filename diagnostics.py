@@ -32,7 +32,7 @@ def _read_rss_mb() -> float:
 
 def run_doctor(
     *,
-    version: str = "3.1.0",
+    version: str = "3.2.0",
     check_bridges: bool = True,
     check_wrappers: bool = True,
 ) -> dict[str, Any]:
@@ -188,7 +188,7 @@ def run_doctor(
     }
 
 
-def run_benchmark(*, iterations: int = 3, version: str = "3.1.0") -> dict[str, Any]:
+def run_benchmark(*, iterations: int = 3, version: str = "3.2.0") -> dict[str, Any]:
     """Run a repeatable cold, warm, incremental-append, and calibration benchmark."""
     iters = max(1, min(10, int(iterations or 3)))
 

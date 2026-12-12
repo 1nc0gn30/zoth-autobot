@@ -37,10 +37,11 @@ import diagnostics
 import governor
 import lifecycle
 import notify
+import peers
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.1.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.2.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -203,6 +204,17 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 64, "default": 20},
                 "severity": {"type": "string", "enum": ["", "critical", "high"], "default": ""},
+            },
+        },
+    },
+    {
+        "name": "autobot_peer_fleet",
+        "description": "Aggregate multi-host Tailscale/LAN Zoth AutoBot peers into one unified fleet view or probe a candidate peer URL.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "probe_url": {"type": "string", "default": ""},
+                "force_refresh": {"type": "boolean", "default": False},
             },
         },
     },
@@ -410,6 +422,17 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
         alerts = eng.get_alerts(limit=lim, severity=sev)
         return {"ok": True, "count": len(alerts), "severity_filter": sev or "all", "alerts": alerts, "delivery": notify.get_delivery_stats()}
+
+    if name == "autobot_peer_fleet":
+        probe_u = str(args.get("probe_url") or "").strip()
+        if probe_u:
+            norm_p = peers.normalize_peer_url(probe_u)
+            node = peers.probe_peer(norm_p, use_cache=False)
+            return {"ok": bool(node.get("online")), "node": node}
+        import server as autobot_server
+        eng = autobot_server.AutoBotEngine()
+        ov = eng.build_overview(force_refresh=bool(args.get("force_refresh", False)), persist_state=False)
+        return peers.aggregate_peer_fleet(ov, pol.peer_urls, force_refresh=bool(args.get("force_refresh", False)))
 
     raise ValueError(f"Unknown tool: {name}")
 

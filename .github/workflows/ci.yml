@@ -22,7 +22,7 @@ jobs:
           flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
           bandit -ll *.py
       - name: Run Python test suite with coverage
-        run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=server --cov=synthesizer --cov-report=term tests/
+        run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer --cov-report=term tests/
 
   frontend-and-guardrails:
     runs-on: ubuntu-latest

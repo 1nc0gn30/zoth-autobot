@@ -35,6 +35,7 @@
     alerts: [],
     alertsOpen: false,
     analytics: null,
+    peerFleet: null,
     selectedSessionId: null,
     filter: 'all',
     searchQuery: '',
@@ -871,6 +872,71 @@
         </article>
       `).join('');
     }
+    renderPeerFleet();
+  }
+
+  function renderPeerFleet() {
+    const grid = $('#peer-fleet-grid');
+    const pill = $('#peer-fleet-summary-pill');
+    if (!grid) return;
+    const ov = state.overview || {};
+    const pf = state.peerFleet || {
+      online_nodes: 1,
+      total_nodes: 1,
+      fleet_sessions: Number(ov.summary?.total_sessions || 0),
+      fleet_forge_ready: Number(ov.summary?.forge_ready || 0),
+      nodes: [{
+        peer_url: 'http://127.0.0.1:8192',
+        host: 'local workstation',
+        is_local: true,
+        online: true,
+        version: ov.version || '3.2.0',
+        mode: ov.policy?.mode || 'copilot',
+        sessions: Number(ov.summary?.total_sessions || 0),
+        active: Number(ov.summary?.active_sessions || 0),
+        forge_ready: Number(ov.summary?.forge_ready || 0),
+        runtimes: {
+          agy: Number(ov.summary?.agy_sessions || 0),
+          hermes: Number(ov.summary?.hermes_sessions || 0),
+          muse: Number(ov.summary?.muse_sessions || 0),
+        },
+        latency_ms: 0,
+        error: '',
+      }],
+    };
+    if (pill) {
+      pill.textContent = `${pf.online_nodes}/${pf.total_nodes} NODES · ${pf.fleet_sessions} WIN · ${pf.fleet_forge_ready} FORGE`;
+    }
+    const nodes = pf.nodes || [];
+    grid.innerHTML = nodes.map((n) => `
+      <article class="fleet-card">
+        <div class="session-top">
+          <strong>${esc(n.host || n.peer_url)}</strong>
+          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '3.2.0')}` : 'OFFLINE'}</span>
+        </div>
+        <div class="kpi-sub"><code>${esc(n.peer_url)}</code>${n.is_local ? ' · local' : ` · ${Number(n.latency_ms || 0).toFixed(1)}ms`}</div>
+        ${n.online
+          ? `<div class="session-meta-row">
+              <span>${Number(n.sessions || 0)} windows (${Number(n.active || 0)} live)</span>
+              <span>${Number(n.forge_ready || 0)} forge · ${esc(n.mode || 'copilot')}</span>
+            </div>
+            <div class="kpi-sub">AGY ${Number(n.runtimes?.agy || 0)} · Hermes ${Number(n.runtimes?.hermes || 0)} · Muse ${Number(n.runtimes?.muse || 0)}</div>`
+          : `<div class="kpi-sub" style="color:var(--danger);">${esc(n.error || 'Unreachable')}</div>`}
+        ${!n.is_local ? `<div style="margin-top:6px;"><button type="button" class="btn-ghost btn-sm" data-remove-peer="${esc(n.peer_url)}">✕ Remove Peer</button></div>` : ''}
+      </article>
+    `).join('');
+  }
+
+  async function refreshPeers(force = false) {
+    if (state.offlineMode) {
+      renderPeerFleet();
+      return;
+    }
+    const res = await api(`/api/peers${force ? '?refresh=1' : ''}`);
+    if (res && res.ok) {
+      state.peerFleet = res;
+      renderPeerFleet();
+    }
   }
 
   function renderPolicyAndLedger({ force = false } = {}) {
@@ -1472,6 +1538,9 @@
       p.classList.toggle('is-active', on);
       p.hidden = !on;
     });
+    if (target === 'fleet') {
+      refreshPeers(false);
+    }
     if (updateUrl) {
       try {
         const url = new URL(window.location.href);
@@ -2058,6 +2127,69 @@
         }
       } finally {
         if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    $('#btn-refresh-peers')?.addEventListener('click', () => refreshPeers(true));
+
+    $('#btn-probe-peer')?.addEventListener('click', async (e) => {
+      const urlVal = String($('#peer-url-input')?.value || '').trim();
+      if (state.offlineMode) {
+        toast('Peer probing requires the local :8192 daemon');
+        return;
+      }
+      if (!urlVal) {
+        toast('Enter a loopback, LAN, or Tailscale peer URL first');
+        $('#peer-url-input')?.focus();
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/peers/probe', { method: 'POST', body: { peer_url: urlVal } });
+        if (res.ok && res.node) {
+          toast(`Peer reachable: v${res.node.version} · ${res.node.sessions} windows (${res.node.latency_ms}ms)`);
+        } else {
+          toast(`Peer probe failed: ${res.message || res.node?.error || res.error || 'unreachable'}`);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('#peer-add-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.offlineMode) {
+        toast('Adding remote peers requires the local :8192 daemon');
+        return;
+      }
+      const inp = $('#peer-url-input');
+      const urlVal = String(inp?.value || '').trim();
+      if (!urlVal) return;
+      const existing = Array.isArray(state.overview?.policy?.peer_urls) ? [...state.overview.policy.peer_urls] : [];
+      if (!existing.includes(urlVal)) existing.push(urlVal);
+      const res = await api('/api/policy', { method: 'POST', body: { peer_urls: existing } });
+      if (res.ok) {
+        if (inp) inp.value = '';
+        toast('Sovereign peer added');
+        await refreshAll(false);
+        await refreshPeers(true);
+      } else {
+        toast(`Peer rejected: ${res.message || res.error}`);
+      }
+    });
+
+    $('#peer-fleet-grid')?.addEventListener('click', async (e) => {
+      const rmBtn = e.target.closest('[data-remove-peer]');
+      if (!rmBtn || state.offlineMode) return;
+      const targetUrl = rmBtn.dataset.removePeer;
+      const existing = Array.isArray(state.overview?.policy?.peer_urls) ? state.overview.policy.peer_urls : [];
+      const next = existing.filter((u) => u !== targetUrl);
+      const res = await api('/api/policy', { method: 'POST', body: { peer_urls: next } });
+      if (res.ok) {
+        toast('Peer removed from fleet');
+        await refreshAll(false);
+        await refreshPeers(true);
       }
     });
 

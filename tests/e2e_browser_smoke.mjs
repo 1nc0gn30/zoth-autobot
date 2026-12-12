@@ -177,6 +177,8 @@ async function main() {
     await sleep(300);
     const analyticsCards = await evalVal(`document.querySelectorAll('#analytics-grid .analytics-card').length`);
     assert.equal(analyticsCards, 4, `Expected 4 analytics cards in Tab 03, got ${analyticsCards}`);
+    const peerNodes = await evalVal(`document.querySelectorAll('#peer-fleet-grid .fleet-card').length`);
+    assert.ok(peerNodes >= 1, `Expected >= 1 peer node card in Tab 03, got ${peerNodes}`);
     const archCards = await evalVal(`document.querySelectorAll('#archetype-grid .fleet-card').length`);
     assert.equal(archCards, 8, `Expected 8 archetype cards, got ${archCards}`);
 

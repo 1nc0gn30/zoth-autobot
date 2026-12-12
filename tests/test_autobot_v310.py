@@ -247,9 +247,9 @@ def test_policy_validation_http_test_webhook_metrics_cli_and_mcp(
         capsys.readouterr()
         assert len(cap.received) == before_cli_cnt + 2
 
-        # MCP autobot_alerts includes delivery stats & v3.1.0 serverInfo
+        # MCP autobot_alerts includes delivery stats & matches daemon VERSION
         init = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        assert init is not None and init["result"]["serverInfo"]["version"] == "3.1.0"
+        assert init is not None and init["result"]["serverInfo"]["version"] == server.VERSION
         mcp_al = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "autobot_alerts", "arguments": {}}})
         assert mcp_al is not None and mcp_al["result"]["isError"] is False
         mcp_payload = json.loads(mcp_al["result"]["content"][0]["text"])

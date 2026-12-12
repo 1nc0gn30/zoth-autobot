@@ -20,11 +20,12 @@ from __future__ import annotations
 import math
 import re
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from typing import Any
 
 from context_monitor import SessionSnapshot, build_synthetic_snapshot
 import notify
+import peers
 from synthesizer import strict_slugify, synthesize_bot_blueprint
 
 _GENERIC_SIM_STOPWORDS = frozenset({
@@ -87,6 +88,7 @@ class GovernorPolicy:
     webhook_url: str = ""
     webhook_min_severity: str = "critical"  # "critical" | "high"
     desktop_notifications: bool = False
+    peer_urls: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -135,6 +137,9 @@ class GovernorPolicy:
             if wsev not in {"critical", "high"}:
                 raise ValueError("webhook_min_severity must be one of: critical, high")
             cleaned["webhook_min_severity"] = wsev
+
+        if "peer_urls" in patch:
+            cleaned["peer_urls"] = peers.validate_peer_urls(patch["peer_urls"])
 
         for k, (lo, hi) in float_fields.items():
             if k in patch:
@@ -194,6 +199,16 @@ class GovernorPolicy:
         wsev = str(raw.get("webhook_min_severity") or base.webhook_min_severity).strip().lower()
         if wsev not in {"critical", "high"}:
             wsev = base.webhook_min_severity
+        clean_peers: list[str] = []
+        if isinstance(raw.get("peer_urls"), list):
+            for pu in raw["peer_urls"][: peers.MAX_PEER_URLS]:
+                if isinstance(pu, str) and pu.strip():
+                    try:
+                        norm_p = peers.normalize_peer_url(pu)
+                        if norm_p and norm_p not in clean_peers:
+                            clean_peers.append(norm_p)
+                    except ValueError:
+                        continue
 
         return cls(
             mode=mode,
@@ -211,6 +226,7 @@ class GovernorPolicy:
             webhook_url=raw_wurl,
             webhook_min_severity=wsev,
             desktop_notifications=bool(raw.get("desktop_notifications", base.desktop_notifications)),
+            peer_urls=clean_peers,
         )
 
 

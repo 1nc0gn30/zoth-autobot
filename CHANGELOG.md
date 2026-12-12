@@ -2,6 +2,13 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [3.2.0] — 2026-12-12
+
+### Multi-Host Tailscale/LAN Sovereign Peer Fleet Aggregation & 14th MCP Tool
+- **Sovereign Peer Fleet Aggregator (`peers.py`, `governor.py`, `server.py`, `cli.py`)**: Added concurrent `ThreadPoolExecutor` peer fan-out (`GET /api/peers`, `POST /api/peers/probe`, 15s TTL cache, 1 MiB response cap) aggregating up to 8 loopback/RFC-1918/Tailscale (`100.64.0.0/10`, `*.ts.net`) peer Zoth AutoBot daemons alongside the local workstation — strictly reusing SSRF & DNS-rebinding guards with zero cloud egress.
+- **Policy, Observability, CLI, MCP & Tab 03 UI (`public/*`, `mcp_server.py`)**: Persisted `peer_urls` cleanly inside `GovernorPolicy` (exported/restored via backup bundles), added `zoth_autobot_peers_configured` & `zoth_autobot_peers_online` to `/metrics`, added `zoth-autobot peers [--table] [--refresh] [--probe URL]`, added 14th stdio MCP tool `autobot_peer_fleet`, and built the Tab 03 **Sovereign Peer Fleet Aggregator** card (live probe, add/remove peers, unified node counts).
+- **Verification**: Expanded automated suite to **121 Python tests** (`95%` total statement coverage across all 12 modules; `peers.py` `97%`), `12/12` Node tests, Live + Offline Chrome CDP E2E (`0` errors, `0px` overflow), strict `bandit -ll *.py` (`0` warnings, `0` issues), `zoth-scaffold audit` `8/8`.
+
 ## [3.1.0] — 2026-12-12
 
 ### SSRF-Safe Signed Sovereign Webhooks, Live Muse VR/Unity Project Anchoring, Strict Bandit & 95% Coverage

@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -47,6 +47,7 @@ import diagnostics
 import governor
 import lifecycle
 import notify
+import peers
 import synthesizer
 
 PUBLIC_DIR = BASE_DIR / "public"
@@ -998,6 +999,12 @@ class AutoBotEngine:
             "# HELP zoth_autobot_webhook_failures_total Failed sovereign webhook alert deliveries.",
             "# TYPE zoth_autobot_webhook_failures_total counter",
             f'zoth_autobot_webhook_failures_total {notify.get_delivery_stats()["failed"]}',
+            "# HELP zoth_autobot_peers_configured Configured Tailscale/LAN sovereign peer daemons.",
+            "# TYPE zoth_autobot_peers_configured gauge",
+            f'zoth_autobot_peers_configured {len(pol.get("peer_urls") or [])}',
+            "# HELP zoth_autobot_peers_online Reachable Tailscale/LAN sovereign peer daemons from latest probe.",
+            "# TYPE zoth_autobot_peers_online gauge",
+            f'zoth_autobot_peers_online {peers.get_peer_metrics_snapshot()["online"]}',
         ]
         return "\n".join(lines) + "\n"
 
@@ -1022,6 +1029,7 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         # Allow local Zoth Studio (:3000) iframe embedding while blocking external clickjacking
         self.send_header("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Vary", "Origin")
         origin = self.headers.get("Origin", "")
@@ -1370,6 +1378,14 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 self._send_json(ENGINE.build_analytics(force_refresh=refresh, persist_state=False), head_only=head_only)
                 return
 
+            if path == "/api/peers":
+                refresh = qs.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                st = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(st.get("policy"))
+                ov = ENGINE.build_overview(force_refresh=refresh, persist_state=False)
+                self._send_json(peers.aggregate_peer_fleet(ov, pol.peer_urls, force_refresh=refresh), head_only=head_only)
+                return
+
             if path == "/api/alerts":
                 raw_lim = qs.get("limit", ["30"])[0]
                 sev_f = (qs.get("severity", [""])[0] or "").strip().lower()
@@ -1643,6 +1659,20 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     "latency_ms": res.get("latency_ms", 0.0),
                 })
                 self._send_json({**res, "delivery": notify.get_delivery_stats()})
+                return
+
+            if path == "/api/peers/probe":
+                raw_peer = str(body.get("peer_url") or "").strip()
+                if not raw_peer:
+                    self._send_json({"ok": False, "error": "peer_url_empty", "message": "peer_url is required"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    norm_peer = peers.normalize_peer_url(raw_peer)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": "invalid_peer_url", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                node = peers.probe_peer(norm_peer, use_cache=False)
+                self._send_json({"ok": bool(node.get("online")), "node": node})
                 return
 
             if path == "/api/scan":
