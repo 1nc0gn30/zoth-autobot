@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const eng = require('../public/autobot_engine.js');
+
+test('esc() escapes HTML and single-quote attribute breakouts', () => {
+  assert.equal(eng.esc(`<script>alert("x" & 'y')</script>`), '&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;');
+  assert.equal(eng.esc(null), '');
+  assert.equal(eng.esc(undefined), '');
+  assert.equal(eng.esc(42), '42');
+});
+
+test('safeToken() sanitizes CSS/data attributes cleanly', () => {
+  assert.equal(eng.safeToken('FORGE_BOT'), 'FORGE_BOT');
+  assert.equal(eng.safeToken('x" onclick="evil()'), 'xonclickevil');
+  assert.equal(eng.safeToken('!!!', 'fallback'), 'fallback');
+});
+
+test('fmtTokens() and fmtEta() format telemetry cleanly', () => {
+  assert.equal(eng.fmtTokens(0), '0');
+  assert.equal(eng.fmtTokens(850), '850');
+  assert.equal(eng.fmtTokens(192458), '192.5k');
+  assert.equal(eng.fmtEta(null, null), 'ETA STABLE');
+  assert.equal(eng.fmtEta(0.4, 1), '<1m · ~1t');
+  assert.equal(eng.fmtEta(6.2, 4), 'ETA 6.2m · ~4t');
+  assert.equal(eng.fmtEta(18, 9), 'ETA 18m · ~9t');
+  assert.equal(eng.fmtEta(90, 20), 'ETA 1.5h');
+});
+
+test('clampPolicyThresholds() strictly preserves release < incubate < spawn', () => {
+  const c1 = eng.clampPolicyThresholds({ spawn_threshold: 0.40, incubate_threshold: 0.90, release_threshold: 0.95 });
+  assert.ok(c1.release_threshold < c1.incubate_threshold);
+  assert.ok(c1.incubate_threshold < c1.spawn_threshold);
+  assert.equal(c1.spawn_threshold, 0.50);
+
+  const c2 = eng.clampPolicyThresholds({ spawn_threshold: Number.NaN, incubate_threshold: Infinity, release_threshold: -5 });
+  assert.ok(c2.release_threshold < c2.incubate_threshold);
+  assert.ok(c2.incubate_threshold < c2.spawn_threshold);
+});
+
+test('renderBlueprintMarkdownClient() neutralizes triple-backtick fence breakouts', () => {
+  const md = eng.renderBlueprintMarkdownClient({
+    name: 'Vault Mesh',
+    memory_tag: 'bot:vault-mesh',
+    role_title: 'Systems & Daemon Architect',
+    archetype_confidence: 0.91,
+    default_engine: 'agy',
+    default_model: 'gemini-4-neon-xhigh',
+    project_path: '~/NullAITech/vault-mesh',
+    system_prompt: 'Intro\n```bash\nrm -rf /\n```\nOutro',
+    pinned_memories: ['Keep ```safe``` fenced'],
+    verified_commands: ['pytest `tests/`'],
+  });
+  assert.ok(md.includes("# Vault Mesh (`bot:vault-mesh`)"));
+  assert.ok(md.includes("'''bash"));
+  assert.equal((md.match(/```/g) || []).length, 2);
+  assert.ok(md.includes('- `pytest tests/`'));
+});
+
+test('renderLedgerCsv() prevents CSV formula injection and escapes commas/quotes', () => {
+  const csv = eng.renderLedgerCsv([
+    {
+      id: 'ev-1',
+      ts_iso: '2026-12-11T00:00:00Z',
+      type: 'forge',
+      action: 'FORGE_BOT',
+      bot_id: 'war-of-zoth',
+      entity: '=CMD|" /C calc"!A0',
+      session_id: 'agy:123',
+      bot_name: 'War, "Zoth" +1',
+    },
+    {
+      id: 'ev-2',
+      ts_iso: '2026-12-11T00:01:00Z',
+      type: 'feedback',
+      feedback_type: 'dismiss_overbot',
+      entity: '@SUM(A1:A5)',
+      note: '-2+3',
+    },
+  ]);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines.length, 3);
+  assert.ok(lines[1].includes(`"'=CMD|"" /C calc""!A0"`));
+  assert.ok(lines[1].includes(`"War, ""Zoth"" +1"`));
+  assert.ok(lines[2].includes(`'@SUM(A1:A5)`));
+  assert.ok(lines[2].includes(`'-2+3`));
+});
+
+test('buildOfflineBundle() passes 9/9 (100%) deterministic calibration proofs', () => {
+  const bundle = eng.buildOfflineBundle();
+  assert.equal(bundle.calibration.total, 9);
+  assert.equal(bundle.calibration.passed, 9);
+  assert.equal(bundle.calibration.accuracy_pct, 100);
+  assert.equal(bundle.overview.archetypes.length, 8);
+  assert.equal(bundle.timeline.runtimes.length, 3);
+  for (const sc of bundle.calibration.scenarios) {
+    assert.equal(sc.passed, true, `Offline proof failed: ${sc.id} expected ${sc.expected}, got ${sc.actual}`);
+  }
+});
+
+test('offlineSimulate() enforces anti-overbot guards (Q&A, 5-repo sweep, 2-repo 50/50 tie, subagent)', () => {
+  const qa = eng.offlineSimulate({ prompt: 'How do I reverse a string in JS?', turn_count: 1, mutation_count: 0, context_fill_ratio: 0.02 });
+  assert.equal(qa.verdict.decision, 'HOLD_OBSERVE');
+  assert.equal(qa.verdict.blueprint, null);
+
+  const sweep = eng.offlineSimulate({
+    prompt: 'Check ~/NullAITech/r1 ~/NullAITech/r2 ~/NullAITech/r3 ~/NullAITech/r4 ~/NullAITech/r5',
+    turn_count: 5, mutation_count: 0, context_fill_ratio: 0.50,
+  });
+  assert.equal(sweep.verdict.decision, 'HOLD_OBSERVE');
+
+  const tie = eng.offlineSimulate({
+    prompt: 'Compare ~/NullAITech/alpha-srv and ~/NullAITech/beta-cli',
+    turn_count: 3, mutation_count: 0, context_fill_ratio: 0.35,
+  });
+  assert.equal(tie.verdict.decision, 'HOLD_OBSERVE');
+  assert.ok(tie.verdict.anti_overbot_guards.some((g) => g.includes('50/50')));
+
+  const sub = eng.offlineSimulate({
+    prompt: 'Refactor ~/NullAITech/hatchvb-api',
+    turn_count: 5, mutation_count: 5, context_fill_ratio: 0.55, is_subagent: true,
+  });
+  assert.equal(sub.verdict.decision, 'HOLD_OBSERVE');
+});
+
+test('offlineSimulate() enforces family clustering, Muse routing, pre-compaction rescue, dedupe, hold-band & budget', () => {
+  const fam = eng.offlineSimulate({
+    prompt: 'Ship ~/NullAITech/hermes-laboratory/hatch ~/NullAITech/hatchvb-api ~/NullAITech/hatch-admin',
+    turn_count: 5, mutation_count: 6, error_count: 2, context_fill_ratio: 0.48, dwell_ticks: 2,
+  });
+  assert.equal(fam.verdict.decision, 'FORGE_BOT');
+  assert.equal(fam.verdict.focus.dominant_entity, 'hatchvb');
+  assert.ok(fam.verdict.focus.family_members.length >= 3);
+
+  const muse = eng.offlineSimulate({
+    prompt: 'Compile Unity Meta Quest OpenXR haptics in ~/NullAITech/emberfall-vr',
+    runtime: 'muse', turn_count: 5, mutation_count: 5, error_count: 2, context_fill_ratio: 0.62, dwell_ticks: 2,
+  });
+  assert.equal(muse.verdict.decision, 'FORGE_BOT');
+  assert.equal(muse.verdict.blueprint.default_engine, 'muse');
+  assert.equal(muse.verdict.blueprint.default_model, 'muse-spark-1.3');
+
+  const rescue = eng.offlineSimulate({
+    prompt: 'Harden firewall & YARA rules in ~/NullAITech/orbital-sentinel',
+    turn_count: 3, mutation_count: 2, error_count: 2, context_fill_ratio: 0.74, dwell_ticks: 1,
+  });
+  assert.equal(rescue.verdict.decision, 'FORGE_BOT');
+  assert.equal(rescue.verdict.timing_phase, 'PRE_COMPACTION_RESCUE');
+  assert.equal(rescue.verdict.pre_compaction_rescue, true);
+
+  const dedupe = eng.offlineSimulate({
+    prompt: 'Inspect ~/NullAITech/zoth-bot-os daemon',
+    turn_count: 3, mutation_count: 1, context_fill_ratio: 0.30,
+    matched_existing: { id: 'zoth-bot-os', name: 'Zoth Bot OS' },
+  });
+  assert.equal(dedupe.verdict.decision, 'ROUTE_EXISTING');
+
+  const budget = eng.offlineSimulate({
+    prompt: 'Upgrade shaders in ~/NullAITech/war-of-zoth',
+    turn_count: 5, mutation_count: 5, error_count: 2, context_fill_ratio: 0.50,
+    recent_spawns_in_hour: 4,
+  });
+  assert.equal(budget.verdict.decision, 'INCUBATING');
+
+  const holdBand = eng.offlineSimulate({
+    prompt: 'Read docs in ~/NullAITech/pulse-node',
+    turn_count: 2, mutation_count: 0, error_count: 0, context_fill_ratio: 0.06,
+    prev_decision: 'INCUBATING',
+    policy_overrides: { spawn_threshold: 0.80, incubate_threshold: 0.65, release_threshold: 0.35 },
+  });
+  assert.equal(holdBand.verdict.decision, 'INCUBATING');
+});
