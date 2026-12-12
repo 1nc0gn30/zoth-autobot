@@ -232,6 +232,16 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_exp.add_argument("session_id")
     p_exp.add_argument("format", nargs="?", choices=["md", "json"], default="md")
 
+    p_bak = sub.add_parser("backup", help="Export portable governor state snapshot (policy, calibration, snoozes, local bots)")
+    p_bak.add_argument("--out", default="", help="Optional output file path (prints JSON to stdout when omitted)")
+    p_bak.add_argument("--no-ledger", action="store_true", help="Exclude ledger tail from backup bundle")
+
+    p_rst = sub.add_parser("restore", help="Validate and restore a portable governor state backup JSON file")
+    p_rst.add_argument("file", help="Path to JSON backup bundle exported by `zoth-autobot backup`")
+    p_rst.add_argument("--replace-bots", action="store_true", help="Replace local_bots catalog instead of merging")
+
+    sub.add_parser("metrics", help="Print Prometheus/OpenMetrics 0.0.4 telemetry exposition")
+
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
     args = parser.parse_args(norm_argv)
@@ -394,6 +404,28 @@ def run_cli(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps({"ok": True, "session_id": args.session_id, "blueprint": bp}, indent=2))
             return 0
+        if cmd == "backup":
+            bundle = bridge.export_state_bundle(include_ledger=not args.no_ledger)
+            raw = json.dumps(bundle, indent=2)
+            if args.out:
+                Path(args.out).expanduser().write_text(raw + "\n", encoding="utf-8")
+                print(json.dumps({"ok": True, "written": str(Path(args.out).expanduser()), "bytes": len(raw)}))
+            else:
+                print(raw)
+            return 0
+        if cmd == "restore":
+            src = Path(args.file).expanduser()
+            if not src.is_file():
+                print(json.dumps({"ok": False, "error": "file_not_found", "file": str(src)}))
+                return 1
+            bundle = json.loads(src.read_text(encoding="utf-8"))
+            res = bridge.import_state_bundle(bundle, merge_bots=not args.replace_bots)
+            print(json.dumps(res, indent=2))
+            return 0
+        if cmd == "metrics":
+            eng = autobot_server.AutoBotEngine()
+            sys.stdout.write(eng.render_prometheus_metrics())
+            return 0
 
     # HTTP daemon client mode
     if cmd == "status":
@@ -452,6 +484,27 @@ def run_cli(argv: list[str] | None = None) -> int:
         code, text = _http_call(
             args.url, f"/api/export/blueprint/{urllib.parse.quote(args.session_id, safe='')}?format={eff_fmt}"
         )
+    elif cmd == "backup":
+        qs_l = "?ledger=0" if args.no_ledger else ""
+        code, text = _http_call(args.url, f"/api/state/export{qs_l}")
+        if 200 <= code < 300 and args.out:
+            Path(args.out).expanduser().write_text(text + ("\n" if not text.endswith("\n") else ""), encoding="utf-8")
+            print(json.dumps({"ok": True, "written": str(Path(args.out).expanduser()), "bytes": len(text)}))
+            return 0
+    elif cmd == "restore":
+        src = Path(args.file).expanduser()
+        if not src.is_file():
+            print(json.dumps({"ok": False, "error": "file_not_found", "file": str(src)}))
+            return 1
+        bundle = json.loads(src.read_text(encoding="utf-8"))
+        code, text = _http_call(
+            args.url,
+            "/api/state/import",
+            method="POST",
+            body={"bundle": bundle, "merge_bots": not args.replace_bots},
+        )
+    elif cmd == "metrics":
+        code, text = _http_call(args.url, "/metrics")
     else:
         parser.print_help()
         return 0

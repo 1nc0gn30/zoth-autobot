@@ -240,10 +240,13 @@ _AGY_INCR_CACHE: dict[str, dict[str, Any]] = {}
 _AGY_DIR_INDEX: dict[str, dict[str, Any]] = {}
 _MUSE_SESSION_CACHE: dict[str, tuple[tuple[Any, ...], "SessionSnapshot"]] = {}
 _MUSE_INCR_CACHE: dict[str, dict[str, Any]] = {}
+_MUSE_DIR_INDEX: dict[str, dict[str, Any]] = {}
+_MUSE_RUNTIME_CACHE: dict[str, Any] = {"root": "", "mtime_ns": 0, "items": {}}
 _MUSE_TUI_CACHE: dict[str, Any] = {"path": "", "sig": None, "prompts": {}, "projects": {}}
 _HOME_PROJECT_CACHE: dict[str, tuple[float, bool]] = {}
 _HERMES_CACHE: dict[tuple[str, int, float], dict[str, Any]] = {}
 AGY_FULL_SWEEP_INTERVAL_SEC = 60.0
+MUSE_DIR_SWEEP_INTERVAL_SEC = 10.0
 HOME_PROJECT_CACHE_MAX = 512
 HERMES_CACHE_MAX = 16
 INCR_CACHE_MAX = 64
@@ -298,6 +301,10 @@ def clear_monitor_caches() -> None:
         _AGY_DIR_INDEX.clear()
         _MUSE_SESSION_CACHE.clear()
         _MUSE_INCR_CACHE.clear()
+        _MUSE_DIR_INDEX.clear()
+        _MUSE_RUNTIME_CACHE["root"] = ""
+        _MUSE_RUNTIME_CACHE["mtime_ns"] = 0
+        _MUSE_RUNTIME_CACHE["items"] = {}
         _MUSE_TUI_CACHE["path"] = ""
         _MUSE_TUI_CACHE["sig"] = None
         _MUSE_TUI_CACHE["prompts"] = {}
@@ -1783,32 +1790,56 @@ def _is_live_muse_pid(pid: int | None) -> bool:
 
 
 def _load_muse_runtime_meta(runtime_root: Path = MUSE_RUNTIME_SESSIONS_ROOT) -> dict[str, dict[str, Any]]:
-    """Read active Meta Muse Code runtime socket descriptors & verify live Muse PIDs."""
+    """Read active Meta Muse Code runtime socket descriptors using os.scandir() + mtime caching."""
     live: dict[str, dict[str, Any]] = {}
     if not runtime_root.is_dir():
         return live
+    root_key = str(runtime_root)
     try:
-        for rpath in runtime_root.glob("*.json"):
-            try:
-                meta = json.loads(rpath.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
-                continue
-            if not isinstance(meta, dict):
-                continue
-            sid = str(meta.get("session_id") or "").strip()
-            if not sid:
-                continue
-            hint = str(meta.get("process_generation_hint") or "")
-            pm = _MUSE_PID_RE.search(hint)
-            pid = int(pm.group(1)) if pm else None
-            pid_alive = _is_live_muse_pid(pid)
-            live[sid] = {
-                **meta,
-                "pid": pid if pid_alive else None,
-                "pid_alive": pid_alive,
-            }
+        dir_mtime_ns = runtime_root.stat().st_mtime_ns
     except OSError:
-        pass
+        return live
+
+    parsed_items: dict[str, tuple[dict[str, Any], int | None]] | None = None
+    with _CACHE_LOCK:
+        if _MUSE_RUNTIME_CACHE["root"] == root_key and _MUSE_RUNTIME_CACHE["mtime_ns"] == dir_mtime_ns:
+            parsed_items = dict(_MUSE_RUNTIME_CACHE["items"])
+
+    if parsed_items is None:
+        parsed_items = {}
+        try:
+            with os.scandir(runtime_root) as it:
+                for entry in it:
+                    if not entry.name.endswith(".json") or not entry.is_file():
+                        continue
+                    try:
+                        with open(entry.path, "r", encoding="utf-8", errors="replace") as fh:
+                            meta = json.load(fh)
+                    except Exception:
+                        continue
+                    if not isinstance(meta, dict):
+                        continue
+                    sid = str(meta.get("session_id") or "").strip()
+                    if not sid:
+                        continue
+                    hint = str(meta.get("process_generation_hint") or "")
+                    pm = _MUSE_PID_RE.search(hint)
+                    pid = int(pm.group(1)) if pm else None
+                    parsed_items[sid] = (meta, pid)
+        except OSError:
+            return live
+        with _CACHE_LOCK:
+            _MUSE_RUNTIME_CACHE["root"] = root_key
+            _MUSE_RUNTIME_CACHE["mtime_ns"] = dir_mtime_ns
+            _MUSE_RUNTIME_CACHE["items"] = dict(parsed_items)
+
+    for sid, (meta, pid) in parsed_items.items():
+        pid_alive = _is_live_muse_pid(pid)
+        live[sid] = {
+            **meta,
+            "pid": pid if pid_alive else None,
+            "pid_alive": pid_alive,
+        }
     return live
 
 
@@ -2346,6 +2377,42 @@ def parse_muse_session(
     return snap
 
 
+def _walk_muse_session_files(sessions_root: Path, *, max_age_sec: float, now: float) -> list[tuple[str, str]]:
+    """Fast 4-level os.scandir() walk of <root>/<year>/<month>/<day>/<sid>/session.jsonl skipping cold date dirs."""
+    discovered: list[tuple[str, str]] = []
+    # Give a generous 48h buffer on date-folder mtime so timezone offsets never hide recent files
+    dir_cutoff = (now - max_age_sec - 172_800.0) if max_age_sec > 0 else 0.0
+    try:
+        with os.scandir(sessions_root) as it_y:
+            for yr in it_y:
+                if not yr.is_dir(follow_symlinks=False):
+                    continue
+                with os.scandir(yr.path) as it_m:
+                    for mo in it_m:
+                        if not mo.is_dir(follow_symlinks=False):
+                            continue
+                        with os.scandir(mo.path) as it_d:
+                            for dy in it_d:
+                                if not dy.is_dir(follow_symlinks=False):
+                                    continue
+                                if dir_cutoff > 0:
+                                    try:
+                                        if dy.stat().st_mtime < dir_cutoff:
+                                            continue
+                                    except OSError:
+                                        continue
+                                with os.scandir(dy.path) as it_s:
+                                    for sess in it_s:
+                                        if not sess.is_dir(follow_symlinks=False):
+                                            continue
+                                        sp = os.path.join(sess.path, "session.jsonl")
+                                        if os.path.isfile(sp):
+                                            discovered.append((sp, sess.name))
+    except OSError:
+        return discovered
+    return discovered
+
+
 def scan_muse_sessions(
     *,
     sessions_root: Path = MUSE_SESSIONS_ROOT,
@@ -2356,34 +2423,54 @@ def scan_muse_sessions(
     max_subagents_per_session: int = 2,
     max_age_sec: float = 86_400.0,
 ) -> list[SessionSnapshot]:
-    """Scan Meta Muse Code sessions (~/.local/share/muse/sessions/*/*/*/*/session.jsonl) with fingerprint caching."""
+    """Scan Meta Muse Code sessions using os.scandir() + directory-index & fingerprint caching (<1ms warm)."""
     if not sessions_root.is_dir() or limit <= 0:
         return []
     now = time.time()
     prompts_by_sid, projects_by_sid = _load_muse_tui_history(tui_history_path)
     runtime_meta_map = _load_muse_runtime_meta(runtime_root)
 
-    candidates: list[tuple[float, Path]] = []
+    root_key = str(sessions_root)
     try:
-        for sp in sessions_root.glob("*/*/*/*/session.jsonl"):
-            if not sp.is_file():
-                continue
-            try:
-                mtime = sp.stat().st_mtime
-            except OSError:
-                continue
-            sid = sp.parent.name
-            is_live_pid = bool((runtime_meta_map.get(sid) or {}).get("pid_alive"))
-            if max_age_sec > 0 and not is_live_pid and (now - mtime) > max_age_sec:
-                continue
-            candidates.append((mtime, sp))
+        root_mtime_ns = sessions_root.stat().st_mtime_ns
     except OSError:
         return []
 
+    indexed_files: list[tuple[str, str]] | None = None
+    with _CACHE_LOCK:
+        idx = _MUSE_DIR_INDEX.get(root_key)
+        if (
+            idx is not None
+            and idx.get("root_mtime_ns") == root_mtime_ns
+            and idx.get("max_age_sec") == max_age_sec
+            and (now - float(idx.get("swept_at") or 0.0)) < MUSE_DIR_SWEEP_INTERVAL_SEC
+        ):
+            indexed_files = list(idx["files"])
+
+    if indexed_files is None:
+        indexed_files = _walk_muse_session_files(sessions_root, max_age_sec=max_age_sec, now=now)
+        with _CACHE_LOCK:
+            _MUSE_DIR_INDEX[root_key] = {
+                "root_mtime_ns": root_mtime_ns,
+                "max_age_sec": max_age_sec,
+                "swept_at": now,
+                "files": list(indexed_files),
+            }
+
+    candidates: list[tuple[float, Path, str]] = []
+    for sp_str, sid in indexed_files:
+        try:
+            mtime = os.stat(sp_str).st_mtime
+        except OSError:
+            continue
+        is_live_pid = bool((runtime_meta_map.get(sid) or {}).get("pid_alive"))
+        if max_age_sec > 0 and not is_live_pid and (now - mtime) > max_age_sec:
+            continue
+        candidates.append((mtime, Path(sp_str), sid))
+
     candidates.sort(key=lambda item: item[0], reverse=True)
     out: list[SessionSnapshot] = []
-    for _, sp in candidates[:limit]:
-        sid = sp.parent.name
+    for _, sp, sid in candidates[:limit]:
         snap = parse_muse_session(
             sp,
             tui_prompts=prompts_by_sid.get(sid),
@@ -2395,21 +2482,22 @@ def scan_muse_sessions(
             out.append(snap)
 
         if include_subagents and max_subagents_per_session > 0:
-            sub_dir = sp.parent / "subagent"
-            if sub_dir.is_dir():
+            sub_dir = os.path.join(str(sp.parent), "subagent")
+            if os.path.isdir(sub_dir):
                 sub_cands: list[tuple[float, Path]] = []
                 try:
-                    for child in sub_dir.iterdir():
-                        csp = child / "session.jsonl"
-                        if not csp.is_file():
-                            continue
-                        try:
-                            cmtime = csp.stat().st_mtime
-                        except OSError:
-                            continue
-                        if max_age_sec > 0 and (now - cmtime) > max_age_sec:
-                            continue
-                        sub_cands.append((cmtime, csp))
+                    with os.scandir(sub_dir) as it_sub:
+                        for child in it_sub:
+                            if not child.is_dir(follow_symlinks=False):
+                                continue
+                            csp_str = os.path.join(child.path, "session.jsonl")
+                            try:
+                                cmtime = os.stat(csp_str).st_mtime
+                            except OSError:
+                                continue
+                            if max_age_sec > 0 and (now - cmtime) > max_age_sec:
+                                continue
+                            sub_cands.append((cmtime, Path(csp_str)))
                 except OSError:
                     sub_cands = []
                 sub_cands.sort(key=lambda item: item[0], reverse=True)

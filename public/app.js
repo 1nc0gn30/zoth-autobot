@@ -53,6 +53,7 @@
     safeToken,
     fmtTokens,
     fmtEta,
+    extractHermesProfile,
     clampPolicyThresholds,
     renderBlueprintMarkdownClient,
     renderLedgerCsv,
@@ -442,6 +443,10 @@
       const handoffBadge = v.handoff?.cross_agent
         ? `<span class="runtime-tag runtime-tag--handoff">${esc((v.handoff.runtimes || []).map((r) => String(r).toUpperCase()).join('↔'))}</span>`
         : '';
+      const hermesProf = extractHermesProfile ? extractHermesProfile(v.session_id) : '';
+      const profileBadge = hermesProf
+        ? `<span class="runtime-tag runtime-tag--profile">${esc(hermesProf)}</span>`
+        : '';
       const decTok = safeToken(v.decision, 'HOLD_OBSERVE');
       const compCnt = Number(cw.compaction_count || 0);
       return `
@@ -449,6 +454,7 @@
           <div class="session-top">
             <div class="session-tags">
               <span class="runtime-tag ${rtCls}">${esc(v.runtime)}${v.is_active ? ' · LIVE' : ''}</span>
+              ${profileBadge}
               ${subBadge}
               ${handoffBadge}
               <span class="runtime-tag">${esc(arch)}</span>
@@ -628,8 +634,8 @@
 
         <div class="subpanel">
           <div class="replay-head">
-            <div class="eyebrow">CONTEXT WINDOW &amp; HORIZON</div>
-            ${interactive ? `<button type="button" class="btn-ghost btn-sm" data-replay-session="${esc(v.session_id)}" aria-expanded="${state.replayOpenFor === v.session_id ? 'true' : 'false'}">${state.replayOpenFor === v.session_id ? '✕ Hide Replay' : '▶ Replay'}</button>` : ''}
+            <div class="eyebrow">CONTEXT HORIZON</div>
+            ${interactive ? `<div class="replay-btn-group"><button type="button" class="btn-ghost btn-sm" data-send-to-lab="${esc(v.session_id)}" title="Load this live session into the Calibration Lab simulator">⚗ Lab</button><button type="button" class="btn-ghost btn-sm" data-replay-session="${esc(v.session_id)}" aria-expanded="${state.replayOpenFor === v.session_id ? 'true' : 'false'}">${state.replayOpenFor === v.session_id ? '✕ Hide' : '▶ Replay'}</button></div>` : ''}
           </div>
           ${renderTokenCurveSvg(cw.token_series, cw.compaction_ceiling)}
           <div class="session-meta-row">
@@ -1507,6 +1513,36 @@
         return;
       }
 
+      const labBtn = e.target.closest('[data-send-to-lab]');
+      if (labBtn) {
+        const sid = labBtn.dataset.sendToLab;
+        const v = (state.overview?.sessions || []).find((x) => x.session_id === sid);
+        if (v) {
+          const domEnt = v.focus?.dominant_entity || '';
+          const cleanTitle = String(v.title || '').replace(/(?:~\/|\/home\/[^/\s]+\/)NullAITech\/[a-z0-9._/-]*/gi, '').trim();
+          const promptTxt = domEnt ? `${cleanTitle || 'Work on project'} in ~/NullAITech/${domEnt}`.trim() : (v.title || '');
+          const fillVal = Math.max(2, Math.min(98, Math.round(Number(v.context_window?.fill_pct || 35))));
+          const turnsVal = Math.max(1, Math.min(20, Number(v.telemetry?.turn_count || 4)));
+          const mutsVal = Math.max(0, Math.min(25, Number(v.telemetry?.mutation_count || 0)));
+          const errsVal = Math.max(0, Math.min(12, Number(v.telemetry?.error_count || 0)));
+          const rtVal = ['agy', 'hermes', 'muse'].includes(v.runtime) ? v.runtime : 'agy';
+          if ($('#sim-prompt')) $('#sim-prompt').value = promptTxt;
+          if ($('#sim-runtime')) $('#sim-runtime').value = rtVal;
+          if ($('#sim-fill')) { $('#sim-fill').value = String(fillVal); if ($('#sim-fill-val')) $('#sim-fill-val').textContent = `${fillVal}%`; }
+          if ($('#sim-turns')) { $('#sim-turns').value = String(turnsVal); if ($('#sim-turns-val')) $('#sim-turns-val').textContent = String(turnsVal); }
+          if ($('#sim-muts')) { $('#sim-muts').value = String(mutsVal); if ($('#sim-muts-val')) $('#sim-muts-val').textContent = String(mutsVal); }
+          if ($('#sim-errs')) { $('#sim-errs').value = String(errsVal); if ($('#sim-errs-val')) $('#sim-errs-val').textContent = String(errsVal); }
+          if ($('#sim-subagent')) $('#sim-subagent').checked = Boolean(v.is_subagent);
+          if ($('#sim-handoff')) $('#sim-handoff').checked = Boolean(v.handoff?.cross_agent);
+          if ($('#sim-compacted')) $('#sim-compacted').checked = Number(v.context_window?.compaction_count || 0) > 0;
+          switchTab('lab');
+          await runSimulator();
+          $('#btn-sim-sweep')?.click();
+          toast(`Loaded ${domEnt || sid} into Calibration Lab`);
+        }
+        return;
+      }
+
       const repBtn = e.target.closest('[data-replay-session]');
       if (repBtn) {
         const sid = repBtn.dataset.replaySession;
@@ -1530,7 +1566,7 @@
             state.replayCache[sid] = rep;
             state.replayOpenFor = sid;
             box.innerHTML = renderReplayMarkup(rep);
-            repBtn.textContent = '✕ Hide Replay';
+            repBtn.textContent = '✕ Hide';
             repBtn.setAttribute('aria-expanded', 'true');
           } else {
             toast(`Replay failed: ${rep?.error || 'unavailable'}`);
@@ -1755,6 +1791,46 @@
       });
     });
     polForm?.addEventListener('change', markPolicyDirty);
+
+    const POLICY_PRESETS = {
+      strict: { spawn: 76, inc: 52, rescue: 72, share: 50, dwell: 3, budget: 3, label: 'Strict Anti-Bloat (0.76)' },
+      balanced: { spawn: 70, inc: 46, rescue: 68, share: 45, dwell: 2, budget: 4, label: 'Balanced Equilibrium (0.70)' },
+      proactive: { spawn: 64, inc: 42, rescue: 62, share: 40, dwell: 1, budget: 6, label: 'Proactive Rescue (0.64)' },
+    };
+    $$('[data-policy-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = POLICY_PRESETS[btn.dataset.policyPreset];
+        if (!p) return;
+        markPolicyDirty();
+        if ($('#pol-spawn')) { $('#pol-spawn').value = String(p.spawn); if ($('#pol-spawn-val')) $('#pol-spawn-val').textContent = (p.spawn / 100).toFixed(2); }
+        if ($('#pol-inc')) { $('#pol-inc').value = String(p.inc); if ($('#pol-inc-val')) $('#pol-inc-val').textContent = (p.inc / 100).toFixed(2); }
+        if ($('#pol-rescue')) { $('#pol-rescue').value = String(p.rescue); if ($('#pol-rescue-val')) $('#pol-rescue-val').textContent = `${p.rescue}%`; }
+        if ($('#pol-share')) { $('#pol-share').value = String(p.share); if ($('#pol-share-val')) $('#pol-share-val').textContent = `${p.share}%`; }
+        if ($('#pol-dwell')) $('#pol-dwell').value = String(p.dwell);
+        if ($('#pol-budget')) $('#pol-budget').value = String(p.budget);
+        toast(`Applied preset: ${p.label} — click Save Policy to commit`);
+      });
+    });
+
+    $('#btn-backup-state')?.addEventListener('click', async () => {
+      const bundle = state.offlineMode
+        ? {
+            ok: true,
+            schema: 'zoth-autobot-state/v1',
+            exported_at: new Date().toISOString(),
+            policy: state.overview?.policy || {},
+            calibration: state.overview?.calibration || {},
+            snoozed_entities: state.overview?.snoozed_entities || {},
+            local_bots: {},
+          }
+        : await api('/api/state/export');
+      if (bundle && bundle.ok) {
+        triggerDownload('zoth-autobot-state-backup.json', JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
+        toast('Exported portable governor state backup (.json)');
+      } else {
+        toast('State backup unavailable');
+      }
+    });
 
     polForm?.addEventListener('submit', async (e) => {
       e.preventDefault();

@@ -110,6 +110,16 @@ async function main() {
     const replaySteps = await evalVal(`document.querySelectorAll('#replay-drawer .replay-step').length`);
     assert.ok(replaySteps >= 2, `Expected >= 2 trajectory replay steps, got ${replaySteps}`);
 
+    // 1c. Click ⚗ Lab handoff button & verify Tab 02 opens with populated prompt + sweep SVG
+    await evalVal(`document.querySelector('[data-send-to-lab]')?.click()`);
+    await sleep(900);
+    const labActive = await evalVal(`document.querySelector('#tab-lab')?.getAttribute('aria-selected')`);
+    assert.equal(labActive, 'true', 'Send-to-Lab handoff did not activate Calibration Lab tab');
+    const handoffSweep = await evalVal(`Boolean(document.querySelector('#sim-sweep-box svg.sweep-svg polyline'))`);
+    assert.equal(handoffSweep, true, 'Send-to-Lab handoff did not auto-render sensitivity sweep');
+    await evalVal(`document.querySelector('[data-tab="radar"]')?.click()`);
+    await sleep(250);
+
     // 2. Toggle Dark <-> Ivory Light theme
     await evalVal(`document.querySelector('#btn-theme-toggle')?.click()`);
     await sleep(150);
@@ -147,8 +157,12 @@ async function main() {
     // 5. Switch to Tab 04 Policy, Audit Ledger & System Doctor
     await evalVal(`document.querySelector('[data-tab="policy"]')?.click()`);
     await sleep(300);
-    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv'))`);
-    assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger controls missing in Tab 04');
+    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv') && document.querySelector('#btn-backup-state'))`);
+    assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger/Backup controls missing in Tab 04');
+    await evalVal(`document.querySelector('[data-policy-preset="strict"]')?.click()`);
+    await sleep(150);
+    const presetSpawn = await evalVal(`document.querySelector('#pol-spawn-val')?.textContent?.trim()`);
+    assert.equal(presetSpawn, '0.76', `Expected Strict preset 0.76, got ${presetSpawn}`);
     await evalVal(`document.querySelector('#btn-run-doctor')?.click()`);
     await sleep(700);
     const doctorItems = await evalVal(`document.querySelectorAll('#doctor-grid .doctor-item').length`);

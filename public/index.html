@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "2.6.0",
+        "softwareVersion": "2.7.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -101,7 +101,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.6.0</span></h1>
+            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.7.0</span></h1>
             <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
           </div>
         </div>
@@ -410,6 +410,11 @@
             </div>
 
             <form class="policy-form" id="policy-form">
+              <div class="policy-presets" role="group" aria-label="Governor calibration presets">
+                <button type="button" class="btn-ghost btn-sm" data-policy-preset="strict">Strict Anti-Bloat (0.76)</button>
+                <button type="button" class="btn-ghost btn-sm" data-policy-preset="balanced">Balanced Equilibrium (0.70)</button>
+                <button type="button" class="btn-ghost btn-sm" data-policy-preset="proactive">Proactive Rescue (0.64)</button>
+              </div>
               <div class="dirty-pill is-hidden" id="policy-dirty-pill" role="status">Unsaved changes — live refresh paused for form inputs</div>
               <label class="slider-field">
                 <div class="slider-head"><span>Forge Threshold (High Gate)</span><strong id="pol-spawn-val">0.70</strong></div>
@@ -451,6 +456,7 @@
               </label>
               <div class="policy-actions">
                 <button type="submit" class="btn-primary">Save Policy &amp; Re-Evaluate</button>
+                <button type="button" class="btn-ghost btn-sm" id="btn-backup-state">↓ Backup State (.json)</button>
               </div>
             </form>
 

@@ -408,7 +408,7 @@
     const passed = scenarios.filter((s) => s.passed).length;
     const overview = {
       ok: true,
-      version: '2.6.0',
+      version: '2.7.0',
       offline: true,
       monitor_metrics: { last_scan_ms: 1.2, cache_hit_ratio: 1.0, incremental_hits: 0 },
       fleet_hygiene: { fleet_count: 0, health_score: 100, grade: 'OPTIMAL', duplicate_pairs: [], dormant_bots: [] },
@@ -610,11 +610,19 @@
     };
   }
 
+  function extractHermesProfile(sessionId) {
+    const s = String(sessionId || '');
+    if (!s.startsWith('hermes:')) return '';
+    const parts = s.split(':');
+    return parts.length >= 3 && parts[1] ? parts[1] : '';
+  }
+
   return {
     esc,
     safeToken,
     fmtTokens,
     fmtEta,
+    extractHermesProfile,
     clampPolicyThresholds,
     renderBlueprintMarkdownClient,
     csvSafeCell,

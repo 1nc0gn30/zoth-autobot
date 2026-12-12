@@ -203,3 +203,12 @@ test('offlineReplayVerdict() steps chronologically through a session verdict', (
   assert.equal(rep.final_decision, 'FORGE_BOT');
   assert.ok(rep.tipping_point !== null);
 });
+
+
+test('extractHermesProfile() extracts profile name only for multi-profile Hermes session IDs', () => {
+  assert.equal(eng.extractHermesProfile('hermes:zoth-builder:abc123'), 'zoth-builder');
+  assert.equal(eng.extractHermesProfile('hermes:colibri-64k:s99'), 'colibri-64k');
+  assert.equal(eng.extractHermesProfile('hermes:main-001'), '');
+  assert.equal(eng.extractHermesProfile('agy:abc123'), '');
+  assert.equal(eng.extractHermesProfile(''), '');
+});

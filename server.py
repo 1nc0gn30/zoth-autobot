@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -726,6 +726,20 @@ class AutoBotEngine:
                 etas.append((float(eta_v), v["session_id"], v.get("runtime")))
         soonest_tuple = min(etas, key=lambda x: x[0]) if etas else None
 
+        # Multi-profile Hermes breakdown (main + discovered ~/.hermes/profiles/<name>)
+        prof_counts: dict[str, dict[str, Any]] = {}
+        for v in verdicts:
+            if v.get("runtime") != "hermes":
+                continue
+            sid_s = str(v.get("session_id") or "")
+            parts = sid_s.split(":", 2)
+            pname = parts[1] if len(parts) == 3 and parts[0] == "hermes" else "main"
+            rec = prof_counts.setdefault(pname, {"profile": pname, "sessions": 0, "active": 0})
+            rec["sessions"] += 1
+            if v.get("is_active"):
+                rec["active"] += 1
+        hermes_profiles = sorted(prof_counts.values(), key=lambda r: (-r["active"], -r["sessions"], r["profile"]))
+
         with self._lock:
             scan_count = self._scan_count
             last_scan_ts = self._last_scan_ts
@@ -739,6 +753,7 @@ class AutoBotEngine:
             "scan_count": scan_count,
             "last_scan_ts": round(last_scan_ts, 2),
             "monitor_metrics": context_monitor.get_monitor_metrics(),
+            "hermes_profiles": hermes_profiles,
             "fleet_hygiene": hygiene,
             "handoffs": handoffs,
             "timeline_summary": {
@@ -781,6 +796,65 @@ class AutoBotEngine:
             "ledger": bridge.read_ledger(limit=25),
             "timestamp": round(time.time(), 2),
         }
+
+    def render_prometheus_metrics(self) -> str:
+        """Render zero-dependency Prometheus/OpenMetrics 0.0.4 telemetry snapshot."""
+        ov = self.build_overview(force_refresh=False, persist_state=False)
+        s = ov["summary"]
+        mon = ov["monitor_metrics"]
+        tel = self.get_health_telemetry()
+        pol = ov["policy"]
+        rss_bytes = int(round(diagnostics._read_rss_mb() * 1024 * 1024))
+        mode_safe = str(pol.get("mode") or "copilot").replace('"', "")
+        lines = [
+            "# HELP zoth_autobot_info Zoth AutoBot build and operating mode info.",
+            "# TYPE zoth_autobot_info gauge",
+            f'zoth_autobot_info{{version="{VERSION}",mode="{mode_safe}"}} 1',
+            "# HELP zoth_autobot_sessions_total Monitored agent sessions by runtime.",
+            "# TYPE zoth_autobot_sessions_total gauge",
+            f'zoth_autobot_sessions_total{{runtime="agy"}} {int(s.get("agy_sessions", 0))}',
+            f'zoth_autobot_sessions_total{{runtime="hermes"}} {int(s.get("hermes_sessions", 0))}',
+            f'zoth_autobot_sessions_total{{runtime="muse"}} {int(s.get("muse_sessions", 0))}',
+            "# HELP zoth_autobot_decisions_total Session evaluations by governor decision.",
+            "# TYPE zoth_autobot_decisions_total gauge",
+            f'zoth_autobot_decisions_total{{decision="FORGE_BOT"}} {int(s.get("forge_ready", 0))}',
+            f'zoth_autobot_decisions_total{{decision="EVOLVE_BOT"}} {int(s.get("evolve_ready", 0))}',
+            f'zoth_autobot_decisions_total{{decision="INCUBATING"}} {int(s.get("incubating", 0))}',
+            f'zoth_autobot_decisions_total{{decision="ROUTE_EXISTING"}} {int(s.get("route_existing", 0))}',
+            f'zoth_autobot_decisions_total{{decision="HOLD_OBSERVE"}} {int(s.get("hold_observe", 0))}',
+            "# HELP zoth_autobot_pre_compaction_rescues Active pre-compaction rescue triggers.",
+            "# TYPE zoth_autobot_pre_compaction_rescues gauge",
+            f'zoth_autobot_pre_compaction_rescues {int(s.get("pre_compaction_rescues", 0))}',
+            "# HELP zoth_autobot_cross_agent_handoffs Active cross-agent handoff clusters.",
+            "# TYPE zoth_autobot_cross_agent_handoffs gauge",
+            f'zoth_autobot_cross_agent_handoffs {int(s.get("cross_agent_handoffs", 0))}',
+            "# HELP zoth_autobot_fleet_health_score Unified bot fleet hygiene score (0-100).",
+            "# TYPE zoth_autobot_fleet_health_score gauge",
+            f'zoth_autobot_fleet_health_score {int(s.get("fleet_health_score", 100))}',
+            "# HELP zoth_autobot_scan_duration_ms Most recent multi-runtime scan latency in milliseconds.",
+            "# TYPE zoth_autobot_scan_duration_ms gauge",
+            f'zoth_autobot_scan_duration_ms {float(mon.get("last_scan_ms", 0.0)):.2f}',
+            "# HELP zoth_autobot_cache_hit_ratio Context monitor cache hit ratio (0-1).",
+            "# TYPE zoth_autobot_cache_hit_ratio gauge",
+            f'zoth_autobot_cache_hit_ratio {float(mon.get("cache_hit_ratio", 0.0)):.4f}',
+            "# HELP zoth_autobot_incremental_hits_total Incremental JSONL tail-parse hits.",
+            "# TYPE zoth_autobot_incremental_hits_total counter",
+            f'zoth_autobot_incremental_hits_total {int(mon.get("incremental_hits", 0))}',
+            "# HELP zoth_autobot_sse_subscribers Active SSE event subscribers.",
+            "# TYPE zoth_autobot_sse_subscribers gauge",
+            f'zoth_autobot_sse_subscribers {int(tel.get("sse_subscribers", 0))}',
+            "# HELP zoth_autobot_watcher_errors_total Background watcher loop error count.",
+            "# TYPE zoth_autobot_watcher_errors_total counter",
+            f'zoth_autobot_watcher_errors_total {int(tel.get("watcher_error_count", 0))}',
+            "# HELP zoth_autobot_process_rss_bytes Resident set size of the governor daemon in bytes.",
+            "# TYPE zoth_autobot_process_rss_bytes gauge",
+            f"zoth_autobot_process_rss_bytes {rss_bytes}",
+            "# HELP zoth_autobot_bridge_online Bridge reachability (1=online, 0=standby).",
+            "# TYPE zoth_autobot_bridge_online gauge",
+            f'zoth_autobot_bridge_online{{bridge="bot_os"}} {1 if s.get("bot_os_online") else 0}',
+            f'zoth_autobot_bridge_online{{bridge="chronicle_vault"}} {1 if s.get("vault_online") else 0}',
+        ]
+        return "\n".join(lines) + "\n"
 
 
 ENGINE = AutoBotEngine()
@@ -1125,6 +1199,27 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "count": len(entries), "type_filter": ev_type or "all", "entries": entries}, head_only=head_only)
                 return
 
+            if path == "/metrics":
+                raw = ENGINE.render_prometheus_metrics().encode("utf-8")
+                self._send_headers(int(HTTPStatus.OK), "text/plain; version=0.0.4; charset=utf-8", len(raw))
+                if not head_only:
+                    self.wfile.write(raw)
+                return
+
+            if path == "/api/state/export":
+                include_ledger = qs.get("ledger", ["1"])[0] not in {"0", "false"}
+                bundle = bridge.export_state_bundle(include_ledger=include_ledger)
+                raw = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+                self._send_headers(
+                    int(HTTPStatus.OK),
+                    "application/json; charset=utf-8",
+                    len(raw),
+                    extra={"Content-Disposition": 'attachment; filename="zoth-autobot-state-backup.json"'},
+                )
+                if not head_only:
+                    self.wfile.write(raw)
+                return
+
             if path == "/api/doctor":
                 check_bridges = qs.get("bridges", ["1"])[0] not in {"0", "false"}
                 self._send_json(
@@ -1177,6 +1272,14 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/")
             body = self._read_json_body()
+
+            if path == "/api/state/import":
+                merge_flag = bool(body.get("merge_bots", True))
+                bundle = body.get("bundle") if isinstance(body.get("bundle"), dict) else body
+                res = bridge.import_state_bundle(bundle, merge_bots=merge_flag)
+                ENGINE.scan_and_evaluate(allow_autonomous=False)
+                self._send_json(res)
+                return
 
             if path == "/api/policy":
                 _, new_pol = bridge.update_policy(body)

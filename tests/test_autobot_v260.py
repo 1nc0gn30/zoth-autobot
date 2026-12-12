@@ -1053,3 +1053,116 @@ def test_muse_tui_history_downsampling_and_vault_4xx_circuit_behavior(
         srv.shutdown()
         srv.server_close()
         th.join(timeout=2.0)
+
+
+# =========================================================================
+# 7. v2.7.0: PROMETHEUS /metrics, STATE BACKUP/RESTORE & MUSE SCANDIR INDEX
+# =========================================================================
+
+
+def test_v270_prometheus_metrics_state_backup_restore_and_cli(
+    live_server,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    base, _ = live_server
+
+    # 1. GET /metrics returns valid Prometheus exposition format + HEAD /metrics
+    code_m, raw_m, hdrs_m = _req(base, "/metrics")
+    assert code_m == 200
+    assert "text/plain" in hdrs_m.get("Content-Type", "")
+    assert f'zoth_autobot_info{{version="{server.VERSION}"' in raw_m
+    assert "zoth_autobot_sessions_total{runtime=\"agy\"}" in raw_m
+    assert "zoth_autobot_decisions_total{decision=\"FORGE_BOT\"}" in raw_m
+    assert "zoth_autobot_process_rss_bytes" in raw_m
+    assert _req(base, "/metrics", method="HEAD")[0] == 200
+
+    # 2. Overview includes hermes_profiles summary list
+    code_ov, ov, _ = _req(base, "/api/overview")
+    assert code_ov == 200 and isinstance(ov.get("hermes_profiles"), list)
+
+    # 3. Export -> mutate -> restore portable state bundle via HTTP
+    bridge.record_operator_feedback("snooze", entity="noisy-temp", snooze_minutes=60)
+    code_exp, bundle, hdrs_exp = _req(base, "/api/state/export")
+    assert code_exp == 200 and bundle["schema"] == "zoth-autobot-state/v1"
+    assert "attachment" in hdrs_exp.get("Content-Disposition", "")
+    assert "noisy-temp" in bundle["snoozed_entities"]
+
+    # Mutate policy away, then import bundle back
+    _req(base, "/api/policy", method="POST", body={"mode": "observe", "spawn_threshold": 0.82})
+    bundle["policy"]["mode"] = "autonomous"
+    bundle["policy"]["spawn_threshold"] = 0.74
+    bundle["local_bots"]["restored-bot"] = {
+        "id": "restored-bot",
+        "name": "Restored Bot",
+        "system_prompt": "Restored invariant prompt",
+        "pinned_memories": ["Keep backups atomic"],
+    }
+    code_imp, imp_res, _ = _req(base, "/api/state/import", method="POST", body={"bundle": bundle, "merge_bots": True})
+    assert code_imp == 200 and imp_res["ok"] is True and imp_res["bots_restored"] >= 1
+    assert imp_res["policy"]["mode"] == "autonomous" and imp_res["policy"]["spawn_threshold"] == 0.74
+
+    # Replace mode (merge_bots=False) & invalid bundle validation errors
+    code_rep, rep_res, _ = _req(base, "/api/state/import", method="POST", body={"bundle": {"schema": "zoth-autobot-state/v1", "local_bots": {}}, "merge_bots": False})
+    assert code_rep == 200 and rep_res["ok"] is True
+    assert _req(base, "/api/state/import", method="POST", body={"schema": "unknown/v99"})[0] == 400
+    assert _req(base, "/api/state/import", method="POST", body={"policy": "bad"})[0] == 400
+    assert _req(base, "/api/state/import", method="POST", body={"snoozed_entities": "bad"})[0] == 400
+    assert _req(base, "/api/state/import", method="POST", body={"local_bots": "bad"})[0] == 400
+
+    # 4. CLI backup, restore, and metrics (both --local and --url)
+    bak_file = tmp_path / "autobot-backup.json"
+    assert cli.run_cli(["--local", "backup", "--out", str(bak_file)]) == 0
+    assert bak_file.is_file()
+    capsys.readouterr()
+    assert cli.run_cli(["--local", "restore", str(bak_file)]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert cli.run_cli(["--url", base, "backup", "--no-ledger", "--out", str(bak_file)]) == 0
+    capsys.readouterr()
+    assert cli.run_cli(["--url", base, "restore", str(bak_file), "--replace-bots"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert cli.run_cli(["--local", "restore", str(tmp_path / "missing.json")]) == 1
+    capsys.readouterr()
+    assert cli.run_cli(["--url", base, "restore", str(tmp_path / "missing.json")]) == 1
+    capsys.readouterr()
+    assert cli.run_cli(["--local", "metrics"]) == 0
+    assert "zoth_autobot_info" in capsys.readouterr().out
+    assert cli.run_cli(["--url", base, "metrics"]) == 0
+    assert "zoth_autobot_info" in capsys.readouterr().out
+
+
+def test_v270_muse_scandir_index_and_runtime_meta_cache(tmp_path: Path):
+    context_monitor.clear_monitor_caches()
+    sess_root = tmp_path / "sessions"
+    rt_root = tmp_path / "runtime"
+    rt_root.mkdir()
+    # 4-level Muse structure: <root>/2026/12/11/<sid>/session.jsonl + subagent
+    sdir = sess_root / "2026" / "12" / "11" / "vr-fast-01"
+    sdir.mkdir(parents=True)
+    sub_dir = sdir / "subagent" / "child-01"
+    sub_dir.mkdir(parents=True)
+
+    now_us = int(time.time() * 1_000_000)
+    (sdir / "session.jsonl").write_text(
+        json.dumps({"sequence": 1, "recorded_at": now_us, "payload": {"event": {"kind": "started", "prompt": "Build ~/NullAITech/emberfall-vr shaders"}}}) + "\n"
+        + json.dumps({"sequence": 2, "recorded_at": now_us + 1000, "payload": {"event": {"kind": "model_completed", "model": "muse-spark-1.3", "usage": {"input_tokens": 90_000, "output_tokens": 1100}}}}) + "\n",
+        encoding="utf-8",
+    )
+    (sub_dir / "session.jsonl").write_text(
+        json.dumps({"sequence": 1, "recorded_at": now_us, "payload": {"event": {"kind": "started", "prompt": "Workflow child completion protocol: shader check ~/NullAITech/emberfall-vr"}}}) + "\n",
+        encoding="utf-8",
+    )
+    (rt_root / "vr-fast-01.json").write_text(
+        json.dumps({"session_id": "vr-fast-01", "process_generation_hint": "pid=99999999"}),
+        encoding="utf-8",
+    )
+
+    # First scan populates _MUSE_DIR_INDEX & _MUSE_RUNTIME_CACHE; second scan hits both caches cleanly
+    snaps1 = context_monitor.scan_muse_sessions(sessions_root=sess_root, tui_history_path=tmp_path / "none.jsonl", runtime_root=rt_root, limit=5)
+    assert len(snaps1) == 2
+    assert any(not s.is_subagent and s.current_context_tokens == 90_000 for s in snaps1)
+    assert any(s.is_subagent for s in snaps1)
+
+    snaps2 = context_monitor.scan_muse_sessions(sessions_root=sess_root, tui_history_path=tmp_path / "none.jsonl", runtime_root=rt_root, limit=5)
+    assert len(snaps2) == 2
+    assert str(sess_root) in context_monitor._MUSE_DIR_INDEX

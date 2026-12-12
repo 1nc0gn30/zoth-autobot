@@ -1290,3 +1290,101 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
         "bot_os_error": bot_os_error,
         "ledger_event": ev,
     }
+
+
+
+def export_state_bundle(*, include_ledger: bool = True, ledger_limit: int = 100) -> dict[str, Any]:
+    """Export a portable, secret-free JSON snapshot of governor policy, calibration, snoozes & local bots."""
+    state = load_state()
+    bundle: dict[str, Any] = {
+        "ok": True,
+        "schema": "zoth-autobot-state/v1",
+        "exported_at": _now_iso(),
+        "policy": copy.deepcopy(state.get("policy") or GovernorPolicy().to_dict()),
+        "calibration": copy.deepcopy(state.get("calibration") or {}),
+        "snoozed_entities": copy.deepcopy(state.get("snoozed_entities") or {}),
+        "local_bots": copy.deepcopy(state.get("local_bots") or {}),
+    }
+    if include_ledger:
+        bundle["ledger_tail"] = read_ledger(limit=max(1, min(200, int(ledger_limit or 100))))
+    return bundle
+
+
+def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> dict[str, Any]:
+    """Validate and atomically restore a portable Zoth AutoBot state snapshot under fcntl.flock."""
+    if not isinstance(bundle, dict):
+        raise ValueError("State backup bundle must be a JSON object")
+    schema = str(bundle.get("schema") or "").strip()
+    if schema and schema != "zoth-autobot-state/v1":
+        raise ValueError(f"Unsupported state backup schema: {schema}")
+
+    raw_policy = bundle.get("policy")
+    cleaned_patch: dict[str, Any] = {}
+    if raw_policy is not None:
+        if not isinstance(raw_policy, dict):
+            raise ValueError("bundle.policy must be an object")
+        cleaned_patch = GovernorPolicy.validate_patch(raw_policy)
+
+    raw_snoozes = bundle.get("snoozed_entities")
+    clean_snoozes: dict[str, float] | None = None
+    if raw_snoozes is not None:
+        if not isinstance(raw_snoozes, dict):
+            raise ValueError("bundle.snoozed_entities must be an object")
+        now_ts = time.time()
+        clean_snoozes = {}
+        for k, v in raw_snoozes.items():
+            slug = strict_slugify(str(k))
+            exp = _safe_float(v, 0.0)
+            if slug and exp > now_ts:
+                clean_snoozes[slug] = round(exp, 1)
+
+    raw_bots = bundle.get("local_bots")
+    clean_bots: dict[str, dict[str, Any]] | None = None
+    if raw_bots is not None:
+        if not isinstance(raw_bots, dict):
+            raise ValueError("bundle.local_bots must be an object")
+        clean_bots = {}
+        for bid, rec in raw_bots.items():
+            if not isinstance(rec, dict):
+                continue
+            slug = strict_slugify(str(rec.get("id") or bid))
+            if not slug:
+                continue
+            clean_bots[slug] = {**rec, "id": slug}
+
+    restored_bots_count = 0
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        if cleaned_patch:
+            merged_pol = {**state.get("policy", {}), **cleaned_patch}
+            state["policy"] = GovernorPolicy.from_dict(merged_pol).to_dict()
+        if clean_snoozes is not None:
+            state["snoozed_entities"] = clean_snoozes
+        if clean_bots is not None:
+            if merge_bots:
+                existing = dict(state.get("local_bots") or {})
+                existing.update(clean_bots)
+                state["local_bots"] = existing
+            else:
+                state["local_bots"] = clean_bots
+            restored_bots_count = len(clean_bots)
+        _save_state_unlocked(state)
+        final_policy = copy.deepcopy(state["policy"])
+        final_snoozes = copy.deepcopy(state["snoozed_entities"])
+
+    invalidate_bot_os_cache()
+    ev = append_ledger({
+        "event": "STATE_IMPORTED",
+        "policy_restored": bool(cleaned_patch),
+        "bots_restored": restored_bots_count,
+        "snoozes_restored": len(final_snoozes),
+        "merge_bots": bool(merge_bots),
+    })
+    return {
+        "ok": True,
+        "schema": "zoth-autobot-state/v1",
+        "policy": final_policy,
+        "bots_restored": restored_bots_count,
+        "snoozed_count": len(final_snoozes),
+        "ledger_event": ev,
+    }
