@@ -7,10 +7,12 @@
 
   const state = {
     overview: null,
+    timeline: null,
     calibration: null,
     selectedSessionId: null,
     filter: 'all',
     editingBlueprint: false,
+    simPolicyTouched: false,
     theme: localStorage.getItem('zoth_autobot_theme') || 'dark',
     sse: null,
   };
@@ -152,8 +154,9 @@
     if (!ov) return;
     const s = ov.summary || {};
     const mon = ov.monitor_metrics || {};
+    const rt = s.runtime_counts || {};
     $('#kpi-sessions').textContent = `${s.total_sessions ?? 0}`;
-    $('#kpi-sessions-sub').textContent = `${s.active_sessions ?? 0} active · ${s.subagent_sessions ?? 0} subagents · ${s.pre_compaction_rescues ?? 0} rescue`;
+    $('#kpi-sessions-sub').textContent = `${rt.agy || 0} AGY · ${rt.hermes || 0} Hermes · ${rt.muse || 0} Muse · ${s.cross_agent_handoffs || 0} handoff${(s.cross_agent_handoffs || 0) === 1 ? '' : 's'}`;
 
     const actionable = (s.forge_ready || 0) + (s.evolve_ready || 0) + (s.incubating || 0);
     $('#kpi-actionable').textContent = String(actionable);
@@ -176,10 +179,54 @@
     }
 
     $$('.mode-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.mode === ov.policy?.mode));
+    renderHandoffStrip();
+  }
+
+  function renderHandoffStrip() {
+    const host = $('#handoff-strip');
+    if (!host) return;
+    const handoffs = state.overview?.handoffs || [];
+    if (!handoffs.length) {
+      host.classList.add('is-hidden');
+      host.innerHTML = '';
+      return;
+    }
+    host.classList.remove('is-hidden');
+    host.innerHTML = handoffs.map((h) => {
+      const urg = String(h.urgency || 'NOMINAL').toUpperCase();
+      const urgCls = urg === 'CRITICAL' ? 'eta-pill--critical' : (urg === 'WARNING' ? 'eta-pill--warning' : 'eta-pill--healthy');
+      const etaLabel = h.pre_compaction_rescue
+        ? `⚡ RESCUE ${Math.round(h.max_context_fill_pct || 0)}%`
+        : fmtEta(h.min_eta_minutes, h.min_turns_to_compaction);
+      const vc = h.vault_continuity || null;
+      const vcLoops = Number(vc?.open_loops_count || 0);
+      const vcPill = vcLoops > 0
+        ? `<span class="eta-pill ${Number(vc?.high_severity_count || 0) > 0 ? 'eta-pill--critical' : 'eta-pill--warning'}" style="margin-left:6px;">⚠ ${vcLoops} Vault ${vcLoops === 1 ? 'loop' : 'loops'}</span>`
+        : '';
+      const vcNote = vcLoops > 0 && Array.isArray(vc?.warning_lines) && vc.warning_lines[0]
+        ? `<div class="kpi-sub" style="color:var(--warn);margin-top:3px;">Vault guardrail: ${esc(vc.warning_lines[0])}</div>`
+        : '';
+      return `
+        <div class="handoff-alert">
+          <div class="handoff-alert-copy">
+            <div class="eyebrow">CROSS-AGENT HANDOFF · ${esc((h.runtimes || []).map((r) => r.toUpperCase()).join(' ↔ '))}</div>
+            <strong>${esc(h.name)}</strong> <span class="kpi-sub">(${h.session_count} sessions · peak CTX ${Math.round(h.max_context_fill_pct || 0)}%)</span>
+            <span class="eta-pill ${urgCls}" style="margin-left:6px;">${esc(etaLabel)}</span>
+            ${vcPill}
+            <div class="kpi-sub">${esc(h.summary)}</div>
+            ${vcNote}
+          </div>
+          <button type="button" class="btn-primary btn-sm" data-select-handoff-session="${esc(h.top_session_id)}">Inspect Handoff →</button>
+        </div>
+      `;
+    }).join('');
   }
 
   function filteredSessions() {
     const list = state.overview?.sessions || [];
+    if (state.filter === 'agy' || state.filter === 'hermes' || state.filter === 'muse') {
+      return list.filter((s) => s.runtime === state.filter);
+    }
     if (state.filter === 'primary') {
       return list.filter((s) => !s.is_subagent);
     }
@@ -188,6 +235,9 @@
     }
     if (state.filter === 'rescue') {
       return list.filter((s) => s.pre_compaction_rescue || s.timing_phase === 'PRE_COMPACTION_RESCUE');
+    }
+    if (state.filter === 'handoff') {
+      return list.filter((s) => Boolean(s.handoff?.cross_agent));
     }
     return list;
   }
@@ -217,12 +267,20 @@
       const sharePct = Math.round((v.focus?.dominant_share || 0) * 100);
       const arch = v.blueprint?.archetype_label || 'Observer';
       const sel = v.session_id === state.selectedSessionId ? 'is-selected' : '';
+      const rtCls = v.runtime === 'muse' ? 'runtime-tag--muse' : (v.is_active ? 'runtime-tag--active' : '');
+      const subBadge = v.is_subagent
+        ? '<span class="runtime-tag runtime-tag--sub">SUBAGENT</span>'
+        : ((v.telemetry?.subagent_count || 0) > 0 ? `<span class="runtime-tag runtime-tag--sub">${v.telemetry.subagent_count} SUB</span>` : '');
+      const handoffBadge = v.handoff?.cross_agent
+        ? `<span class="runtime-tag runtime-tag--handoff">${esc((v.handoff.runtimes || []).map((r) => r.toUpperCase()).join('↔'))}</span>`
+        : '';
       return `
         <button type="button" class="session-card ${sel}" data-session-id="${esc(v.session_id)}">
           <div class="session-top">
             <div class="session-tags">
-              <span class="runtime-tag ${v.is_active ? 'runtime-tag--active' : ''}">${esc(v.runtime)}${v.is_active ? ' · LIVE' : ''}</span>
-              ${v.is_subagent ? '<span class="runtime-tag runtime-tag--sub">SUBAGENT</span>' : ''}
+              <span class="runtime-tag ${rtCls}">${esc(v.runtime)}${v.is_active ? ' · LIVE' : ''}</span>
+              ${subBadge}
+              ${handoffBadge}
               <span class="runtime-tag">${esc(arch)}</span>
             </div>
             <span class="decision-badge decision-badge--${esc(v.decision)}">${esc(v.decision)}</span>
@@ -338,15 +396,20 @@
       </div>
     ` : '<div class="empty-box" style="margin-top:12px;">No anchored repo, domain, or named project — intentionally withholding bot synthesis to prevent bloat.</div>';
 
+    const handoffHtml = v.handoff?.cross_agent
+      ? `<div class="handoff-box"><strong style="color:var(--accent);">CROSS-AGENT HANDOFF (${esc((v.handoff.runtimes || []).map((r) => r.toUpperCase()).join(' ↔ '))}):</strong> Multiple AI runtimes share <code>${esc(v.focus?.dominant_entity || '')}</code> — recommended action: <code>${esc(v.handoff.recommended_action)}</code>.</div>`
+      : '';
+
     return `
       <div class="inspector-head">
         <div>
           <div class="eyebrow">${esc(v.runtime).toUpperCase()} · ${esc(v.model)} · ${esc(v.timing_phase)}${v.is_subagent ? ' · SUBAGENT WORKER' : ''}</div>
           <h2 class="section-title">${esc(v.title)}</h2>
-          <div class="kpi-sub" style="margin-top:3px;">${esc(v.session_id)} · ${v.telemetry?.turn_count || 0} turns · ${v.telemetry?.step_count || 0} steps · ${v.telemetry?.mutation_count || 0} writes · ${v.telemetry?.error_count || 0} errors · Recurrence ×${v.recurrence_count || 1}</div>
+          <div class="kpi-sub" style="margin-top:3px;">${esc(v.session_id)} · ${v.telemetry?.turn_count || 0} turns · ${v.telemetry?.step_count || 0} steps · ${v.telemetry?.mutation_count || 0} writes · ${v.telemetry?.error_count || 0} errors${(v.telemetry?.subagent_count || 0) > 0 ? ` · ${v.telemetry.subagent_count} subagents` : ''} · Recurrence ×${v.recurrence_count || 1}</div>
         </div>
         <span class="decision-badge decision-badge--${esc(v.decision)}">${esc(v.decision)}</span>
       </div>
+      ${handoffHtml}
 
       <div class="inspector-verdict-box">
         <div><strong>Governor Verdict:</strong> ${esc(v.verdict_summary)}</div>
@@ -415,8 +478,18 @@
 
   function renderCalibration() {
     const host = $('#proof-list');
+    const brkHost = $('#proof-breakdown');
     const cal = state.calibration;
     if (!host || !cal) return;
+    const b = cal.breakdown;
+    if (brkHost && b) {
+      brkHost.innerHTML = `
+        <div class="proof-stat"><div class="proof-stat-label">Over-Bot Guards</div><div class="proof-stat-val">${b.overbot_guards?.passed ?? 0}/${b.overbot_guards?.total ?? 0}</div></div>
+        <div class="proof-stat"><div class="proof-stat-label">Under-Bot Triggers</div><div class="proof-stat-val">${b.underbot_triggers?.passed ?? 0}/${b.underbot_triggers?.total ?? 0}</div></div>
+        <div class="proof-stat"><div class="proof-stat-label">Muse &amp; Handoff</div><div class="proof-stat-val">${b.muse_and_handoff?.passed ?? 0}/${b.muse_and_handoff?.total ?? 0}</div></div>
+        <div class="proof-stat"><div class="proof-stat-label">FP / FN Rate</div><div class="proof-stat-val">${b.false_positive_rate_pct ?? 0}% / ${b.false_negative_rate_pct ?? 0}%</div></div>
+      `;
+    }
     host.innerHTML = (cal.scenarios || []).map((sc) => `
       <div class="proof-row">
         <div class="proof-top">
@@ -563,15 +636,180 @@
     }
   }
 
+  function fmtEta(mins, turns) {
+    if (mins == null || Number.isNaN(Number(mins))) return 'ETA STABLE';
+    const m = Number(mins);
+    const tPart = turns != null && !Number.isNaN(Number(turns)) ? ` · ~${Math.round(Number(turns))}t` : '';
+    if (m < 1) return `<1m${tPart}`;
+    if (m >= 60) return `ETA ${(m / 60).toFixed(1)}h`;
+    return `ETA ${m.toFixed(m < 10 ? 1 : 0)}m${tPart}`;
+  }
+
+  function renderSparklineSvg(points, rescuePct = 68, { compact = false, runtime = 'agy', urgency = 'HEALTHY' } = {}) {
+    const raw = Array.isArray(points) && points.length ? points : [{ fill_pct: 0 }, { fill_pct: 0 }];
+    const pts = raw.length === 1 ? [raw[0], raw[0]] : raw;
+    const w = compact ? 74 : 220;
+    const h = compact ? 24 : 48;
+    const padX = compact ? 2 : 4;
+    const padY = compact ? 3 : 5;
+    const strokeByUrg = urgency === 'CRITICAL'
+      ? '#ef4444'
+      : (urgency === 'WARNING'
+        ? '#f59e0b'
+        : (runtime === 'muse' ? '#a78bfa' : (runtime === 'hermes' ? '#34d399' : '#d4af37')));
+    const gradId = `spg_${runtime}_${urgency}_${compact ? 'c' : 'f'}_${Math.round(rescuePct)}`;
+    const rescueY = h - padY - (Math.min(100, Math.max(0, Number(rescuePct || 68))) / 100) * (h - padY * 2);
+
+    const coords = pts.map((p, i) => {
+      const pct = typeof p === 'number' ? p : Number(p.fill_pct ?? 0);
+      const x = padX + (i / Math.max(1, pts.length - 1)) * (w - padX * 2);
+      const y = h - padY - (Math.min(100, Math.max(0, pct)) / 100) * (h - padY * 2);
+      return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), compacted: Boolean(p?.compacted) };
+    });
+    const line = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x},${c.y}`).join(' ');
+    const area = `${line} L${coords[coords.length - 1].x},${h - 2} L${coords[0].x},${h - 2} Z`;
+    const last = coords[coords.length - 1];
+    const compactMarks = compact
+      ? ''
+      : coords.filter((c) => c.compacted).map((c) => `<line x1="${c.x}" y1="2" x2="${c.x}" y2="${h - 2}" stroke="#ef4444" stroke-width="1.2" stroke-dasharray="2 2"/>`).join('');
+
+    return `
+      <svg class="${compact ? 'mini-spark-svg' : 'rt-sparkline-svg'}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(runtime.toUpperCase())} context burn sparkline">
+        <defs>
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${strokeByUrg}" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="${strokeByUrg}" stop-opacity="0.02"/>
+          </linearGradient>
+        </defs>
+        <line x1="${padX}" y1="${rescueY.toFixed(1)}" x2="${w - padX}" y2="${rescueY.toFixed(1)}" stroke="#ef4444" stroke-opacity="0.48" stroke-dasharray="3 3" stroke-width="1"/>
+        <path d="${area}" fill="url(#${gradId})"/>
+        <path d="${line}" fill="none" stroke="${strokeByUrg}" stroke-width="${compact ? '1.6' : '2'}" stroke-linecap="round" stroke-linejoin="round"/>
+        ${compactMarks}
+        <circle cx="${last.x}" cy="${last.y}" r="${compact ? '2.2' : '3'}" fill="${strokeByUrg}"/>
+      </svg>
+    `;
+  }
+
+  function renderCompactionTimeline() {
+    const tl = state.timeline;
+    const grid = $('#timeline-runtime-grid');
+    const listEl = $('#timeline-horizon-list');
+    if (!tl || !grid || !listEl) return;
+
+    const rescuePct = Number(tl.rescue_threshold_pct ?? 68);
+    const fleetBurn = Number(tl.fleet_burn_tok_per_min || 0);
+    const soonest = tl.soonest_compaction;
+
+    const burnPill = $('#tl-fleet-burn');
+    if (burnPill) burnPill.textContent = `BURN ${fmtTokens(fleetBurn)} tok/min`;
+    const rescuePill = $('#tl-rescue-gate');
+    if (rescuePill) rescuePill.textContent = `${Math.round(rescuePct)}% RESCUE`;
+    const etaPill = $('#tl-soonest-eta');
+    if (etaPill) {
+      if (soonest) {
+        const urg = String(soonest.urgency || 'HEALTHY').toLowerCase();
+        etaPill.className = `eta-pill eta-pill--${urg}`;
+        etaPill.textContent = soonest.pre_compaction_rescue
+          ? `⚡ RESCUE · ${String(soonest.runtime || '').toUpperCase()} ${Math.round(soonest.fill_pct || 0)}%`
+          : `NEXT ${fmtEta(soonest.est_minutes_to_compaction, soonest.est_turns_to_compaction)}`;
+      } else {
+        etaPill.className = 'eta-pill eta-pill--healthy';
+        etaPill.textContent = 'ETA STABLE';
+      }
+    }
+
+    const cards = Array.isArray(tl.runtimes) ? tl.runtimes : [];
+    grid.innerHTML = cards.map((rc) => {
+      const rt = String(rc.runtime || 'agy');
+      const status = String(rc.status || 'IDLE');
+      const urg = status === 'RESCUE' ? 'CRITICAL' : (status === 'ELEVATED' ? 'WARNING' : 'HEALTHY');
+      const rtTagCls = rt === 'muse' ? 'runtime-tag--muse' : (rt === 'hermes' ? 'runtime-tag--hermes' : 'runtime-tag--agy');
+      const statusCls = status === 'RESCUE' ? 'eta-pill--critical' : (status === 'ELEVATED' ? 'eta-pill--warning' : 'eta-pill--healthy');
+      const sparkPts = (rc.sparkline_points && rc.sparkline_points.length)
+        ? rc.sparkline_points
+        : [{ fill_pct: 0 }, { fill_pct: 0 }];
+      const clickAttr = rc.top_session_id ? `data-timeline-session="${esc(rc.top_session_id)}"` : `data-timeline-runtime="${esc(rt)}"`;
+      return `
+        <button type="button" class="rt-horizon-card rt-horizon-card--${esc(rt)} ${status === 'RESCUE' ? 'rt-horizon-card--critical' : ''}" ${clickAttr}>
+          <div class="rt-horizon-top">
+            <span class="runtime-tag ${rtTagCls}">${esc(rt.toUpperCase())} · ${rc.session_count} WIN${rc.active_count ? ` (${rc.active_count} LIVE)` : ''}</span>
+            <span class="eta-pill ${statusCls}">${status === 'IDLE' ? 'IDLE' : esc(fmtEta(rc.soonest_eta_min, rc.soonest_turns_left))}</span>
+          </div>
+          <div class="rt-horizon-metrics">
+            <span class="rt-horizon-fill">${Math.round(Number(rc.max_fill_pct || 0))}%</span>
+            <span class="rt-horizon-burn">${fmtTokens(rc.burn_tok_per_min)} tok/m${rc.burn_pct_per_min ? ` (${rc.burn_pct_per_min}%/m)` : ''}</span>
+          </div>
+          ${renderSparklineSvg(sparkPts, rescuePct, { compact: false, runtime: rt, urgency: urg })}
+          <div class="rt-horizon-foot">
+            <span class="rt-horizon-session">${rc.top_session_title ? esc(rc.top_session_title) : `No active ${esc(rt.toUpperCase())} windows`}</span>
+            <span>${esc(rc.status)}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    const horizons = (Array.isArray(tl.horizons) ? tl.horizons : []).slice(0, 5);
+    if (!horizons.length) {
+      listEl.innerHTML = '<div class="kpi-sub">No compaction horizons queued. Run a scan or simulate a session in Lab.</div>';
+      return;
+    }
+    listEl.innerHTML = horizons.map((h) => {
+      const urg = String(h.urgency || 'HEALTHY');
+      const urgCls = urg === 'CRITICAL' ? 'eta-pill--critical' : (urg === 'WARNING' ? 'eta-pill--warning' : 'eta-pill--healthy');
+      const rt = String(h.runtime || 'agy');
+      const rtCls = rt === 'muse' ? 'runtime-tag--muse' : (rt === 'hermes' ? 'runtime-tag--hermes' : 'runtime-tag--agy');
+      const hoBadge = (h.handoff_runtimes && h.handoff_runtimes.length >= 2)
+        ? `<span class="runtime-tag runtime-tag--handoff">${esc(h.handoff_runtimes.map((r) => r.toUpperCase()).join('↔'))}</span>`
+        : '';
+      return `
+        <button type="button" class="horizon-row" data-timeline-session="${esc(h.session_id)}">
+          <div class="horizon-row-main">
+            <div class="horizon-row-title">
+              <span class="runtime-tag ${rtCls}">${esc(rt)}</span>
+              ${hoBadge}
+              <span class="horizon-row-title-text">${esc(h.title || h.session_id)}</span>
+            </div>
+            <div class="horizon-row-sub">
+              ${Math.round(Number(h.fill_pct || 0))}% fill (${fmtTokens(h.current_tokens)}/${fmtTokens(h.compaction_ceiling)}) ·
+              ${fmtTokens(h.velocity_per_min)} tok/min${h.compaction_count ? ` · ${h.compaction_count}×C` : ''}
+            </div>
+          </div>
+          <div class="horizon-row-stats">
+            ${renderSparklineSvg(h.sparkline_points || h.sparkline, rescuePct, { compact: true, runtime: rt, urgency: urg })}
+            <span class="eta-pill ${urgCls}">${h.pre_compaction_rescue ? `⚡ RESCUE ${Math.round(h.fill_pct)}%` : esc(fmtEta(h.est_minutes_to_compaction, h.est_turns_to_compaction))}</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  async function refreshTimeline(force = false) {
+    const tl = await api(`/api/timeline${force ? '?refresh=1' : ''}`);
+    if (tl && tl.ok) {
+      state.timeline = tl;
+      renderCompactionTimeline();
+    }
+  }
+
   async function refreshAll(force = false) {
-    const ov = await api(`/api/overview${force ? '?refresh=1' : ''}`);
+    const [ov, tl] = await Promise.all([
+      api(`/api/overview${force ? '?refresh=1' : ''}`),
+      api(`/api/timeline${force ? '?refresh=1' : ''}`),
+    ]);
     if (ov && ov.ok) {
       state.overview = ov;
+      if (!state.simPolicyTouched && ov.policy) {
+        syncSimPolicyOverridesFromLive(ov.policy);
+      }
       renderKpis();
       renderSessionList();
       renderInspector();
       renderFleetAndArchetypes();
       renderPolicyAndLedger();
+    }
+    if (tl && tl.ok) {
+      state.timeline = tl;
+      renderCompactionTimeline();
     }
   }
 
@@ -584,26 +822,133 @@
     }
   }
 
+  function syncSimPolicyOverridesFromLive(pol) {
+    if (!pol) return;
+    const sp = Math.round(Number(pol.spawn_threshold ?? 0.70) * 100);
+    const rc = Math.round(Number(pol.pre_compaction_fill ?? 0.68) * 100);
+    if ($('#sim-ov-spawn')) $('#sim-ov-spawn').value = String(sp);
+    if ($('#sim-ov-rescue')) $('#sim-ov-rescue').value = String(rc);
+    if ($('#sim-recent-spawns')) $('#sim-recent-spawns').value = '0';
+    syncSimLabels();
+  }
+
+  function renderSimulatorBreakdown(sim) {
+    const st = sim.schmitt_trigger || {};
+    const axes = Array.isArray(sim.axis_breakdown) ? sim.axis_breakdown : [];
+    const boosts = Array.isArray(sim.boosts) ? sim.boosts : [];
+    const reasoning = Array.isArray(sim.decision_reasoning) ? sim.decision_reasoning : [];
+    const margin = Number(st.margin_to_spawn ?? 0);
+    const marginTxt = `${margin >= 0 ? '+' : ''}${margin.toFixed(3)} vs spawn gate`;
+
+    const axisRows = axes.map((a) => {
+      const pct = Math.round(Number(a.score || 0) * 100);
+      const wtLabel = a.gate_role === 'dedupe_shield'
+        ? 'GATE'
+        : `×${Number(a.weight || 0).toFixed(2)} = +${Number(a.weighted_contribution || 0).toFixed(3)}`;
+      return `
+        <div class="sim-axis-row">
+          <span class="sim-axis-code">${esc(a.code)}</span>
+          <div class="sim-axis-info">
+            <div class="sim-axis-title">${esc(a.label)}</div>
+            <div class="axis-track"><div class="axis-fill" style="width:${pct}%"></div></div>
+            <div class="sim-axis-explain">${esc(a.explanation)}</div>
+          </div>
+          <div class="sim-axis-nums">
+            <strong>${Number(a.score || 0).toFixed(2)}</strong>
+            <span>${esc(wtLabel)}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const boostChips = boosts.map((b) => `
+      <span class="sim-boost-chip ${b.active ? 'sim-boost-chip--on' : ''}">
+        ${esc(b.label)}: ${b.active ? `+${Number(b.delta || 0).toFixed(2)}` : 'OFF'}
+      </span>
+    `).join('');
+
+    const reasonItems = reasoning.map((r) => `<li>${esc(r)}</li>`).join('');
+
+    return `
+      <div class="sim-schmitt-card">
+        <div class="sim-schmitt-head">
+          <div>
+            <div class="eyebrow">5-AXIS SCHMITT-TRIGGER TRACE · ${esc(st.hysteresis_zone || 'EVALUATED')}</div>
+            <div class="kpi-sub">Dwell ${st.dwell_ticks ?? 0}/${st.min_dwell_ticks ?? 2} · ${esc(marginTxt)} · Hourly budget ${st.recent_spawns_in_hour ?? 0}/${st.max_spawns_per_hour ?? 4}</div>
+          </div>
+          <span class="sim-transition-pill">${esc(st.prev_state || 'HOLD_OBSERVE')} → ${esc(st.next_state || 'HOLD_OBSERVE')}</span>
+        </div>
+
+        <div class="sim-formula-bar">
+          0.34·G + 0.30·D + 0.21·W + 0.15·F = <strong>${Number(st.base_weighted_score || 0).toFixed(3)}</strong>
+          → Final Composite <strong>${Number(st.composite_score || 0).toFixed(3)}</strong>
+          (Release ${Number(st.release_threshold || 0.38).toFixed(2)} · Incubate ${Number(st.incubate_threshold || 0.46).toFixed(2)} · Spawn ${Number(st.spawn_threshold || 0.70).toFixed(2)})
+        </div>
+
+        <div class="sim-axis-table">${axisRows}</div>
+
+        <div class="sim-boost-row">${boostChips}</div>
+
+        <div>
+          <div class="eyebrow" style="margin-bottom:5px;">DECISION REASONING</div>
+          <ol class="sim-reasoning-list">${reasonItems}</ol>
+        </div>
+      </div>
+    `;
+  }
+
   async function runSimulator() {
     const prompt = ($('#sim-prompt')?.value || '').trim();
+    const runtime = $('#sim-runtime')?.value || 'agy';
+    const prevDecision = $('#sim-prev-state')?.value || 'HOLD_OBSERVE';
+    const handoffOn = Boolean($('#sim-handoff')?.checked);
+    const isSubagent = Boolean($('#sim-subagent')?.checked);
+    const isCompacted = Boolean($('#sim-compacted')?.checked);
+    const useLiveBots = $('#sim-live-bots') ? Boolean($('#sim-live-bots').checked) : true;
     const fill = Number($('#sim-fill')?.value || 38) / 100;
     const turns = Number($('#sim-turns')?.value || 5);
     const muts = Number($('#sim-muts')?.value || 4);
     const errs = Number($('#sim-errs')?.value || 1);
+    const dwell = Number($('#sim-dwell')?.value ?? 2);
+    const recurrence = Number($('#sim-recurrence')?.value ?? 1);
+    const recentSpawns = Number($('#sim-recent-spawns')?.value ?? 0);
 
+    const modelByRuntime = {
+      agy: 'gemini-4-neon-high',
+      hermes: 'gemini-3.8-flash-high',
+      muse: 'muse-spark-1.3',
+    };
     const payload = {
-      session_id: 'sim:interactive-lab',
+      session_id: `${runtime}:interactive-lab`,
+      runtime,
+      model: modelByRuntime[runtime] || 'gemini-4-neon-high',
       title: prompt.slice(0, 72) || 'Interactive Simulation',
       prompt,
       context_fill_ratio: fill,
       turn_count: turns,
       mutation_count: muts,
       error_count: errs,
+      dwell_ticks: dwell,
+      recurrence_count: recurrence,
+      compaction_count: isCompacted ? 1 : 0,
+      prev_decision: prevDecision,
+      is_subagent: isSubagent,
+      parent_session_id: isSubagent ? 'agy:sim-parent-001' : '',
+      recent_spawns_in_hour: recentSpawns,
       duration_min: Math.max(1, turns * 2.5),
-      use_live_bots: true,
+      use_live_bots: useLiveBots,
     };
+    if (handoffOn) {
+      payload.cross_agent_runtimes = runtime === 'muse' ? ['agy', 'muse'] : [runtime, 'muse'];
+    }
+    if (state.simPolicyTouched) {
+      payload.policy_overrides = {
+        spawn_threshold: Number($('#sim-ov-spawn')?.value || 70) / 100,
+        pre_compaction_fill: Number($('#sim-ov-rescue')?.value || 68) / 100,
+      };
+    }
 
-    const res = await api('/api/evaluate', { method: 'POST', body: payload });
+    const res = await api('/api/simulate/session', { method: 'POST', body: payload });
     if (res && res.ok && res.verdict) {
       const badge = $('#sim-decision-badge');
       if (badge) {
@@ -611,34 +956,53 @@
         badge.className = `decision-badge decision-badge--${res.verdict.decision}`;
       }
       const host = $('#sim-result');
-      if (host) host.innerHTML = renderVerdictMarkup(res.verdict, { interactive: false });
+      if (host) {
+        host.innerHTML = renderSimulatorBreakdown(res) + renderVerdictMarkup(res.verdict, { interactive: false });
+      }
     }
   }
 
   function applySimPreset(kind) {
     const presets = {
-      qa: { prompt: 'How do I format an ISO timestamp in Python?', fill: 3, turns: 1, muts: 0, errs: 0 },
-      sweep: { prompt: 'Check ports across ~/NullAITech/zoth-bot-os ~/NullAITech/war-of-zoth ~/NullAITech/city-desk ~/NullAITech/zoth-studio-v2 ~/NullAITech/agent-mock-twin', fill: 44, turns: 4, muts: 0, errs: 0 },
-      family: { prompt: 'Ship checkout & pantry updates across ~/NullAITech/hermes-laboratory/hatch, ~/NullAITech/hatchvb-api, and ~/NullAITech/hatch-admin for hatchvb.com', fill: 48, turns: 5, muts: 6, errs: 2 },
-      sprint: { prompt: 'Build Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks', fill: 38, turns: 6, muts: 6, errs: 2 },
-      cliff: { prompt: 'Harden JWT firewall and YARA sandbox allowlists in ~/NullAITech/orbital-sentinel before context compaction', fill: 78, turns: 3, muts: 3, errs: 2 },
+      qa: { prompt: 'How do I format an ISO timestamp in Python?', runtime: 'hermes', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 3, turns: 1, muts: 0, errs: 0, dwell: 1, rec: 1 },
+      sweep: { prompt: 'Check ports across ~/NullAITech/zoth-bot-os ~/NullAITech/war-of-zoth ~/NullAITech/city-desk ~/NullAITech/zoth-studio-v2 ~/NullAITech/agent-mock-twin', runtime: 'agy', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 44, turns: 4, muts: 0, errs: 0, dwell: 2, rec: 1 },
+      subagent: { prompt: 'Refactor auth routes in ~/NullAITech/hatchvb-api and run pytest', runtime: 'agy', prev: 'HOLD_OBSERVE', handoff: false, subagent: true, compacted: false, fill: 48, turns: 4, muts: 4, errs: 1, dwell: 2, rec: 1 },
+      family: { prompt: 'Ship checkout & pantry updates across ~/NullAITech/hermes-laboratory/hatch, ~/NullAITech/hatchvb-api, and ~/NullAITech/hatch-admin for hatchvb.com', runtime: 'agy', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 48, turns: 5, muts: 6, errs: 2, dwell: 2, rec: 1 },
+      muse: { prompt: 'Compile Unity Meta Quest OpenXR haptics and combat AI in ~/NullAITech/emberfall-vr with zero compiler errors', runtime: 'muse', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 60, turns: 5, muts: 5, errs: 2, dwell: 2, rec: 1 },
+      handoff: { prompt: 'Harden systemd socket and Tailscale allowlist in ~/NullAITech/zoth-relay-mesh with pytest verification', runtime: 'muse', prev: 'HOLD_OBSERVE', handoff: true, subagent: false, compacted: false, fill: 34, turns: 3, muts: 2, errs: 1, dwell: 2, rec: 1 },
+      sprint: { prompt: 'Build Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks', runtime: 'agy', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 38, turns: 6, muts: 6, errs: 2, dwell: 2, rec: 1 },
+      cliff: { prompt: 'Harden JWT firewall and YARA sandbox allowlists in ~/NullAITech/orbital-sentinel before context compaction', runtime: 'agy', prev: 'HOLD_OBSERVE', handoff: false, subagent: false, compacted: false, fill: 78, turns: 3, muts: 3, errs: 2, dwell: 1, rec: 1 },
+      hysteresis: { prompt: 'Inspect README and config layout in ~/NullAITech/pulse-grid-monitor', runtime: 'hermes', prev: 'INCUBATING', handoff: false, subagent: false, compacted: false, fill: 10, turns: 2, muts: 0, errs: 0, dwell: 1, rec: 1 },
     };
     const p = presets[kind];
     if (!p) return;
     $('#sim-prompt').value = p.prompt;
+    if ($('#sim-runtime')) $('#sim-runtime').value = p.runtime || 'agy';
+    if ($('#sim-prev-state')) $('#sim-prev-state').value = p.prev || 'HOLD_OBSERVE';
+    if ($('#sim-handoff')) $('#sim-handoff').checked = Boolean(p.handoff);
+    if ($('#sim-subagent')) $('#sim-subagent').checked = Boolean(p.subagent);
+    if ($('#sim-compacted')) $('#sim-compacted').checked = Boolean(p.compacted);
     $('#sim-fill').value = p.fill;
     $('#sim-turns').value = p.turns;
     $('#sim-muts').value = p.muts;
     $('#sim-errs').value = p.errs;
+    if ($('#sim-dwell')) $('#sim-dwell').value = p.dwell ?? 2;
+    if ($('#sim-recurrence')) $('#sim-recurrence').value = p.rec ?? 1;
     syncSimLabels();
     runSimulator();
   }
 
   function syncSimLabels() {
+    const plur = (n, s, p) => `${n} ${Number(n) === 1 ? s : p}`;
     if ($('#sim-fill-val')) $('#sim-fill-val').textContent = `${$('#sim-fill').value}%`;
-    if ($('#sim-turns-val')) $('#sim-turns-val').textContent = `${$('#sim-turns').value} turns`;
-    if ($('#sim-muts-val')) $('#sim-muts-val').textContent = `${$('#sim-muts').value} writes`;
-    if ($('#sim-errs-val')) $('#sim-errs-val').textContent = `${$('#sim-errs').value} errors`;
+    if ($('#sim-turns-val')) $('#sim-turns-val').textContent = plur($('#sim-turns').value, 'turn', 'turns');
+    if ($('#sim-muts-val')) $('#sim-muts-val').textContent = plur($('#sim-muts').value, 'write', 'writes');
+    if ($('#sim-errs-val')) $('#sim-errs-val').textContent = plur($('#sim-errs').value, 'error', 'errors');
+    if ($('#sim-dwell-val')) $('#sim-dwell-val').textContent = plur($('#sim-dwell').value, 'tick', 'ticks');
+    if ($('#sim-recurrence-val')) $('#sim-recurrence-val').textContent = `${$('#sim-recurrence').value}× ${Number($('#sim-recurrence').value) === 1 ? 'session' : 'sessions'}`;
+    if ($('#sim-ov-spawn-val')) $('#sim-ov-spawn-val').textContent = (Number($('#sim-ov-spawn').value) / 100).toFixed(2);
+    if ($('#sim-ov-rescue-val')) $('#sim-ov-rescue-val').textContent = `${$('#sim-ov-rescue').value}%`;
+    if ($('#sim-recent-spawns-val')) $('#sim-recent-spawns-val').textContent = `${$('#sim-recent-spawns').value} / hr`;
   }
 
   function switchTab(target) {
@@ -676,8 +1040,40 @@
     });
 
     $('#btn-scan-now')?.addEventListener('click', async () => {
-      toast('Scanning live AGY & Hermes context windows…');
+      toast('Scanning live AGY, Hermes & Meta Muse Code windows…');
       await refreshAll(true);
+    });
+
+    $('#handoff-strip')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-select-handoff-session]');
+      if (!btn) return;
+      state.filter = 'all';
+      $$('.filter-pill').forEach((b) => b.classList.toggle('is-active', b.dataset.filter === 'all'));
+      state.selectedSessionId = btn.dataset.selectHandoffSession;
+      state.editingBlueprint = false;
+      renderSessionList();
+      renderInspector();
+    });
+
+    $('#compaction-timeline-card')?.addEventListener('click', (e) => {
+      const sessBtn = e.target.closest('[data-timeline-session]');
+      if (sessBtn) {
+        state.filter = 'all';
+        $$('.filter-pill').forEach((b) => b.classList.toggle('is-active', b.dataset.filter === 'all'));
+        state.selectedSessionId = sessBtn.dataset.timelineSession;
+        state.editingBlueprint = false;
+        renderSessionList();
+        renderInspector();
+        $('#inspector-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+      const rtBtn = e.target.closest('[data-timeline-runtime]');
+      if (rtBtn) {
+        state.filter = rtBtn.dataset.timelineRuntime;
+        $$('.filter-pill').forEach((b) => b.classList.toggle('is-active', b.dataset.filter === state.filter));
+        renderSessionList();
+        renderInspector();
+      }
     });
 
     $('#btn-theme-toggle')?.addEventListener('click', () => {
@@ -770,11 +1166,27 @@
       toast(`Proof suite: ${state.calibration?.passed}/${state.calibration?.total} passed`);
     });
 
-    ['#sim-fill', '#sim-turns', '#sim-muts', '#sim-errs'].forEach((id) => {
+    ['#sim-fill', '#sim-turns', '#sim-muts', '#sim-errs', '#sim-dwell', '#sim-recurrence'].forEach((id) => {
       $(id)?.addEventListener('input', () => {
         syncSimLabels();
         runSimulator();
       });
+    });
+    ['#sim-ov-spawn', '#sim-ov-rescue', '#sim-recent-spawns'].forEach((id) => {
+      $(id)?.addEventListener('input', () => {
+        state.simPolicyTouched = true;
+        syncSimLabels();
+        runSimulator();
+      });
+    });
+    $('#btn-sim-reset-overrides')?.addEventListener('click', () => {
+      state.simPolicyTouched = false;
+      syncSimPolicyOverridesFromLive(state.overview?.policy || { spawn_threshold: 0.70, pre_compaction_fill: 0.68 });
+      runSimulator();
+      toast('What-If overrides synced to live policy');
+    });
+    ['#sim-runtime', '#sim-prev-state', '#sim-handoff', '#sim-subagent', '#sim-compacted', '#sim-live-bots'].forEach((id) => {
+      $(id)?.addEventListener('change', () => runSimulator());
     });
     $('#sim-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -883,6 +1295,12 @@
     applyTheme(state.theme);
     bindEvents();
     syncSimLabels();
+    try {
+      const qsTab = new URLSearchParams(window.location.search).get('tab');
+      if (['radar', 'lab', 'fleet', 'policy'].includes(qsTab)) {
+        switchTab(qsTab);
+      }
+    } catch {}
     await Promise.all([refreshAll(false), refreshCalibration()]);
     await runSimulator();
     connectSse();

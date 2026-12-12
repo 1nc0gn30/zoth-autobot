@@ -1,0 +1,348 @@
+#!/opt/zothos-ai-env/bin/python3
+"""
+Zoth AutoBot v2.2.0 — Python CLI (HTTP daemon client + offline --local mode).
+
+Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
+handoffs, rolling Compaction Horizon timelines, interactive Live Governor
+simulations, calibration proofs, fleet hygiene, policy updates, forging, and
+blueprint export from either the live :8192 daemon or directly offline (--local).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+import bridge
+import governor
+import lifecycle
+import mcp_server
+import server as autobot_server
+
+
+def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{base_url.rstrip('/')}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+    except urllib.error.URLError as exc:
+        return 0, json.dumps(
+            {
+                "ok": False,
+                "error": "daemon_unreachable",
+                "url": base_url,
+                "detail": str(exc.reason or exc),
+                "hint": "Pass --local for offline execution or start the daemon via 'zoth-autobot serve'.",
+            },
+            indent=2,
+        )
+
+
+def _hoist_global_flags(argv: list[str]) -> list[str]:
+    """Allow --local, --json, and --url to appear before or after the subcommand."""
+    front: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in {"--local", "--json"}:
+            front.append(tok)
+            i += 1
+        elif tok == "--url" and i + 1 < len(argv):
+            front.extend([tok, argv[i + 1]])
+            i += 2
+        elif tok.startswith("--url="):
+            front.append(tok)
+            i += 1
+        else:
+            rest.append(tok)
+            i += 1
+    return front + rest
+
+
+def _build_sim_payload(args: argparse.Namespace) -> dict[str, Any]:
+    raw_fill = float(args.fill)
+    fill_ratio = raw_fill / 100.0 if raw_fill > 1.0 else raw_fill
+    payload: dict[str, Any] = {
+        "prompt": args.prompt,
+        "runtime": args.runtime,
+        "context_fill_ratio": max(0.0, min(1.0, fill_ratio)),
+        "turn_count": int(args.turns),
+        "mutation_count": int(args.mutations),
+        "error_count": int(args.errors),
+        "dwell_ticks": int(args.dwell),
+        "recurrence_count": int(args.recurrence),
+        "compaction_count": int(args.compactions),
+        "prev_decision": args.prev_decision,
+        "is_subagent": bool(args.subagent),
+        "explicit_bot_request": bool(args.explicit_request),
+        "recent_spawns_in_hour": int(args.recent_spawns),
+        "use_live_bots": not bool(args.no_live_bots),
+    }
+    if args.handoff:
+        payload["cross_agent_runtimes"] = ["agy", "muse"] if args.runtime == "muse" else [args.runtime, "muse"]
+    overrides: dict[str, Any] = {}
+    if args.spawn_threshold is not None:
+        overrides["spawn_threshold"] = float(args.spawn_threshold)
+    if args.rescue_fill is not None:
+        rf = float(args.rescue_fill)
+        overrides["pre_compaction_fill"] = rf / 100.0 if rf > 1.0 else rf
+    if overrides:
+        payload["policy_overrides"] = overrides
+    return payload
+
+
+def run_cli(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    norm_argv = _hoist_global_flags(raw_argv)
+
+    parser = argparse.ArgumentParser(
+        prog="zoth-autobot",
+        description=f"Zoth AutoBot v{autobot_server.VERSION} — AGY, Hermes & Meta Muse Code Context-Window Governor CLI",
+    )
+    parser.add_argument(
+        "--url",
+        default=f"http://{os.environ.get('ZOTH_AUTOBOT_HOST', '127.0.0.1')}:{os.environ.get('ZOTH_AUTOBOT_PORT', '8192')}",
+        help="Governor daemon base URL",
+    )
+    parser.add_argument("--local", action="store_true", help="Run directly in-process without contacting HTTP daemon")
+    parser.add_argument("--json", action="store_true", help="Output JSON (default; kept for backwards compatibility)")
+
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("status", help="Query governor daemon health")
+
+    p_scan = sub.add_parser("scan", aliases=["sessions"], help="Scan & evaluate live AGY, Hermes & Muse sessions")
+    p_scan.add_argument("--runtime", choices=["all", "agy", "hermes", "muse"], default="all")
+
+    sub.add_parser("handoffs", help="List active cross-agent handoff clusters (AGY <-> Hermes <-> Muse)")
+
+    p_cont = sub.add_parser("continuity", help="Recall Chronicle Vault (:8161) open loops & breakage warnings for a project")
+    p_cont.add_argument("query", nargs="?", default="", help="Project name, repo slug, or search query")
+    p_cont.add_argument("--project", default="", help="Optional exact Chronicle Vault project slug")
+    p_cont.add_argument("--refresh", action="store_true", help="Bypass TTL cache")
+
+    p_tl = sub.add_parser("timeline", help="Inspect rolling Compaction Horizon Timeline & Burn-Rate across runtimes")
+    p_tl.add_argument("--runtime", choices=["all", "agy", "hermes", "muse"], default="all")
+    p_tl.add_argument("--limit", type=int, default=24)
+    p_tl.add_argument("--include-subagents", action="store_true")
+
+    p_sim = sub.add_parser("simulate", help="Run an interactive What-If session profile through the 5-axis Governor")
+    p_sim.add_argument(
+        "--prompt",
+        default="Upgrade Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks",
+        help="Simulated prompt / transcript excerpt",
+    )
+    p_sim.add_argument("--runtime", choices=["agy", "hermes", "muse"], default="agy")
+    p_sim.add_argument("--fill", type=float, default=0.38, help="Context fill ratio (0.0-1.0) or percentage (2-100)")
+    p_sim.add_argument("--turns", type=int, default=5)
+    p_sim.add_argument("--mutations", type=int, default=4)
+    p_sim.add_argument("--errors", type=int, default=1)
+    p_sim.add_argument("--dwell", type=int, default=2)
+    p_sim.add_argument("--recurrence", type=int, default=1)
+    p_sim.add_argument("--compactions", type=int, default=0)
+    p_sim.add_argument("--prev-decision", choices=["HOLD_OBSERVE", "INCUBATING", "FORGE_BOT"], default="HOLD_OBSERVE")
+    p_sim.add_argument("--handoff", action="store_true", help="Simulate cross-agent handoff (AGY <-> Muse)")
+    p_sim.add_argument("--subagent", action="store_true", help="Simulate worker subagent session")
+    p_sim.add_argument("--explicit-request", action="store_true", help="Simulate explicit user bot creation request")
+    p_sim.add_argument("--recent-spawns", type=int, default=0, help="Simulate prior auto-spawns in the last hour")
+    p_sim.add_argument("--spawn-threshold", type=float, default=None, help="What-If override for spawn_threshold")
+    p_sim.add_argument("--rescue-fill", type=float, default=None, help="What-If override for pre_compaction_fill")
+    p_sim.add_argument("--no-live-bots", action="store_true", help="Ignore existing fleet bots during simulation")
+
+    sub.add_parser("overview", help="Full governor overview snapshot")
+    sub.add_parser("calibration", aliases=["prove"], help="Run 9-scenario Over-Bot / Under-Bot / Muse / Handoff proof suite")
+    sub.add_parser("audit", help="Run bot fleet hygiene & duplicate audit")
+    sub.add_parser("bots", help="List unified bots")
+    sub.add_parser("ledger", help="Show decision & calibration audit ledger")
+
+    p_pol = sub.add_parser("policy", help="Show or switch governor operating mode")
+    p_pol.add_argument("mode", nargs="?", choices=["observe", "copilot", "autonomous"])
+
+    p_forge = sub.add_parser("forge", help="Forge or evolve a bot from a session_id")
+    p_forge.add_argument("session_id")
+
+    p_exp = sub.add_parser("export", help="Export blueprint for a session")
+    p_exp.add_argument("session_id")
+    p_exp.add_argument("format", nargs="?", choices=["md", "json"], default="md")
+
+    sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
+
+    args = parser.parse_args(norm_argv)
+    cmd = args.command or "status"
+    if cmd == "sessions":
+        cmd = "scan"
+    elif cmd == "prove":
+        cmd = "calibration"
+
+    if cmd == "mcp":
+        mcp_server.main()
+        return 0
+
+    if args.local:
+        state = bridge.load_state()
+        pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+        if cmd == "status":
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "service": "zoth-autobot",
+                        "version": autobot_server.VERSION,
+                        "mode": pol.mode,
+                        "spawn_threshold": pol.spawn_threshold,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        if cmd == "calibration":
+            print(json.dumps(governor.run_calibration_suite(policy=pol), indent=2))
+            return 0
+        if cmd == "audit":
+            print(json.dumps(lifecycle.audit_fleet_hygiene(bridge.get_unified_bots()["bots"]), indent=2))
+            return 0
+        if cmd == "bots":
+            print(json.dumps(bridge.get_unified_bots(), indent=2))
+            return 0
+        if cmd == "ledger":
+            entries = bridge.read_ledger(limit=40)
+            print(json.dumps({"ok": True, "count": len(entries), "entries": entries}, indent=2))
+            return 0
+        if cmd == "policy":
+            if args.mode:
+                state["policy"] = governor.GovernorPolicy.from_dict({**state["policy"], "mode": args.mode}).to_dict()
+                bridge.save_state(state)
+            print(json.dumps({"ok": True, "policy": state["policy"]}, indent=2))
+            return 0
+        if cmd == "simulate":
+            sim_payload = _build_sim_payload(args)
+            existing = [] if args.no_live_bots else bridge.get_unified_bots()["bots"]
+            res = governor.simulate_session_profile(sim_payload, existing_bots=existing, base_policy=pol)
+            print(json.dumps(res, indent=2))
+            return 0
+        if cmd == "continuity":
+            res = bridge.fetch_vault_continuity(args.query, project=args.project, force=bool(args.refresh))
+            print(json.dumps(res, indent=2))
+            return 0
+        if cmd == "timeline":
+            eng = autobot_server.AutoBotEngine()
+            tl = eng.build_timeline(
+                force_refresh=True,
+                runtime=args.runtime,
+                limit=args.limit,
+                include_subagents=bool(args.include_subagents),
+            )
+            print(json.dumps(tl, indent=2))
+            return 0
+        if cmd in {"scan", "handoffs", "overview"}:
+            eng = autobot_server.AutoBotEngine()
+            ov = eng.build_overview(force_refresh=True)
+            if cmd == "overview":
+                print(json.dumps(ov, indent=2))
+            elif cmd == "handoffs":
+                print(json.dumps({"ok": True, "count": len(ov["handoffs"]), "handoffs": ov["handoffs"]}, indent=2))
+            else:
+                sessions = ov["sessions"]
+                if args.runtime != "all":
+                    sessions = [s for s in sessions if s.get("runtime") == args.runtime]
+                print(
+                    json.dumps(
+                        {"ok": True, "count": len(sessions), "runtime_filter": args.runtime, "sessions": sessions},
+                        indent=2,
+                    )
+                )
+            return 0
+        if cmd == "forge":
+            eng = autobot_server.AutoBotEngine()
+            verdict = eng.get_session(args.session_id)
+            if not verdict or not verdict.get("blueprint"):
+                print(json.dumps({"ok": False, "error": "blueprint_not_found", "session_id": args.session_id}))
+                return 1
+            res = bridge.forge_or_evolve_bot(
+                verdict["blueprint"], session_id=args.session_id, sync_to_bot_os=pol.sync_to_bot_os
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+        if cmd == "export":
+            eng = autobot_server.AutoBotEngine()
+            verdict = eng.get_session(args.session_id)
+            bp = verdict.get("blueprint") if verdict else None
+            if not bp:
+                print(json.dumps({"ok": False, "error": "blueprint_not_found", "session_id": args.session_id}))
+                return 1
+            print(json.dumps({"ok": True, "session_id": args.session_id, "blueprint": bp}, indent=2))
+            return 0
+
+    # HTTP daemon client mode
+    if cmd == "status":
+        code, text = _http_call(args.url, "/health")
+    elif cmd == "scan":
+        q = f"?refresh=1&runtime={urllib.parse.quote(args.runtime)}" if args.runtime != "all" else "?refresh=1"
+        code, text = _http_call(args.url, f"/api/sessions{q}")
+    elif cmd == "handoffs":
+        code, text = _http_call(args.url, "/api/handoffs?refresh=1")
+    elif cmd == "continuity":
+        params = {}
+        if args.query:
+            params["q"] = args.query
+        if args.project:
+            params["project"] = args.project
+        if args.refresh:
+            params["refresh"] = "1"
+        qs_part = f"?{urllib.parse.urlencode(params)}" if params else ""
+        code, text = _http_call(args.url, f"/api/continuity/project{qs_part}")
+    elif cmd == "timeline":
+        params = [f"runtime={urllib.parse.quote(args.runtime)}", f"limit={int(args.limit)}"]
+        if args.include_subagents:
+            params.append("include_subagents=1")
+        code, text = _http_call(args.url, f"/api/timeline?{'&'.join(params)}")
+    elif cmd == "simulate":
+        code, text = _http_call(args.url, "/api/simulate/session", method="POST", body=_build_sim_payload(args))
+    elif cmd == "overview":
+        code, text = _http_call(args.url, "/api/overview?refresh=1")
+    elif cmd == "calibration":
+        code, text = _http_call(args.url, "/api/calibration")
+    elif cmd == "audit":
+        code, text = _http_call(args.url, "/api/fleet/audit")
+    elif cmd == "bots":
+        code, text = _http_call(args.url, "/api/bots")
+    elif cmd == "ledger":
+        code, text = _http_call(args.url, "/api/ledger")
+    elif cmd == "policy":
+        if args.mode:
+            code, text = _http_call(args.url, "/api/policy", method="POST", body={"mode": args.mode})
+        else:
+            code, text = _http_call(args.url, "/api/policy")
+    elif cmd == "forge":
+        code, text = _http_call(args.url, "/api/forge", method="POST", body={"session_id": args.session_id})
+    elif cmd == "export":
+        code, text = _http_call(
+            args.url, f"/api/export/blueprint/{urllib.parse.quote(args.session_id)}?format={args.format}"
+        )
+    else:
+        parser.print_help()
+        return 0
+
+    print(text)
+    return 0 if 200 <= code < 300 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli())

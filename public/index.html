@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Zoth AutoBot · Context-Window Autonomous Bot Governor</title>
-  <meta name="description" content="Monitors live AI agent context windows (AGY and Hermes) with a 5-axis Shannon focus and hysteresis governor that forges or evolves specialist bots at the exact optimal moment—never over-botting, never under-botting.">
+  <meta name="description" content="Monitors live AI agent context windows (AGY, Hermes, and Meta Muse Code) with a 5-axis Shannon focus, rolling compaction horizon timeline, live What-If simulator, cross-agent handoff, and hysteresis governor that forges or evolves specialist bots at the exact optimal moment.">
   <meta property="og:title" content="Zoth AutoBot · Context-Window Autonomous Bot Governor">
-  <meta property="og:description" content="5-Axis Equilibrium Governor for Antigravity (AGY) & Hermes context windows. Zero over-botting, zero under-botting, dynamic archetype synthesis, and Zoth Bot OS sync.">
+  <meta property="og:description" content="5-Axis Equilibrium Governor, Compaction Horizon Timeline, and Live What-If Simulator for Antigravity (AGY), Hermes &amp; Meta Muse Code context windows.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
   <meta property="og:image" content="https://zoth.nullai.tech/og-zoth-studio.png">
@@ -29,7 +29,7 @@
         "url": "https://zoth.nullai.tech/tools/zoth-autobot",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "2.0.0",
+        "softwareVersion": "2.3.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -49,7 +49,7 @@
             "name": "How does Zoth AutoBot prevent over-botting and under-botting?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "It evaluates running AI agent sessions across 5 quantitative axes—Shannon Entity Focus Concentration, Sustained Mutation Depth, Context-Window Compaction Pressure, Stack Specialization Gain, and Existing-Bot Deduplication—gated by a Schmitt-Trigger hysteresis dwell loop, hourly spawn budget, and a pre-compaction rescue trigger at 68% effective context occupancy."
+              "text": "It evaluates running AI agent sessions across 5 quantitative axes—Shannon Entity Focus Concentration, Sustained Mutation Depth, Context-Window Compaction Pressure, Stack Specialization Gain, and Existing-Bot Deduplication—gated by a Schmitt-Trigger hysteresis dwell loop, hourly spawn budget, cross-agent handoff continuity, and a pre-compaction rescue trigger at 68% effective context occupancy."
             }
           },
           {
@@ -57,7 +57,7 @@
             "name": "Does Zoth AutoBot send transcripts to external servers?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Zoth AutoBot runs 100% locally on loopback port 8192, reading Antigravity transcripts and Hermes SQLite sessions read-only and syncing forged bots directly to local Zoth Bot OS (:8190)."
+              "text": "No. Zoth AutoBot runs 100% locally on loopback port 8192, reading Antigravity transcripts, Hermes SQLite sessions, and Meta Muse Code session JSONL files read-only and syncing forged bots directly to local Zoth Bot OS (:8190)."
             }
           },
           {
@@ -81,8 +81,8 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <div class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.0.0</span></div>
-            <div class="brand-sub">CONTEXT-WINDOW EQUILIBRIUM GOVERNOR · :8192</div>
+            <div class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.3.0</span></div>
+            <div class="brand-sub">AGY · HERMES · MUSE EQUILIBRIUM GOVERNOR · :8192</div>
           </div>
         </div>
 
@@ -117,7 +117,7 @@
         <article class="kpi-card">
           <div class="eyebrow">MONITORED WINDOWS</div>
           <div class="kpi-value" id="kpi-sessions">—</div>
-          <div class="kpi-sub" id="kpi-sessions-sub">AGY + Hermes live scan</div>
+          <div class="kpi-sub" id="kpi-sessions-sub">AGY + Hermes + Muse live scan</div>
         </article>
         <article class="kpi-card">
           <div class="eyebrow">ACTIONABLE NOW</div>
@@ -138,22 +138,49 @@
 
       <!-- TAB 1: LIVE AGENT RADAR -->
       <section class="view-panel is-active" id="view-radar" role="tabpanel">
+        <div class="handoff-strip is-hidden" id="handoff-strip" aria-label="Cross-Agent Handoff Alerts"></div>
+
+        <!-- Rolling Compaction Horizon Timeline & Burn-Rate Sparklines -->
+        <section class="card timeline-card" id="compaction-timeline-card" aria-label="Rolling Compaction Horizon Timeline">
+          <div class="section-head timeline-head">
+            <div>
+              <div class="eyebrow">COMPACTION HORIZON TIMELINE · ROLLING BURN RATE</div>
+              <h2 class="section-title">AGY, Hermes &amp; Muse Context Burn Sparklines</h2>
+            </div>
+            <div class="timeline-meta-pills">
+              <span class="live-pill" id="tl-fleet-burn">BURN — tok/min</span>
+              <span class="live-pill" id="tl-rescue-gate">68% RESCUE</span>
+              <span class="eta-pill" id="tl-soonest-eta">ETA STABLE</span>
+            </div>
+          </div>
+
+          <div class="timeline-runtime-grid" id="timeline-runtime-grid">
+            <div class="empty-box">Sampling AGY, Hermes, and Meta Muse Code burn trajectories…</div>
+          </div>
+
+          <div class="timeline-horizon-list" id="timeline-horizon-list" aria-label="Soonest Compaction Horizons"></div>
+        </section>
+
         <div class="radar-split">
           <div class="radar-list-col">
             <div class="section-head">
               <div>
                 <div class="eyebrow">REAL-TIME AGENT CONTEXT STREAMS</div>
-                <h1 class="section-title">Active AGY &amp; Hermes Windows</h1>
+                <h1 class="section-title">Active AGY, Hermes &amp; Muse Windows</h1>
               </div>
               <div class="filter-pills" role="group" aria-label="Filter sessions">
                 <button type="button" class="filter-pill is-active" data-filter="all">All</button>
-                <button type="button" class="filter-pill" data-filter="primary">Primary Only</button>
+                <button type="button" class="filter-pill" data-filter="agy">AGY</button>
+                <button type="button" class="filter-pill" data-filter="hermes">Hermes</button>
+                <button type="button" class="filter-pill" data-filter="muse">Muse</button>
+                <button type="button" class="filter-pill" data-filter="primary">Primary</button>
                 <button type="button" class="filter-pill" data-filter="actionable">Actionable</button>
-                <button type="button" class="filter-pill" data-filter="rescue">Pre-Compaction</button>
+                <button type="button" class="filter-pill" data-filter="rescue">Rescue</button>
+                <button type="button" class="filter-pill" data-filter="handoff">Handoffs</button>
               </div>
             </div>
             <div class="session-list" id="session-list">
-              <div class="empty-box">Scanning live Antigravity transcripts and Hermes SQLite sessions…</div>
+              <div class="empty-box">Scanning live Antigravity transcripts, Hermes SQLite sessions, and Meta Muse Code JSONL streams…</div>
             </div>
           </div>
 
@@ -176,17 +203,18 @@
               </div>
               <button type="button" class="btn-primary" id="btn-run-proofs">▶ Run Proof Suite</button>
             </div>
-            <p class="muted-copy">Deterministic boundary tests verifying the Governor refuses ephemeral Q&amp;A, blocks multi-repo entropy sweeps, deduplicates existing bots into memory evolution, and rescues focused work before context compaction.</p>
+            <p class="muted-copy">Deterministic 9-scenario boundary suite verifying the Governor refuses ephemeral Q&amp;A, blocks multi-repo entropy sweeps, suppresses parallel subagents, governs Meta Muse Code &amp; cross-agent handoffs, deduplicates existing bots, and rescues focused work before context compaction.</p>
+            <div class="proof-breakdown" id="proof-breakdown"></div>
             <div class="proof-list" id="proof-list">
-              <div class="empty-box">Running 7-scenario calibration proof suite…</div>
+              <div class="empty-box">Running 9-scenario calibration proof suite…</div>
             </div>
           </section>
 
           <section class="card">
             <div class="section-head">
               <div>
-                <div class="eyebrow">INTERACTIVE CONTEXT SIMULATOR</div>
-                <h2 class="section-title">Test Any Agent Trajectory Live</h2>
+                <div class="eyebrow">LIVE GOVERNOR SIMULATOR · WHAT-IF LAB</div>
+                <h2 class="section-title">Test Any Session Profile Live</h2>
               </div>
               <span class="decision-badge" id="sim-decision-badge">READY</span>
             </div>
@@ -196,6 +224,24 @@
                 <span class="field-label">Simulated Prompt / Transcript Excerpt</span>
                 <textarea id="sim-prompt" class="input-field" rows="3">Upgrade Unity combat AI steering and GLSL water shaders in ~/NullAITech/war-of-zoth with verified 60fps benchmarks</textarea>
               </label>
+
+              <div class="bp-edit-row">
+                <label class="field">
+                  <span class="field-label">Agent Runtime</span>
+                  <select id="sim-runtime" class="input-field">
+                    <option value="agy">AGY (gemini-4-neon-high)</option>
+                    <option value="hermes">Hermes (gemini-3.8-flash-high)</option>
+                    <option value="muse">Meta Muse Code (muse-spark-1.3)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Prior Schmitt-Trigger State</span>
+                  <select id="sim-prev-state" class="input-field">
+                    <option value="HOLD_OBSERVE">HOLD_OBSERVE (Fresh)</option>
+                    <option value="INCUBATING">INCUBATING (Warm Hysteresis)</option>
+                  </select>
+                </label>
+              </div>
 
               <div class="sim-sliders">
                 <label class="slider-field">
@@ -214,15 +260,69 @@
                   <div class="slider-head"><span>Friction / Tool Errors</span><strong id="sim-errs-val">1 error</strong></div>
                   <input type="range" id="sim-errs" min="0" max="8" value="1">
                 </label>
+                <label class="slider-field">
+                  <div class="slider-head"><span>Hysteresis Dwell Ticks</span><strong id="sim-dwell-val">2 ticks</strong></div>
+                  <input type="range" id="sim-dwell" min="0" max="4" value="2">
+                </label>
+                <label class="slider-field">
+                  <div class="slider-head"><span>Cross-Session Recurrence</span><strong id="sim-recurrence-val">1× session</strong></div>
+                  <input type="range" id="sim-recurrence" min="1" max="5" value="1">
+                </label>
               </div>
+
+              <div class="whatif-toggles">
+                <label class="check-row">
+                  <input type="checkbox" id="sim-handoff">
+                  <span>Cross-agent handoff (AGY ↔ Muse)</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sim-subagent">
+                  <span>Worker subagent session</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sim-compacted">
+                  <span>Post-compaction reset (1×C)</span>
+                </label>
+                <label class="check-row">
+                  <input type="checkbox" id="sim-live-bots" checked>
+                  <span>Check live bot dedupe shield</span>
+                </label>
+              </div>
+
+              <details class="whatif-drawer" id="sim-policy-drawer">
+                <summary class="whatif-summary">What-If Policy &amp; Budget Overrides (non-destructive)</summary>
+                <div class="whatif-drawer-body">
+                  <div class="sim-sliders">
+                    <label class="slider-field">
+                      <div class="slider-head"><span>Spawn Gate Override</span><strong id="sim-ov-spawn-val">0.70</strong></div>
+                      <input type="range" id="sim-ov-spawn" min="55" max="86" value="70">
+                    </label>
+                    <label class="slider-field">
+                      <div class="slider-head"><span>Rescue Cliff Override</span><strong id="sim-ov-rescue-val">68%</strong></div>
+                      <input type="range" id="sim-ov-rescue" min="52" max="88" value="68">
+                    </label>
+                    <label class="slider-field">
+                      <div class="slider-head"><span>Recent Hourly Spawns</span><strong id="sim-recent-spawns-val">0 / hr</strong></div>
+                      <input type="range" id="sim-recent-spawns" min="0" max="8" value="0">
+                    </label>
+                    <div class="slider-field whatif-reset-cell">
+                      <span class="field-label">Simulate policy shifts without mutating live daemon rules.</span>
+                      <button type="button" class="btn-ghost btn-sm" id="btn-sim-reset-overrides">Sync Live Policy</button>
+                    </div>
+                  </div>
+                </div>
+              </details>
 
               <div class="sim-presets">
                 <button type="button" class="btn-ghost btn-sm" data-sim-preset="qa">1-Turn Q&amp;A</button>
                 <button type="button" class="btn-ghost btn-sm" data-sim-preset="sweep">5-Repo Sweep</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="subagent">Subagent</button>
                 <button type="button" class="btn-ghost btn-sm" data-sim-preset="family">Product Family</button>
-                <button type="button" class="btn-ghost btn-sm" data-sim-preset="sprint">Deep Sprint</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="muse">Muse VR</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="handoff">AGY ↔ Muse</button>
                 <button type="button" class="btn-ghost btn-sm" data-sim-preset="cliff">78% Cliff</button>
-                <button type="submit" class="btn-primary btn-sm">Evaluate Trajectory</button>
+                <button type="button" class="btn-ghost btn-sm" data-sim-preset="hysteresis">Hysteresis Hold</button>
+                <button type="submit" class="btn-primary btn-sm">Simulate Profile</button>
               </div>
             </form>
 

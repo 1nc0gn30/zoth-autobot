@@ -1,21 +1,25 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.0.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v2.2.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
 Exposes Zoth AutoBot's context-window equilibrium governor directly to Antigravity
-(AGY), Hermes, or any MCP-compatible AI runtime:
-  - autobot_scan_windows       : Inspect live AGY/Hermes windows & governor verdicts
+(AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
+  - autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
+  - autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs
+  - autobot_timeline           : Inspect rolling Compaction Horizon & Burn-Rate timeline
+  - autobot_simulate_session   : Run What-If session profiles through the 5-axis Governor
   - autobot_evaluate_context   : Score an arbitrary context trajectory without spawning
   - autobot_forge_bot          : Forge or evolve a bot and sync to Zoth Bot OS (:8190)
   - autobot_feedback           : Submit over-bot/under-bot calibration feedback
   - autobot_fleet_audit        : Audit bot fleet for duplicates & dormant sprawl
-  - autobot_calibration_prove  : Run the 7-scenario mathematical equilibrium proof suite
+  - autobot_calibration_prove  : Run the 9-scenario mathematical equilibrium proof suite
 """
 
 from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -30,17 +34,54 @@ import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.0.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.3.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_scan_windows",
-        "description": "Scan live AGY and Hermes agent context windows and return 5-axis equilibrium verdicts (HOLD_OBSERVE, INCUBATING, ROUTE_EXISTING, EVOLVE_BOT, FORGE_BOT).",
+        "description": "Scan live AGY, Hermes, and Meta Muse Code agent context windows and return 5-axis equilibrium verdicts plus cross-agent handoffs.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agy_limit": {"type": "integer", "default": 10},
                 "hermes_limit": {"type": "integer", "default": 4},
+                "muse_limit": {"type": "integer", "default": 5},
+                "runtime": {"type": "string", "enum": ["all", "agy", "hermes", "muse"], "default": "all"},
+            },
+        },
+    },
+    {
+        "name": "autobot_handoffs",
+        "description": "Detect projects actively shared across multiple AI agent runtimes (AGY, Hermes, Meta Muse Code) that benefit from shared Project Bot memory sync.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "autobot_timeline",
+        "description": "Compute rolling Compaction Horizon Timeline & Burn-Rate telemetry across AGY, Hermes, and Meta Muse Code sessions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "runtime": {"type": "string", "enum": ["all", "agy", "hermes", "muse"], "default": "all"},
+                "limit": {"type": "integer", "default": 16},
+            },
+        },
+    },
+    {
+        "name": "autobot_simulate_session",
+        "description": "Simulate an arbitrary What-If session profile through the real 5-axis Schmitt-Trigger Governor with exact per-axis weighted contributions and step-by-step decision reasoning.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["prompt"],
+            "properties": {
+                "prompt": {"type": "string"},
+                "runtime": {"type": "string", "enum": ["agy", "hermes", "muse"], "default": "agy"},
+                "context_fill_ratio": {"type": "number", "default": 0.38},
+                "turn_count": {"type": "integer", "default": 5},
+                "mutation_count": {"type": "integer", "default": 4},
+                "error_count": {"type": "integer", "default": 1},
+                "dwell_ticks": {"type": "integer", "default": 2},
+                "cross_agent_runtimes": {"type": "array", "items": {"type": "string"}},
+                "policy_overrides": {"type": "object"},
             },
         },
     },
@@ -52,10 +93,12 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["prompt"],
             "properties": {
                 "prompt": {"type": "string"},
+                "runtime": {"type": "string", "enum": ["agy", "hermes", "muse", "synthetic"], "default": "synthetic"},
                 "context_fill_ratio": {"type": "number", "default": 0.35},
                 "turn_count": {"type": "integer", "default": 4},
                 "mutation_count": {"type": "integer", "default": 3},
                 "error_count": {"type": "integer", "default": 0},
+                "cross_agent_runtimes": {"type": "array", "items": {"type": "string"}},
             },
         },
     },
@@ -82,6 +125,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "feedback_type": {"type": "string", "enum": ["dismiss_overbot", "force_underbot", "approve", "unsnooze", "reset_calibration"]},
                 "entity": {"type": "string", "default": ""},
+                "session_id": {"type": "string", "default": ""},
                 "note": {"type": "string", "default": ""},
             },
         },
@@ -93,10 +137,67 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "autobot_calibration_prove",
-        "description": "Execute the 7-scenario deterministic Over-Bot / Under-Bot mathematical proof suite against the active Governor policy.",
+        "description": "Execute the 9-scenario deterministic Over-Bot / Under-Bot / Muse / Handoff mathematical proof suite against the active Governor policy.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "autobot_project_continuity",
+        "description": "Query Chronicle Vault (:8161) via TTL-cached, graceful-fallback recall bridge for open continuity loops, breakage warnings, and related memories for a project or query.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "default": ""},
+                "project": {"type": "string", "default": ""},
+                "refresh": {"type": "boolean", "default": False},
+            },
+        },
+    },
 ]
+
+
+def _scan_and_evaluate_live(
+    *,
+    agy_limit: int = 10,
+    hermes_limit: int = 4,
+    muse_limit: int = 5,
+    runtime_filter: str = "all",
+    existing_bots: list[dict[str, Any]],
+    pol: governor.GovernorPolicy,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+    snaps = context_monitor.scan_all_live_sessions(
+        agy_limit=agy_limit,
+        hermes_limit=hermes_limit,
+        muse_limit=muse_limit,
+    )
+    recurrence = Counter(
+        synthesizer.slugify(s.dominant_entity)
+        for s in snaps
+        if s.dominant_entity and s.dominant_share >= 0.45 and not s.is_subagent
+    )
+    entity_runtimes: dict[str, set[str]] = {}
+    for s in snaps:
+        if s.dominant_entity and s.dominant_share >= 0.45 and not s.is_subagent:
+            slug = synthesizer.slugify(s.dominant_entity)
+            entity_runtimes.setdefault(slug, set()).add(s.runtime)
+
+    verdicts: list[dict[str, Any]] = []
+    for s in snaps:
+        slug = synthesizer.slugify(s.dominant_entity) if s.dominant_entity else ""
+        verdicts.append(
+            governor.evaluate_session(
+                s,
+                existing_bots=existing_bots,
+                policy=pol,
+                recurrence_count=max(1, recurrence.get(slug, 1)) if slug else 1,
+                cross_agent_runtimes=sorted(entity_runtimes.get(slug, set())) if slug else None,
+            )
+        )
+    handoffs = governor.compute_cross_agent_handoffs(verdicts)
+    runtime_counts = dict(Counter(v["runtime"] for v in verdicts))
+    rt = (runtime_filter or "all").strip().lower()
+    if rt and rt != "all":
+        verdicts = [v for v in verdicts if v.get("runtime") == rt]
+    return verdicts, handoffs, runtime_counts
 
 
 def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -106,20 +207,63 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
     unified = bridge.get_unified_bots()
 
     if name == "autobot_scan_windows":
-        snaps = context_monitor.scan_all_live_sessions(
+        verdicts, handoffs, runtime_counts = _scan_and_evaluate_live(
             agy_limit=int(args.get("agy_limit") or 10),
             hermes_limit=int(args.get("hermes_limit") or 4),
+            muse_limit=int(args.get("muse_limit") or 5),
+            runtime_filter=str(args.get("runtime") or "all"),
+            existing_bots=unified["bots"],
+            pol=pol,
         )
-        verdicts = [governor.evaluate_session(s, existing_bots=unified["bots"], policy=pol) for s in snaps]
-        return {"ok": True, "count": len(verdicts), "monitor": context_monitor.get_monitor_metrics(), "sessions": verdicts}
+        return {
+            "ok": True,
+            "count": len(verdicts),
+            "runtime_counts": runtime_counts,
+            "handoffs": handoffs,
+            "monitor": context_monitor.get_monitor_metrics(),
+            "sessions": verdicts,
+        }
+
+    if name == "autobot_handoffs":
+        _, handoffs, runtime_counts = _scan_and_evaluate_live(
+            existing_bots=unified["bots"],
+            pol=pol,
+        )
+        handoffs, vault_online = bridge.enrich_handoffs_with_vault(handoffs, force=False)
+        return {
+            "ok": True,
+            "count": len(handoffs),
+            "vault_online": vault_online,
+            "runtime_counts": runtime_counts,
+            "handoffs": handoffs,
+        }
+
+    if name == "autobot_timeline":
+        import server as autobot_server
+
+        eng = autobot_server.AutoBotEngine()
+        return eng.build_timeline(
+            force_refresh=True,
+            runtime=str(args.get("runtime") or "all"),
+            limit=int(args.get("limit") or 16),
+        )
+
+    if name == "autobot_simulate_session":
+        return governor.simulate_session_profile(
+            args,
+            existing_bots=unified["bots"] if bool(args.get("use_live_bots", True)) else [],
+            base_policy=pol,
+        )
 
     if name == "autobot_evaluate_context":
         snap = context_monitor.build_synthetic_snapshot(args)
+        cross_rt = args.get("cross_agent_runtimes") if isinstance(args.get("cross_agent_runtimes"), list) else None
         verdict = governor.evaluate_session(
             snap,
             existing_bots=unified["bots"],
             policy=pol,
             session_memory={"decision": "INCUBATING", "dwell_ticks": pol.min_dwell_ticks, "dominant_entity": synthesizer.slugify(snap.dominant_entity)} if snap.dominant_entity else {},
+            cross_agent_runtimes=cross_rt,
         )
         return {"ok": True, "verdict": verdict}
 
@@ -138,6 +282,7 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         return bridge.record_operator_feedback(
             str(args.get("feedback_type") or ""),
             entity=str(args.get("entity") or ""),
+            session_id=str(args.get("session_id") or ""),
             note=str(args.get("note") or ""),
         )
 
@@ -146,6 +291,13 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
 
     if name == "autobot_calibration_prove":
         return governor.run_calibration_suite(policy=pol)
+
+    if name == "autobot_project_continuity":
+        return bridge.fetch_vault_continuity(
+            str(args.get("query") or args.get("q") or ""),
+            project=str(args.get("project") or ""),
+            force=bool(args.get("refresh", False)),
+        )
 
     raise ValueError(f"Unknown tool: {name}")
 

@@ -1,18 +1,19 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.0.0 — High-Efficiency Live AI Agent Context Window Monitor.
+Zoth AutoBot v2.1.0 — High-Efficiency Live AI Agent Context Window Monitor.
 
 Capabilities:
-  1. (mtime_ns, st_size) fingerprint caching for AGY transcripts & Hermes DB
-     (reduces background CPU load ~150x while keeping live scans sub-millisecond).
+  1. (mtime_ns, st_size) fingerprint caching for AGY transcripts, Hermes DB, AND
+     Meta Muse Code sessions + tui-history.jsonl (reduces background CPU load
+     ~150x while keeping live scans sub-millisecond even on 1GB+ Muse logs).
   2. Monorepo subproject resolution (e.g., hermes-laboratory/hatch -> hatch)
      & project-family clustering (hatchvb + hatchvb-api + hatch-admin -> hatchvb)
      so full-stack work across sibling repos reinforces focus instead of triggering
      false entropy blocks.
   3. Compaction-history tracking (peak_context_tokens, compaction_count,
      compaction_steps) so post-compaction sessions never look prematurely empty.
-  4. Subagent worker detection (is_subagent, parent_session_id) to prevent
-     parallel worker subagents from spawning redundant duplicate bots.
+  4. Subagent worker detection (is_subagent, parent_session_id, subagent_count)
+     across AGY and Meta Muse Code to prevent parallel worker sprawl.
 """
 
 from __future__ import annotations
@@ -32,12 +33,20 @@ from typing import Any
 WORKSPACE_ROOT = Path(os.environ.get("ZOTH_WORKSPACE_ROOT", str(Path.home() / "NullAITech")))
 AGY_BRAIN_ROOT = Path(os.environ.get("ZOTH_AGY_BRAIN_ROOT", str(Path.home() / ".gemini" / "antigravity-cli" / "brain")))
 HERMES_DB_PATH = Path(os.environ.get("ZOTH_HERMES_DB", str(Path.home() / ".hermes" / "state.db")))
+MUSE_SESSIONS_ROOT = Path(os.environ.get("ZOTH_MUSE_SESSIONS_ROOT", str(Path.home() / ".local" / "share" / "muse" / "sessions")))
+MUSE_TUI_HISTORY_PATH = Path(os.environ.get("ZOTH_MUSE_TUI_HISTORY", str(Path.home() / ".local" / "share" / "muse" / "tui-history.jsonl")))
+MUSE_RUNTIME_SESSIONS_ROOT = Path(
+    os.environ.get("ZOTH_MUSE_RUNTIME_SESSIONS_ROOT", str(Path.home() / ".local" / "share" / "muse" / "runtime" / "muse" / "sessions"))
+)
 
 MODEL_CONTEXT_WINDOWS: list[tuple[str, int]] = [
     ("gemini-4", 1_000_000),
     ("gemini-3", 1_000_000),
     ("gemini-2.5", 1_000_000),
     ("gemini-pro", 1_000_000),
+    ("muse-spark", 512_000),
+    ("muse-wonder", 256_000),
+    ("muse", 256_000),
     ("claude-opus", 200_000),
     ("claude-sonnet", 200_000),
     ("claude-haiku", 200_000),
@@ -53,6 +62,9 @@ EFFECTIVE_COMPACTION_CEILINGS: list[tuple[str, int]] = [
     ("gemini-3", 300_000),
     ("gemini-2.5", 300_000),
     ("gemini-pro", 300_000),
+    ("muse-spark", 320_000),
+    ("muse-wonder", 200_000),
+    ("muse", 200_000),
     ("claude-opus", 175_000),
     ("claude-sonnet", 175_000),
     ("gpt-5", 200_000),
@@ -85,6 +97,13 @@ _PROJECT_FAMILY_ALIASES: dict[str, str] = {
 _SIBLING_SUFFIX_RE = re.compile(r"-(?:api|admin|web|app|mobile|cli|backend|frontend|worker|server|client|bot|site|ui)$", re.I)
 
 _REPO_PATH_RE = re.compile(r"(?:~/NullAITech|/home/[^/\s\"']+/NullAITech)/([A-Za-z0-9._-]+)(?:/([A-Za-z0-9._/-]+))?")
+_HOME_PROJECT_RE = re.compile(r"(?:~|/home/[^/\s\"']+)/([A-Za-z0-9][A-Za-z0-9._-]{2,48})(?:/([A-Za-z0-9._/-]+))?")
+_HOME_NON_PROJECTS = {
+    "nullaitech", "desktop", "documents", "downloads", "pictures", "videos",
+    "music", "templates", "public", "snap", "bin", "tmp", "var", "opt", "usr",
+    "etc", "lib", "local", "cache", "config", "share", "state",
+}
+_PROJECT_MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "build.gradle", "quest.json", "ProjectSettings", "server.py")
 _DOMAIN_RE = re.compile(r"\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|tech|io|app|org|net|dev|ai|pro))\b", re.I)
 _FILE_EXT_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(py|js|jsx|ts|tsx|java|kt|gradle|xml|cs|unity|glsl|wgsl|rs|go|sh|sql|toml|yaml|yml|css|html|md|sol|c|cpp|h)\b")
 _PORT_RE = re.compile(r"(?:127\.0\.0\.1|localhost|:)(8[0-9]{3}|3000|5173|8768)\b")
@@ -110,12 +129,18 @@ _STOP_DOMAINS = {
     "example.com", "domain.com", "schema.org", "github.com", "google.com",
     "netlify.com", "stripe.com", "w3.org", "npmjs.com", "mozilla.org",
     "gradle.org", "android.com", "googleapis.com", "jsdelivr.net", "ts.net",
+    "unity3d.com", "unity.com", "meta.com", "oculus.com", "khronos.org",
+    "openai.com", "anthropic.com", "python.org", "pypi.org",
 }
 _GENERIC_DIRS = {"bin", "docs", "tmp", "node_modules", "dist", "build", ".git", "data", "public", "src"}
 _MUTATION_MARKERS = (
     "Made 1 replacement", "Applied ", "Created file", "write_file", "edit_file",
+    "apply_patch", "replace_file", "create_file", "str_replace",
     "git commit", "npm run build", "assembleDebug", "systemctl --user restart",
     "netlify deploy", "BUILD SUCCESSFUL",
+)
+_MUSE_MUTATION_TOOLS = (
+    "edit", "write", "create", "patch", "apply", "replace", "delete", "remove", "rename", "move",
 )
 
 _XML_META_RE = re.compile(
@@ -124,9 +149,12 @@ _XML_META_RE = re.compile(
 )
 _XML_TAG_RE = re.compile(r"</?(?:USER_REQUEST|ADDITIONAL_METADATA|CONTEXT_SUMMARY|SYSTEM_MESSAGE|USER_SETTINGS_CHANGE)>", re.I)
 
-# Fingerprint caches (150x CPU speedup)
+# Fingerprint caches (150x CPU speedup across AGY, Hermes & Meta Muse Code)
 _CACHE_LOCK = threading.RLock()
 _TRANSCRIPT_CACHE: dict[str, tuple[int, int, "SessionSnapshot"]] = {}
+_MUSE_SESSION_CACHE: dict[str, tuple[tuple[Any, ...], "SessionSnapshot"]] = {}
+_MUSE_TUI_CACHE: dict[str, Any] = {"path": "", "sig": None, "prompts": {}, "projects": {}}
+_HOME_PROJECT_CACHE: dict[str, tuple[float, bool]] = {}
 _HERMES_CACHE: dict[str, Any] = {"sig": None, "fetched_at": 0.0, "snapshots": []}
 HERMES_MIN_REFRESH_SEC = 30.0
 _MONITOR_METRICS: dict[str, Any] = {
@@ -149,13 +177,22 @@ def get_monitor_metrics() -> dict[str, Any]:
             "last_scan_ms": round(float(_MONITOR_METRICS["last_scan_ms"]), 2),
             "total_scans": int(_MONITOR_METRICS["total_scans"]),
             "cached_transcripts": len(_TRANSCRIPT_CACHE),
+            "cached_muse_sessions": len(_MUSE_SESSION_CACHE),
+            "muse_tui_cached": _MUSE_TUI_CACHE["sig"] is not None,
         }
 
 
 def clear_monitor_caches() -> None:
     with _CACHE_LOCK:
         _TRANSCRIPT_CACHE.clear()
+        _MUSE_SESSION_CACHE.clear()
+        _MUSE_TUI_CACHE["path"] = ""
+        _MUSE_TUI_CACHE["sig"] = None
+        _MUSE_TUI_CACHE["prompts"] = {}
+        _MUSE_TUI_CACHE["projects"] = {}
+        _HOME_PROJECT_CACHE.clear()
         _HERMES_CACHE["sig"] = None
+        _HERMES_CACHE["fetched_at"] = 0.0
         _HERMES_CACHE["snapshots"] = []
         _MONITOR_METRICS["cache_hits"] = 0
         _MONITOR_METRICS["cache_misses"] = 0
@@ -163,10 +200,40 @@ def clear_monitor_caches() -> None:
         _MONITOR_METRICS["total_scans"] = 0
 
 
+def _is_home_project_dir(cand_dir: Path) -> bool:
+    """Fast TTL-cached check whether a ~/dir outside ~/NullAITech is a real project repo."""
+    key = str(cand_dir)
+    now_ts = time.time()
+    with _CACHE_LOCK:
+        cached = _HOME_PROJECT_CACHE.get(key)
+        if cached and (now_ts - cached[0]) < 120.0:
+            return cached[1]
+    is_proj = False
+    try:
+        if cand_dir.is_dir():
+            for marker in _PROJECT_MARKERS:
+                if (cand_dir / marker).exists():
+                    is_proj = True
+                    break
+    except OSError:
+        is_proj = False
+    with _CACHE_LOCK:
+        _HOME_PROJECT_CACHE[key] = (now_ts, is_proj)
+    return is_proj
+
+
 def _clean_user_text(raw: str) -> str:
     txt = _XML_META_RE.sub(" ", raw or "")
     txt = _XML_TAG_RE.sub(" ", txt)
     return " ".join(txt.split()).strip()
+
+
+def _truncate_title(raw: str, max_len: int = 84) -> str:
+    txt = _clean_user_text(raw)
+    if len(txt) <= max_len:
+        return txt
+    cut = txt[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return f"{cut or txt[: max_len - 1]}…"
 
 
 def _parse_iso_ts(raw: str | float | int | None) -> float:
@@ -239,7 +306,7 @@ def canonicalize_entity_family(entity: str, present_stems: set[str] | None = Non
 @dataclass
 class SessionSnapshot:
     session_id: str
-    runtime: str  # "agy" | "hermes" | "synthetic"
+    runtime: str  # "agy" | "hermes" | "muse" | "synthetic"
     title: str
     model: str
     is_active: bool
@@ -266,6 +333,7 @@ class SessionSnapshot:
     explicit_bot_request: bool = False
     is_subagent: bool = False
     parent_session_id: str = ""
+    subagent_count: int = 0
     dominant_entity: str = ""
     dominant_entity_type: str = ""  # "repo" | "domain" | "named" | ""
     dominant_share: float = 0.0
@@ -315,9 +383,9 @@ def _extract_signals_from_texts(
         "mobile_native": ("android", "gradle", "apk", "webview", "mainactivity", "manifest", "adb", "kotlin", "swift", "ios"),
         "systems_daemon": ("systemd", "systemctl", "server.py", "tailscale", "nginx", "chroot", "squashfs", "daemon", "linux", "socket", "httpserver", "port"),
         "web_growth": ("react", "vite", "netlify", "seo", "schema.org", "tailwind", "stripe", "landing", "html", "css", "jsx", "tsx"),
-        "game_sim": ("unity", "three.js", "webgl", "shader", "physics", "war-of-zoth", "canvas", "raycast", "voxel", "mesh", "fps"),
+        "game_sim": ("unity", "three.js", "webgl", "shader", "physics", "war-of-zoth", "canvas", "raycast", "voxel", "mesh", "fps", "meta quest", "openxr", "vr", "quest"),
         "security_audit": ("audit", "pentest", "firewall", "cors", "sandbox", "yara", "sigma", "vuln", "cve", "jwt", "auth", "allowlist", "redteam"),
-        "ai_memory": ("transcript", "context window", "autobot", "auto bot", "hermes", "agy", "chronicle", "vault", "mcp", "swarm", "embedding", "llm", "prompt"),
+        "ai_memory": ("transcript", "context window", "autobot", "auto bot", "hermes", "agy", "muse", "muse-spark", "muse-wonder", "chronicle", "vault", "mcp", "swarm", "embedding", "llm", "prompt"),
         "content_social": ("instagram", "youtube", "x.com", "tweet", "thread", "playbook", "social", "showreel", "video", "caption"),
         "client_ops": ("client", "pricing", "invoice", "delivery", "pantry", "bin valet", "hatchvb", "coastalcurb", "hushvb", "business", "storefront"),
     }
@@ -369,6 +437,24 @@ def _extract_signals_from_texts(
             entity_paths[ent] = str(workspace_root / rel_repo)
             if m.group(2):
                 rel_file = f"{m.group(1)}/{m.group(2).strip('/')}"
+                files[rel_file] += 1
+
+        # Also catch standalone home-directory project repos (e.g. /home/zoth/emberfall-rpg-vr)
+        # only when verified as real project directories on disk so generic home paths never pollute signals.
+        for m in _HOME_PROJECT_RE.finditer(text):
+            top = (m.group(1) or "").strip()
+            low_top = top.lower()
+            if not top or low_top in _HOME_NON_PROJECTS or low_top in _GENERIC_DIRS or top.startswith("."):
+                continue
+            cand_dir = Path.home() / top
+            if not _is_home_project_dir(cand_dir):
+                continue
+            ev_w = weight + (2 if any(mk in text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file")) else 0)
+            raw_entity_counts[low_top] += ev_w
+            entity_types[low_top] = "repo"
+            entity_paths[low_top] = str(cand_dir)
+            if m.group(2):
+                rel_file = f"{top}/{m.group(2).strip('/')}"
                 files[rel_file] += 1
 
         for m in _DOMAIN_RE.finditer(text):
@@ -571,9 +657,9 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
         if src == "USER" or stype in {"USER_INPUT", "USER_MESSAGE"}:
             turn_count += 1
             if not title and content.strip():
-                clean_t = _clean_user_text(content)
+                clean_t = _truncate_title(content, 84)
                 if clean_t:
-                    title = clean_t[:88]
+                    title = clean_t
             texts.append(("user", stype, content[:2500]))
         elif stype == "PLANNER_RESPONSE":
             in_tok = int(step.get("input_tokens") or 0)
@@ -782,12 +868,20 @@ def scan_hermes_sessions(
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
         conn.row_factory = sqlite3.Row
+        col_names = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+        has_parent = "parent_session_id" in col_names
+        has_source = "source" in col_names
+        extra_cols = (
+            (", parent_session_id" if has_parent else ", '' AS parent_session_id")
+            + (", source" if has_source else ", '' AS source")
+        )
         rows = conn.execute(
-            """
+            f"""
             SELECT id, title, model, cwd, git_repo_root, started_at, ended_at,
                    last_activity_at, message_count, tool_call_count,
                    input_tokens, output_tokens, cache_read_tokens,
                    compression_fallback_streak, compression_overload_streak
+                   {extra_cols}
             FROM sessions
             WHERE COALESCE(archived, 0) = 0 AND COALESCE(hidden, 0) = 0
             ORDER BY COALESCE(last_activity_at, started_at) DESC
@@ -807,15 +901,29 @@ def scan_hermes_sessions(
             in_tok = int(r["input_tokens"] or 0)
             cache_tok = int(r["cache_read_tokens"] or 0)
             msg_count = max(1, int(r["message_count"] or 1))
-            est_ctx = min(raw_limit, int((in_tok + cache_tok) / max(1, min(msg_count, 8)))) if in_tok > compaction_ceiling else (in_tok + cache_tok)
+            turn_est = max(1, msg_count // 2)
+            # Hermes SQLite stores cumulative session input_tokens across turns; estimate active window cleanly
+            if in_tok > compaction_ceiling:
+                est_ctx = min(raw_limit, int(in_tok / max(1, turn_est)))
+            else:
+                est_ctx = min(raw_limit, max(in_tok, cache_tok))
+
+            raw_title = str(r["title"] or "")
+            parent_sid = str(r["parent_session_id"] or "").strip()
+            src_val = str(r["source"] or "").strip().lower()
+            is_subagent = bool(
+                parent_sid
+                or src_val == "subagent"
+                or raw_title.strip().lower().startswith("subagent:")
+            )
 
             texts: list[tuple[str, str, str]] = []
             if r["cwd"]:
                 texts.append(("tool", "CWD", str(r["cwd"])))
             if r["git_repo_root"]:
                 texts.append(("tool", "GIT", str(r["git_repo_root"])))
-            if r["title"]:
-                texts.append(("user", "TITLE", str(r["title"])))
+            if raw_title:
+                texts.append(("user", "TITLE", raw_title))
 
             try:
                 msg_rows = conn.execute(
@@ -837,18 +945,19 @@ def scan_hermes_sessions(
             rem = max(0, compaction_ceiling - est_ctx)
             est_min = round(rem / vel, 1) if vel > 100 else None
             streaks = int(r["compression_fallback_streak"] or 0) + int(r["compression_overload_streak"] or 0)
+            clean_title = _truncate_title(raw_title, 84) or f"Hermes · {signals['dominant_entity'] or sid[:8]}"
 
             out.append(
                 SessionSnapshot(
                     session_id=f"hermes:{sid}",
                     runtime="hermes",
-                    title=_clean_user_text(str(r["title"] or "")) or f"Hermes · {signals['dominant_entity'] or sid[:8]}",
+                    title=clean_title,
                     model=model,
                     is_active=(r["ended_at"] is None and (now - last_ts) <= 1800.0),
                     started_at=round(started_at, 1),
                     last_activity_at=round(last_ts, 1),
                     duration_min=duration_min,
-                    turn_count=max(1, msg_count // 2),
+                    turn_count=turn_est,
                     step_count=msg_count,
                     tool_call_count=int(r["tool_call_count"] or 0),
                     mutation_count=signals["mutation_count"],
@@ -865,6 +974,8 @@ def scan_hermes_sessions(
                     est_minutes_to_compaction=est_min,
                     est_turns_to_compaction=round(rem / max(2500, est_ctx / max(1, msg_count)), 1) if est_ctx > 0 else None,
                     compression_streaks=streaks,
+                    is_subagent=is_subagent,
+                    parent_session_id=f"hermes:{parent_sid}" if parent_sid else "",
                     explicit_bot_request=signals["explicit_bot_request"],
                     dominant_entity=signals["dominant_entity"],
                     dominant_entity_type=signals["dominant_entity_type"],
@@ -903,11 +1014,662 @@ def scan_hermes_sessions(
     return out
 
 
+def _parse_muse_ts(raw: Any) -> float:
+    """Convert Meta Muse Code `recorded_at` microsecond/millisecond/second or ISO timestamp to epoch seconds."""
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val > 1e14:
+            return val / 1_000_000.0
+        if val > 1e11:
+            return val / 1_000.0
+        return val
+    return _parse_iso_ts(raw)
+
+
+def _load_muse_tui_history(
+    tui_history_path: Path = MUSE_TUI_HISTORY_PATH,
+    *,
+    use_cache: bool = True,
+) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Load ~/.local/share/muse/tui-history.jsonl using (mtime_ns, st_size) fingerprint caching."""
+    if not tui_history_path.is_file():
+        return {}, {}
+    try:
+        st = tui_history_path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}, {}
+
+    path_key = str(tui_history_path)
+    if use_cache:
+        with _CACHE_LOCK:
+            if _MUSE_TUI_CACHE["path"] == path_key and _MUSE_TUI_CACHE["sig"] == sig:
+                _MONITOR_METRICS["cache_hits"] += 1
+                return _MUSE_TUI_CACHE["prompts"], _MUSE_TUI_CACHE["projects"]
+            _MONITOR_METRICS["cache_misses"] += 1
+
+    prompts_by_session: dict[str, list[str]] = {}
+    project_by_session: dict[str, str] = {}
+    try:
+        raw_lines = tui_history_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}, {}
+
+    pending_prompt: str | None = None
+    for line in raw_lines:
+        clean = line.strip()
+        if not clean:
+            continue
+        try:
+            val = json.loads(clean)
+        except Exception:
+            continue
+        if isinstance(val, str):
+            pending_prompt = val.strip()
+        elif isinstance(val, dict):
+            sid = str(val.get("session") or "").strip()
+            proj = str(val.get("project") or "").strip()
+            if sid:
+                if proj:
+                    project_by_session[sid] = proj
+                if pending_prompt:
+                    prompts_by_session.setdefault(sid, []).append(pending_prompt)
+            pending_prompt = None
+
+    # Keep only the most recent 16 prompts per session to stay lightweight
+    trimmed_prompts = {sid: plist[-16:] for sid, plist in prompts_by_session.items()}
+
+    if use_cache:
+        with _CACHE_LOCK:
+            _MUSE_TUI_CACHE["path"] = path_key
+            _MUSE_TUI_CACHE["sig"] = sig
+            _MUSE_TUI_CACHE["prompts"] = trimmed_prompts
+            _MUSE_TUI_CACHE["projects"] = project_by_session
+
+    return trimmed_prompts, project_by_session
+
+
+def _load_muse_runtime_meta(runtime_root: Path = MUSE_RUNTIME_SESSIONS_ROOT) -> dict[str, dict[str, Any]]:
+    """Read active Meta Muse Code runtime socket descriptors & verify live PIDs."""
+    live: dict[str, dict[str, Any]] = {}
+    if not runtime_root.is_dir():
+        return live
+    try:
+        for rpath in runtime_root.glob("*.json"):
+            try:
+                meta = json.loads(rpath.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            sid = str(meta.get("session_id") or "").strip()
+            if not sid:
+                continue
+            hint = str(meta.get("process_generation_hint") or "")
+            pid: int | None = None
+            if "pid=" in hint:
+                try:
+                    pid = int(hint.split("pid=", 1)[1].split()[0].strip(",;"))
+                except ValueError:
+                    pid = None
+            pid_alive = bool(pid and os.path.exists(f"/proc/{pid}"))
+            live[sid] = {
+                **meta,
+                "pid": pid if pid_alive else None,
+                "pid_alive": pid_alive,
+            }
+    except OSError:
+        pass
+    return live
+
+
+_MUSE_HIGH_SIGNAL_TOKENS = (
+    '"runtime.session.metadata"',
+    '"runtime.session.route_facts"',
+    '"run.model.configured"',
+    '"runtime.model_reconfigure.completed"',
+    '"runtime.user_intent.accepted"',
+    '"subagent.control.child_session_bound"',
+    '"subagent.control.spawn_accepted"',
+    '"model_completed"',
+    '"assistant_tool_calls_committed"',
+    '"tool_result_batch_committed"',
+    '"assistant_message_committed"',
+    '"reasoning_summary_committed"',
+    '"todo_snapshot_updated"',
+    '"goal_usage_attribution"',
+    '"started"',
+    '"failed"',
+    '"terminal"',
+    'compact',
+    'truncat',
+)
+
+
+def _read_muse_jsonl_window(
+    path: Path,
+    *,
+    head_bytes: int = 96_000,
+    tail_bytes: int = 960_000,
+    max_events: int = 260,
+) -> list[dict[str, Any]]:
+    """
+    Safely read high-signal events from a Meta Muse Code session.jsonl (1 KB to 1+ GB).
+    Uses bounded head+tail byte seeking and fast substring pre-filtering to skip bulky
+    encrypted reasoning blobs and streaming delta noise.
+    """
+    try:
+        size = path.stat().st_size
+        if size <= (head_bytes + tail_bytes):
+            raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        else:
+            with path.open("rb") as fh:
+                head_raw = fh.read(head_bytes)
+                fh.seek(max(0, size - tail_bytes))
+                tail_raw = fh.read()
+            head_lines = head_raw.decode("utf-8", errors="replace").splitlines()[:-1]
+            tail_lines = tail_raw.decode("utf-8", errors="replace").splitlines()[1:]
+            raw_lines = head_lines + tail_lines
+    except Exception:
+        return []
+
+    filtered: list[str] = []
+    for ln in raw_lines:
+        if not ln or ln[0] != "{":
+            continue
+        if '"encrypted_content"' in ln or '"reasoning_summary_delta"' in ln:
+            continue
+        if any(tok in ln for tok in _MUSE_HIGH_SIGNAL_TOKENS):
+            filtered.append(ln)
+
+    if len(filtered) > max_events:
+        filtered = filtered[:32] + filtered[-(max_events - 32):]
+
+    parsed: list[dict[str, Any]] = []
+    for ln in filtered:
+        try:
+            obj = json.loads(ln)
+            if isinstance(obj, dict):
+                parsed.append(obj)
+        except Exception:
+            continue
+    return parsed
+
+
+def _is_muse_slash_cmd(prompt: str) -> bool:
+    s = (prompt or "").strip()
+    return s.startswith("/") and len(s.split()) <= 2
+
+
+def parse_muse_session(
+    session_path: Path,
+    *,
+    tui_prompts: list[str] | None = None,
+    tui_project: str = "",
+    runtime_meta: dict[str, Any] | None = None,
+    now: float | None = None,
+    use_cache: bool = True,
+    is_subagent: bool = False,
+    parent_session_id: str = "",
+) -> SessionSnapshot | None:
+    """Parse a Meta Muse Code session.jsonl with (mtime_ns, st_size) fingerprint caching."""
+    if not session_path.is_file():
+        return None
+    now_ts = now if now is not None else time.time()
+    try:
+        st = session_path.stat()
+        mtime = st.st_mtime
+        mtime_ns = st.st_mtime_ns
+        st_size = st.st_size
+    except OSError:
+        return None
+
+    sess_dir = session_path.parent
+    sid = sess_dir.name
+    if not is_subagent and sess_dir.parent.name == "subagent":
+        is_subagent = True
+        parent_session_id = parent_session_id or f"muse:{sess_dir.parent.parent.name}"
+
+    subagent_dir = sess_dir / "subagent"
+    subagent_dir_count = 0
+    if not is_subagent and subagent_dir.is_dir():
+        try:
+            subagent_dir_count = sum(1 for _ in subagent_dir.iterdir())
+        except OSError:
+            subagent_dir_count = 0
+
+    lock_file = sess_dir / ".session.lock"
+    pid_alive = bool((runtime_meta or {}).get("pid_alive"))
+    active_now = pid_alive or (lock_file.exists() and (now_ts - mtime) <= 1800.0) or ((now_ts - mtime) <= 900.0)
+
+    prompts_list = list(tui_prompts or [])
+    cache_key = str(session_path)
+    fp = (mtime_ns, st_size, len(prompts_list), subagent_dir_count, is_subagent, tui_project)
+    if use_cache:
+        with _CACHE_LOCK:
+            cached = _MUSE_SESSION_CACHE.get(cache_key)
+            if cached and cached[0] == fp:
+                _MONITOR_METRICS["cache_hits"] += 1
+                snap = cached[1]
+                snap.is_active = active_now
+                return snap
+            _MONITOR_METRICS["cache_misses"] += 1
+
+    events = _read_muse_jsonl_window(session_path)
+    if not events and not prompts_list:
+        return None
+
+    model = ""
+    workspace_hint = (tui_project or "").strip()
+    started_at = 0.0
+    last_ts = mtime
+    turn_count = 0
+    tool_call_count = 0
+    muse_mutations = 0
+    muse_reads = 0
+    current_ctx_tokens = 0
+    peak_ctx_tokens = 0
+    prev_ctx_tokens = 0
+    compaction_count = 0
+    compaction_steps: list[int] = []
+    token_series: list[dict[str, Any]] = []
+    fallback_ctx_tokens = 0
+    texts: list[tuple[str, str, str]] = []
+    observed_subagents: set[str] = set()
+    event_prompts: list[str] = []
+
+    for p_txt in prompts_list:
+        if p_txt and not _is_muse_slash_cmd(p_txt):
+            texts.append(("user", "TUI_PROMPT", p_txt[:2200]))
+
+    for idx, rec in enumerate(events):
+        ts = _parse_muse_ts(rec.get("recorded_at") or rec.get("timestamp") or rec.get("created_at"))
+        if ts > 0:
+            if started_at == 0.0 or ts < started_at:
+                started_at = ts
+            if ts > last_ts:
+                last_ts = ts
+
+        ptype = str(rec.get("payload_type") or "")
+        payload = rec.get("payload")
+        if not isinstance(payload, dict):
+            continue
+
+        if ptype == "runtime.session.metadata":
+            md = payload.get("record") or {}
+            if isinstance(md, dict):
+                if md.get("model_id"):
+                    model = str(md["model_id"])
+                ws = str(md.get("workspace_root") or "").strip()
+                if ws and ws != str(Path.home()):
+                    workspace_hint = ws
+                    texts.append(("tool", "WORKSPACE", ws))
+            continue
+
+        if ptype == "runtime.session.route_facts":
+            rf = payload.get("record") or {}
+            if isinstance(rf, dict):
+                cwd = str(rf.get("cwd") or "").strip()
+                if cwd and cwd != str(Path.home()):
+                    workspace_hint = workspace_hint or cwd
+                    texts.append(("tool", "CWD", cwd))
+            continue
+
+        if ptype == "run.model.configured":
+            rm = payload.get("record") or {}
+            if isinstance(rm, dict) and rm.get("model_id"):
+                model = str(rm["model_id"])
+            continue
+
+        if ptype == "runtime.model_reconfigure.completed":
+            mr = payload.get("record") or {}
+            eff = mr.get("effective") if isinstance(mr, dict) else None
+            if isinstance(eff, dict) and eff.get("model_id"):
+                model = str(eff["model_id"])
+            continue
+
+        if ptype == "runtime.user_intent.accepted":
+            turn_count += 1
+            blocks = payload.get("refill_blocks") or []
+            for blk in blocks:
+                if isinstance(blk, dict) and blk.get("text"):
+                    ptxt = str(blk["text"]).strip()
+                    if ptxt and not _is_muse_slash_cmd(ptxt):
+                        event_prompts.append(ptxt)
+                        texts.append(("user", "USER_INTENT", ptxt[:2400]))
+            continue
+
+        if ptype in {"subagent.control.child_session_bound", "subagent.control.spawn_accepted"}:
+            srec = payload.get("record") or {}
+            if isinstance(srec, dict):
+                cid = str(srec.get("child_session_id") or srec.get("subagent_id") or f"sub-{idx}")
+                observed_subagents.add(cid)
+            continue
+
+        ev = payload.get("event")
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("kind") or "")
+        kind_low = kind.lower()
+
+        if "compact" in kind_low or "truncat" in kind_low:
+            compaction_count += 1
+            compaction_steps.append(int(rec.get("sequence") or len(token_series)))
+
+        if kind == "started" and ev.get("prompt"):
+            ptxt = str(ev["prompt"]).strip()
+            if ptxt.startswith("Workflow child completion protocol:"):
+                is_subagent = True
+            elif ptxt and not _is_muse_slash_cmd(ptxt):
+                if not event_prompts or event_prompts[-1] != ptxt:
+                    turn_count += 1
+                    event_prompts.append(ptxt)
+                    texts.append(("user", "STARTED_PROMPT", ptxt[:2400]))
+
+        elif kind == "model_completed":
+            if ev.get("model"):
+                model = str(ev["model"])
+            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            # Muse reports cache_read_tokens as a subset of input_tokens (never additive)
+            in_tok = int(usage.get("input_tokens") or 0)
+            est_tok = int(ev.get("estimated_prompt_tokens") or 0)
+            cache_tok = int(usage.get("cache_read_tokens") or usage.get("cached_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
+            ctx_tok = max(in_tok, est_tok, cache_tok)
+            step_num = int(rec.get("sequence") or len(token_series) + 1)
+            if ctx_tok > 0:
+                if prev_ctx_tokens >= 40_000 and ctx_tok < int(prev_ctx_tokens * 0.55):
+                    compaction_count += 1
+                    compaction_steps.append(step_num)
+                prev_ctx_tokens = ctx_tok
+                current_ctx_tokens = ctx_tok
+                if ctx_tok > peak_ctx_tokens:
+                    peak_ctx_tokens = ctx_tok
+                token_series.append({
+                    "step": step_num,
+                    "tokens": ctx_tok,
+                    "output": out_tok,
+                    "ts": round(ts or last_ts, 1),
+                    "compacted": step_num in compaction_steps,
+                })
+
+        elif kind == "goal_usage_attribution":
+            raw_grec = ev.get("record")
+            grec: dict[str, Any] = raw_grec if isinstance(raw_grec, dict) else {}
+            raw_owner = grec.get("owner")
+            owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
+            owner_type = str(owner.get("owner_type") or "")
+            if owner_type == "workflow_child":
+                is_subagent = True
+            if owner_type == "main_root" or (is_subagent and owner_type == "workflow_child"):
+                raw_qty = grec.get("quantity")
+                qty: dict[str, Any] = raw_qty if isinstance(raw_qty, dict) else {}
+                q_in = int(qty.get("input_tokens") or 0)
+                if q_in > fallback_ctx_tokens:
+                    fallback_ctx_tokens = q_in
+
+        elif kind == "assistant_tool_calls_committed":
+            tcalls = ev.get("tool_calls") or []
+            if isinstance(tcalls, list):
+                tool_call_count += len(tcalls)
+                for tc in tcalls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "tool")
+                    tname_low = tname.lower()
+                    targs = str(tc.get("args") or "")
+                    if any(mk in tname_low for mk in _MUSE_MUTATION_TOOLS):
+                        muse_mutations += 1
+                    elif any(rk in tname_low for rk in ("read", "list", "glob", "grep", "search", "view", "find")):
+                        muse_reads += 1
+                    elif any(mk in targs for mk in ("pytest", "gradlew", "npm run build", "git commit", "cargo ", "unity", "edit_file", "write_file")):
+                        muse_mutations += 1
+                    texts.append(("tool", "TOOL_CALL", f"{tname}: {targs}"[:1400]))
+
+        elif kind == "tool_result_batch_committed":
+            results = ev.get("results") or []
+            if isinstance(results, list):
+                for res in results:
+                    if not isinstance(res, dict):
+                        continue
+                    est_p = int(res.get("estimated_prompt_tokens") or 0)
+                    if est_p > fallback_ctx_tokens:
+                        fallback_ctx_tokens = est_p
+                    rtxt = str(res.get("text") or "").strip()
+                    if rtxt:
+                        texts.append(("tool", "TOOL_RESULT", rtxt[:1600]))
+
+        elif kind == "assistant_message_committed":
+            atxt = str(ev.get("text") or "").strip()
+            if atxt:
+                texts.append(("model", "RESPONSE", atxt[:1800]))
+
+        elif kind == "reasoning_summary_committed":
+            rtxt = str(ev.get("text") or "").strip()
+            if rtxt:
+                texts.append(("model", "THINKING", rtxt[:800]))
+
+        elif kind == "todo_snapshot_updated":
+            items = ev.get("items") or []
+            if isinstance(items, list):
+                todo_txt = " | ".join(str(it.get("text") or "") for it in items[:8] if isinstance(it, dict) and it.get("text"))
+                if todo_txt:
+                    texts.append(("model", "TODOS", todo_txt[:1000]))
+
+        elif kind == "failed" or str(ev.get("terminal") or "").lower() in {"failed", "error"}:
+            reason = str(ev.get("reason") or "Muse execution error").strip()
+            texts.append(("tool", "ERROR", f"ERROR: {reason}"[:600]))
+
+    if current_ctx_tokens == 0 and fallback_ctx_tokens > 0:
+        current_ctx_tokens = fallback_ctx_tokens
+        peak_ctx_tokens = max(peak_ctx_tokens, fallback_ctx_tokens)
+        token_series.append({"step": 1, "tokens": fallback_ctx_tokens, "output": 0, "ts": round(last_ts, 1), "compacted": False})
+
+    if started_at == 0.0:
+        started_at = mtime
+    duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
+    model_final = model or "muse-spark-1.3"
+    raw_limit, compaction_ceiling = resolve_model_windows(model_final)
+    context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
+    raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
+
+    token_vel = 0.0
+    est_min_to_compact: float | None = None
+    est_turns_to_compact: float | None = None
+    if len(token_series) >= 2:
+        segment = token_series
+        if compaction_steps:
+            last_c = compaction_steps[-1]
+            post = [p for p in token_series if p["step"] >= last_c]
+            if len(post) >= 2:
+                segment = post
+        first_pt = segment[0]
+        last_pt = segment[-1]
+        delta_tok = max(0, last_pt["tokens"] - first_pt["tokens"])
+        delta_min = max(0.25, (last_pt["ts"] - first_pt["ts"]) / 60.0)
+        token_vel = round(delta_tok / delta_min, 1)
+        avg_per_step = delta_tok / max(1, len(segment) - 1)
+        remaining = max(0, compaction_ceiling - current_ctx_tokens)
+        if token_vel > 100:
+            est_min_to_compact = round(remaining / token_vel, 1)
+        if avg_per_step > 100:
+            est_turns_to_compact = round(remaining / avg_per_step, 1)
+    elif current_ctx_tokens > 0:
+        token_vel = round(current_ctx_tokens / duration_min, 1)
+
+    signals = _extract_signals_from_texts(texts)
+    compaction_count = max(compaction_count, int(signals.get("summary_compactions") or 0))
+    total_subagents = max(subagent_dir_count, len(observed_subagents))
+
+    # Resolve cleanest human-readable title (prefer meaningful non-slash prompt from event or tui-history)
+    meaningful_prompts = [p for p in [*event_prompts, *prompts_list] if p and not _is_muse_slash_cmd(p) and not p.startswith("[WAR ROOM")]
+    title = ""
+    if meaningful_prompts:
+        title = _truncate_title(meaningful_prompts[0], 84)
+    elif signals["dominant_entity"]:
+        prefix = "Muse Subagent" if is_subagent else "Muse"
+        title = f"{prefix} · {signals['dominant_entity']}"
+    else:
+        title = f"Muse {'Subagent ' if is_subagent else 'Session '}{sid[:8]}"
+
+    effective_turn_count = max(
+        turn_count,
+        len([p for p in prompts_list if p and not _is_muse_slash_cmd(p)]),
+        1 if token_series else 0,
+    )
+    effective_workspace = signals["workspace_path"]
+    if not effective_workspace and workspace_hint and workspace_hint != str(Path.home()):
+        effective_workspace = workspace_hint
+
+    if len(token_series) > 28:
+        stride = max(1, len(token_series) // 28)
+        token_series = token_series[::stride][-28:]
+
+    snap = SessionSnapshot(
+        session_id=f"muse:{sid}",
+        runtime="muse",
+        title=title,
+        model=model_final,
+        is_active=active_now,
+        started_at=round(started_at, 1),
+        last_activity_at=round(mtime, 1),
+        duration_min=duration_min,
+        turn_count=effective_turn_count,
+        step_count=len(events),
+        tool_call_count=tool_call_count,
+        mutation_count=max(signals["mutation_count"], muse_mutations),
+        read_count=max(signals["read_count"], muse_reads),
+        error_count=signals["error_count"],
+        current_context_tokens=current_ctx_tokens,
+        peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
+        compaction_count=compaction_count,
+        raw_context_limit=raw_limit,
+        compaction_ceiling=compaction_ceiling,
+        context_fill_ratio=context_fill_ratio,
+        raw_fill_ratio=raw_fill_ratio,
+        token_velocity_per_min=token_vel,
+        est_minutes_to_compaction=est_min_to_compact,
+        est_turns_to_compaction=est_turns_to_compact,
+        compression_streaks=compaction_count,
+        explicit_bot_request=signals["explicit_bot_request"],
+        is_subagent=is_subagent,
+        parent_session_id=parent_session_id,
+        subagent_count=total_subagents,
+        dominant_entity=signals["dominant_entity"],
+        dominant_entity_type=signals["dominant_entity_type"],
+        dominant_share=signals["dominant_share"],
+        entity_counts=signals["entity_counts"],
+        family_members=signals["family_members"],
+        workspace_path=effective_workspace,
+        domain=signals["domain"],
+        ports=signals["ports"],
+        extensions=signals["extensions"],
+        key_files=signals["key_files"],
+        verified_commands=signals["verified_commands"],
+        pitfalls=signals["pitfalls"],
+        user_prompts=signals["user_prompts"],
+        token_series=token_series,
+        compaction_steps=compaction_steps,
+        stack_signals=signals["stack_signals"],
+        source_path=str(session_path),
+    )
+
+    if use_cache:
+        with _CACHE_LOCK:
+            _MUSE_SESSION_CACHE[cache_key] = (fp, snap)
+            if len(_MUSE_SESSION_CACHE) > 96:
+                oldest = sorted(_MUSE_SESSION_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
+                for k, _ in oldest:
+                    _MUSE_SESSION_CACHE.pop(k, None)
+    return snap
+
+
+def scan_muse_sessions(
+    *,
+    sessions_root: Path = MUSE_SESSIONS_ROOT,
+    tui_history_path: Path = MUSE_TUI_HISTORY_PATH,
+    runtime_root: Path = MUSE_RUNTIME_SESSIONS_ROOT,
+    limit: int = 5,
+    include_subagents: bool = True,
+    max_subagents_per_session: int = 2,
+    max_age_sec: float = 86_400.0,
+) -> list[SessionSnapshot]:
+    """Scan Meta Muse Code sessions (~/.local/share/muse/sessions/*/*/*/*/session.jsonl) with fingerprint caching."""
+    if not sessions_root.is_dir():
+        return []
+    now = time.time()
+    prompts_by_sid, projects_by_sid = _load_muse_tui_history(tui_history_path)
+    runtime_meta_map = _load_muse_runtime_meta(runtime_root)
+
+    candidates: list[tuple[float, Path]] = []
+    try:
+        # Walk YYYY/MM/DD/<session_id>/session.jsonl cleanly without recursively scanning subagent trees
+        for sp in sessions_root.glob("*/*/*/*/session.jsonl"):
+            if not sp.is_file():
+                continue
+            try:
+                mtime = sp.stat().st_mtime
+            except OSError:
+                continue
+            sid = sp.parent.name
+            is_live_pid = bool((runtime_meta_map.get(sid) or {}).get("pid_alive"))
+            if max_age_sec > 0 and not is_live_pid and (now - mtime) > max_age_sec:
+                continue
+            candidates.append((mtime, sp))
+    except OSError:
+        return []
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    out: list[SessionSnapshot] = []
+    for _, sp in candidates[:limit]:
+        sid = sp.parent.name
+        snap = parse_muse_session(
+            sp,
+            tui_prompts=prompts_by_sid.get(sid),
+            tui_project=projects_by_sid.get(sid, ""),
+            runtime_meta=runtime_meta_map.get(sid),
+            now=now,
+        )
+        if snap is not None:
+            out.append(snap)
+
+        if include_subagents and max_subagents_per_session > 0:
+            sub_dir = sp.parent / "subagent"
+            if sub_dir.is_dir():
+                sub_cands: list[tuple[float, Path]] = []
+                try:
+                    for child in sub_dir.iterdir():
+                        csp = child / "session.jsonl"
+                        if not csp.is_file():
+                            continue
+                        try:
+                            cmtime = csp.stat().st_mtime
+                        except OSError:
+                            continue
+                        if max_age_sec > 0 and (now - cmtime) > max_age_sec:
+                            continue
+                        sub_cands.append((cmtime, csp))
+                except OSError:
+                    sub_cands = []
+                sub_cands.sort(key=lambda item: item[0], reverse=True)
+                for _, csp in sub_cands[:max_subagents_per_session]:
+                    sub_snap = parse_muse_session(
+                        csp,
+                        tui_project=projects_by_sid.get(sid, ""),
+                        now=now,
+                        is_subagent=True,
+                        parent_session_id=f"muse:{sid}",
+                    )
+                    if sub_snap is not None:
+                        out.append(sub_snap)
+    return out
+
+
 def build_synthetic_snapshot(payload: dict[str, Any]) -> SessionSnapshot:
     now = time.time()
     session_id = str(payload.get("session_id") or f"sim:{int(now * 1000)}")
     runtime = str(payload.get("runtime") or "synthetic")
-    model = str(payload.get("model") or "gemini-4-neon-high")
+    model = str(payload.get("model") or ("muse-spark-1.3" if runtime == "muse" else "gemini-4-neon-high"))
     raw_limit, compaction_ceiling = resolve_model_windows(model)
 
     messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
@@ -980,6 +1742,7 @@ def build_synthetic_snapshot(payload: dict[str, Any]) -> SessionSnapshot:
         explicit_bot_request=bool(payload.get("explicit_bot_request", signals["explicit_bot_request"])),
         is_subagent=bool(payload.get("is_subagent", False)),
         parent_session_id=str(payload.get("parent_session_id") or ""),
+        subagent_count=int(payload.get("subagent_count") or 0),
         dominant_entity=str(payload.get("dominant_entity") or signals["dominant_entity"]),
         dominant_entity_type=str(payload.get("dominant_entity_type") or signals["dominant_entity_type"]),
         dominant_share=float(payload.get("dominant_share") if payload.get("dominant_share") is not None else signals["dominant_share"]),
@@ -1003,11 +1766,13 @@ def scan_all_live_sessions(
     *,
     agy_limit: int = 12,
     hermes_limit: int = 5,
+    muse_limit: int = 5,
     max_age_sec: float = 86_400.0,
 ) -> list[SessionSnapshot]:
     t0 = time.perf_counter()
     snaps = scan_agy_sessions(limit=agy_limit, max_age_sec=max_age_sec)
     snaps.extend(scan_hermes_sessions(limit=hermes_limit, max_age_sec=max_age_sec))
+    snaps.extend(scan_muse_sessions(limit=muse_limit, max_age_sec=max_age_sec))
     snaps.sort(key=lambda s: (1 if s.is_active else 0, s.last_activity_at), reverse=True)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     with _CACHE_LOCK:

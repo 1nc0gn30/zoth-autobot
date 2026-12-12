@@ -1,17 +1,46 @@
-# Zoth AutoBot (`zoth-autobot` · v2.0.0)
+# Zoth AutoBot (`zoth-autobot` · v2.3.0)
 
-Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)** and **Hermes** AI agents — engineered to decide **when** to forge, evolve, route, or withhold a specialist bot and **what archetype/identity** that bot should embody.
+Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **Hermes**, and **Meta Muse Code** AI agents — engineered to decide **when** to forge, evolve, route, or withhold a specialist bot and **what archetype/identity** that bot should embody.
 
-**Zero over-botting. Zero under-botting. Exact timing before context compaction.**
+**Zero over-botting. Zero under-botting. Exact timing before context compaction across all 3 runtimes.**
 
 - **Local Workstation URL:** `http://127.0.0.1:8192`
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot`
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service`
-- **CLI Binary:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, ZothOS chroot)
-- **MCP Stdio Server:** `zoth-autobot mcp` (`mcp_server.py`, JSON-RPC 2.0)
-- **Live Bridge Target:** Syncs forged & evolved bots directly into **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`)
+- **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, mirrored in ZothOS chroot) delegating to `cli.py` (`status`, `scan --runtime muse`, `handoffs`, `continuity`, `timeline`, `simulate`, `calibration`, `audit`, `bots`, `forge`, `export`, `mcp`, `--local`, plus `open`/`serve`)
+- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, 10 tools including `autobot_handoffs`, `autobot_project_continuity`, `autobot_timeline`, `autobot_simulate_session`)
+- **Live Bridge Targets:** Two-way integration with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots` & `/api/autobot/*`) and TTL-cached **Chronicle Vault** recall (`http://127.0.0.1:8161/api/continuity/recall`)
 
-## What It Does (v2.0.0)
+## What's New in v2.3.0
+
+1. **TTL-Cached Chronicle Vault Continuity Recall Bridge (`bridge.py`, `GET /api/continuity/project?q=...`)**:
+   - Connects AutoBot directly to Chronicle Vault (`:8161`) with a bounded 45s TTL cache, strict `<= 1.0s` timeout, and 10s offline circuit-breaker backoff so AutoBot remains sub-millisecond and resilient even when `:8161` is offline.
+2. **Enriched Cross-Agent Handoffs & Forged/Evolved Bot Guardrails**:
+   - Enriches `/api/handoffs` and `/api/overview` handoff clusters with `vault_continuity` (`open_loops_count`, `high_severity_count`, `breakage_warnings`, `warning_lines`) and idempotently injects open continuity guardrails into forged & evolved bot system prompts and pinned memories.
+
+## What's New in v2.2.0
+
+1. **Global CLI Delegation (`~/.local/bin/zoth-autobot` + ZothOS chroot + `cli.py`)**:
+   - Cleanly delegates to `cli.py` while keeping `open`, `serve`, and `mcp` shortcuts so global `zoth-autobot` supports `--runtime muse`, `handoffs`, `timeline`, `simulate`, and offline `--local` execution in any flag order.
+2. **Rolling Compaction Horizon Timeline & Burn-Rate Sparklines (`GET /api/timeline`)**:
+   - Zero-disk-I/O in-memory rolling ring buffer (`deque(maxlen=120)`) preserving ~150× CPU fingerprint-cache efficiency while tracking context fill %, token burn velocity (`tok/min`), and compaction ETA across **AGY**, **Hermes**, and **Meta Muse Code** with live SVG burn-rate sparkline cards in Tab `01 · Live Agent Radar`.
+3. **Interactive Live Governor Simulator & What-If Lab (`POST /api/simulate/session`)**:
+   - Runs arbitrary session profiles (runtime, fill %, turns, mutations, errors, dwell ticks, recurrence, subagent, compaction reset, cross-agent handoff, live bot dedupe, and non-destructive What-If policy/budget overrides) through the real 5-axis Schmitt-Trigger governor and returns exact per-axis weighted contributions (`G`/`D`/`W`/`F`/`N`), boosts, hysteresis transition trace, and step-by-step decision reasoning.
+4. **Enriched Cross-Agent Handoff ETA Telemetry (`governor.py`, `/api/handoffs`)**:
+   - Computes `min_eta_minutes`, `min_turns_to_compaction`, `max_burn_tok_per_min`, `urgency`, and `unify_action` per cross-agent handoff cluster for 1-click unification into Shared Project Bots inside Zoth Bot OS (`02 · Project Bots`).
+
+## Earlier v2.1.0 Milestones
+
+1. **Fingerprint-Cached Meta Muse Code Session Monitor (`context_monitor.py`)**:
+   - Monitors `~/.local/share/muse/sessions/*/*/*/*/session.jsonl`, `~/.local/share/muse/tui-history.jsonl`, and `~/.local/share/muse/runtime/muse/sessions/*.json` alongside AGY transcripts and Hermes SQLite sessions.
+   - Bounded head+tail seeking + substring pre-filtering parses even **1 GB+** Muse session logs in milliseconds while `(mtime_ns, st_size)` fingerprint caching preserves ~150× CPU efficiency.
+   - Tracks accurate non-double-counted `muse-spark` / `muse-wonder` context occupancy, microsecond-precision token velocity, compaction drops, Quest/Unity/home-repo focus, and Muse `subagent/` worker trees.
+2. **Cross-Agent Handoff & Multi-Runtime Continuity (`governor.py`, `/api/handoffs`)**:
+   - Automatically detects when 2+ runtimes (`AGY ↔ Hermes ↔ Muse`) focus on the same project family and elevates shared Project Bot memory synthesis so context never fragments across agents.
+3. **Hardened Over-Bot / Under-Bot Calibration & 9-Scenario Proof Suite**:
+   - Expands deterministic proof suite to 9 scenarios (including `muse_deep_sprint` & `cross_agent_handoff`) with explicit Over-Bot / Under-Bot / Muse / FP-FN rate breakdown.
+   - Enforces strict Schmitt-Trigger ordering (`release < incubate < spawn`) during adaptive operator calibration and tracks per-runtime feedback counters.
+   - Reduces daemon disk/network churn via 10s TTL Bot OS cache + dirty-checked state persistence.
 
 1. **Sub-Millisecond Cached Context Window Monitor (`context_monitor.py`)**:
    - Continuously inspects running Antigravity (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`) and Hermes (`~/.hermes/state.db`, read-only with 30s refresh throttle) sessions using `(mtime_ns, st_size)` fingerprint caching (reducing background CPU load ~150×).
