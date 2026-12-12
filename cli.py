@@ -78,7 +78,7 @@ def _hoist_global_flags(argv: list[str]) -> list[str]:
             rest.extend([tok, argv[i + 1]])
             i += 2
             continue
-        if tok in {"--local", "--json"}:
+        if tok in {"--local", "--json", "--table"}:
             front.append(tok)
             i += 1
         elif tok == "--url" and i + 1 < len(argv):
@@ -91,6 +91,111 @@ def _hoist_global_flags(argv: list[str]) -> list[str]:
             rest.append(tok)
             i += 1
     return front + rest
+
+
+def _bar(pct: float, width: int = 10) -> str:
+    clamped = max(0.0, min(100.0, float(pct or 0.0)))
+    filled = int(round((clamped / 100.0) * width))
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + "]"
+
+
+def _format_table(cmd: str, payload: dict[str, Any]) -> str:
+    """Render a zero-dependency human-readable aligned terminal table for CLI commands."""
+    if not isinstance(payload, dict) or not payload.get("ok", True):
+        return json.dumps(payload, indent=2)
+
+    if cmd == "scan":
+        sessions = payload.get("sessions") or []
+        lines = [
+            f"ZOTH AUTOBOT SCAN ({len(sessions)} windows)",
+            f"{'RUNTIME':8s} {'FILL':18s} {'SCORE':6s} {'DECISION':15s} {'FOCUS':20s} TITLE",
+            "-" * 96,
+        ]
+        for s in sessions:
+            cw = s.get("context_window") or {}
+            fp = float(cw.get("fill_pct") or 0.0)
+            rt = str(s.get("runtime") or "").upper()[:7]
+            dec = str(s.get("decision") or "")[:14]
+            ent = str((s.get("focus") or {}).get("dominant_entity") or "general")[:19]
+            ttl = str(s.get("title") or "").replace("\n", " ")[:36]
+            lines.append(f"{rt:8s} {_bar(fp)} {fp:4.0f}%  {float(s.get('composite_score') or 0.0):5.2f}  {dec:15s} {ent:20s} {ttl}")
+        return "\n".join(lines)
+
+    if cmd == "doctor":
+        lines = [
+            f"ZOTH AUTOBOT DOCTOR v{payload.get('version', '')} — {payload.get('status')} ({payload.get('passed')}/{payload.get('total')} PASS, {payload.get('rss_mb')} MB RSS)",
+            f"{'STATUS':8s} {'CHECK':36s} DETAIL",
+            "-" * 96,
+        ]
+        for c in payload.get("checks") or []:
+            lines.append(f"{str(c.get('status') or '').upper():8s} {str(c.get('label') or '')[:35]:36s} {c.get('detail', '')}")
+        return "\n".join(lines)
+
+    if cmd == "timeline":
+        lines = [
+            f"COMPACTION HORIZON TIMELINE (Burn: {payload.get('fleet_burn_tok_per_min', 0)} tok/min, Rescue >= {payload.get('rescue_threshold_pct', 68)}%)",
+            f"{'RUNTIME':10s} {'STATUS':10s} {'MAX FILL':18s} {'BURN/MIN':11s} {'ETA':10s} TOP SESSION",
+            "-" * 96,
+        ]
+        for r in payload.get("runtimes") or []:
+            fp = float(r.get("max_fill_pct") or 0.0)
+            eta = f"{r['soonest_eta_min']}m" if r.get("soonest_eta_min") is not None else "stable"
+            lines.append(
+                f"{str(r.get('runtime') or '').upper():10s} {str(r.get('status') or ''):10s} "
+                f"{_bar(fp)} {fp:4.0f}%  {float(r.get('burn_tok_per_min') or 0.0):8.0f}t/m {eta:10s} "
+                f"{str(r.get('top_session_title') or '')[:32]}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "alerts":
+        alerts = payload.get("alerts") or []
+        lines = [f"EQUILIBRIUM TRANSITION ALERTS ({len(alerts)})", f"{'SEVERITY':10s} {'KIND':23s} {'RUNTIME':8s} MESSAGE", "-" * 96]
+        if not alerts:
+            lines.append("(no transition alerts recorded yet)")
+        for a in alerts:
+            lines.append(
+                f"{str(a.get('severity') or '').upper():10s} {str(a.get('kind') or '')[:22]:23s} "
+                f"{str(a.get('runtime') or '').upper():8s} {a.get('message', '')}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "bots":
+        bots = payload.get("bots") or []
+        lines = [f"UNIFIED BOT REGISTRY ({len(bots)} bots · Bot OS {'ONLINE' if payload.get('bot_os_online') else 'STANDBY'})", f"{'ID':24s} {'SOURCE':14s} {'MEM':5s} NAME", "-" * 80]
+        for b in bots:
+            mems = len(b.get("pinned_memories") or []) if isinstance(b.get("pinned_memories"), list) else int(b.get("memory_count") or 0)
+            lines.append(f"{str(b.get('id') or '')[:23]:24s} {str(b.get('source') or '')[:13]:14s} {mems:<5d} {b.get('name', '')}")
+        return "\n".join(lines)
+
+    if cmd == "handoffs":
+        hos = payload.get("handoffs") or []
+        lines = [f"CROSS-AGENT HANDOFFS ({len(hos)} · Vault {'ONLINE' if payload.get('vault_online') else 'STANDBY'})", f"{'ENTITY':22s} {'RUNTIMES':18s} {'URGENCY':10s} ACTION", "-" * 80]
+        if not hos:
+            lines.append("(zero active cross-agent handoff clusters)")
+        for h in hos:
+            rts = "<->".join(str(r).upper() for r in (h.get("runtimes") or []))
+            lines.append(f"{str(h.get('entity') or '')[:21]:22s} {rts[:17]:18s} {str(h.get('urgency') or ''):10s} {h.get('recommended_action', '')}")
+        return "\n".join(lines)
+
+    return json.dumps(payload, indent=2)
+
+
+def _emit_output(cmd: str, raw_or_obj: Any, *, table: bool = False) -> None:
+    if isinstance(raw_or_obj, str):
+        if table:
+            try:
+                parsed = json.loads(raw_or_obj)
+                if isinstance(parsed, dict):
+                    print(_format_table(cmd, parsed))
+                    return
+            except Exception:
+                pass
+        print(raw_or_obj)
+        return
+    if table and isinstance(raw_or_obj, dict):
+        print(_format_table(cmd, raw_or_obj))
+        return
+    print(json.dumps(raw_or_obj, indent=2))
 
 
 def _build_sim_payload(args: argparse.Namespace) -> dict[str, Any]:
@@ -140,6 +245,7 @@ def run_cli(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--local", action="store_true", help="Run directly in-process without contacting HTTP daemon")
     parser.add_argument("--json", action="store_true", help="Force JSON output (including export)")
+    parser.add_argument("--table", action="store_true", help="Render human-readable aligned terminal table (scan, doctor, timeline, alerts, bots, handoffs)")
 
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status", help="Query governor daemon health")
@@ -242,6 +348,15 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     sub.add_parser("metrics", help="Print Prometheus/OpenMetrics 0.0.4 telemetry exposition")
 
+    p_al = sub.add_parser("alerts", help="Show recent equilibrium state-transition alerts (rescue / forge promotions)")
+    p_al.add_argument("--limit", type=int, default=20, help="Max alerts to display (default: 20)")
+    p_al.add_argument("--severity", choices=["", "critical", "high"], default="", help="Optional severity filter")
+
+    p_w = sub.add_parser("watch", help="Live terminal monitor polling context windows and printing transition alerts")
+    p_w.add_argument("--interval", type=float, default=3.0, help="Refresh interval in seconds (default: 3.0)")
+    p_w.add_argument("--count", type=int, default=0, help="Number of ticks before exiting (0 = continuous until Ctrl+C)")
+    p_w.add_argument("--runtime", choices=["all", "agy", "hermes", "muse"], default="all")
+
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
     args = parser.parse_args(norm_argv)
@@ -286,7 +401,7 @@ def run_cli(argv: list[str] | None = None) -> int:
             print(json.dumps(lifecycle.audit_fleet_hygiene(bridge.get_unified_bots()["bots"]), indent=2))
             return 0
         if cmd == "bots":
-            print(json.dumps(bridge.get_unified_bots(), indent=2))
+            _emit_output("bots", bridge.get_unified_bots(), table=args.table and not args.json)
             return 0
         if cmd == "ledger":
             entries = bridge.read_ledger(limit=args.limit, event_type=args.event_type)
@@ -294,7 +409,7 @@ def run_cli(argv: list[str] | None = None) -> int:
             return 0
         if cmd == "doctor":
             doc = diagnostics.run_doctor(version=autobot_server.VERSION, check_bridges=not bool(args.no_bridges))
-            print(json.dumps(doc, indent=2))
+            _emit_output("doctor", doc, table=args.table and not args.json)
             return 0 if doc.get("ok") else 1
         if cmd == "replay":
             eng = autobot_server.AutoBotEngine()
@@ -338,7 +453,7 @@ def run_cli(argv: list[str] | None = None) -> int:
                 include_subagents=bool(args.include_subagents),
                 persist_state=False,
             )
-            print(json.dumps(tl, indent=2))
+            _emit_output("timeline", tl, table=args.table and not args.json)
             return 0
         if cmd in {"scan", "handoffs", "overview"}:
             eng = autobot_server.AutoBotEngine()
@@ -346,33 +461,31 @@ def run_cli(argv: list[str] | None = None) -> int:
             if cmd == "overview":
                 print(json.dumps(ov, indent=2))
             elif cmd == "handoffs":
-                print(
-                    json.dumps(
-                        {
-                            "ok": True,
-                            "count": len(ov["handoffs"]),
-                            "vault_online": ov["summary"]["vault_online"],
-                            "runtime_counts": ov["summary"]["runtime_counts"],
-                            "handoffs": ov["handoffs"],
-                        },
-                        indent=2,
-                    )
+                _emit_output(
+                    "handoffs",
+                    {
+                        "ok": True,
+                        "count": len(ov["handoffs"]),
+                        "vault_online": ov["summary"]["vault_online"],
+                        "runtime_counts": ov["summary"]["runtime_counts"],
+                        "handoffs": ov["handoffs"],
+                    },
+                    table=args.table and not args.json,
                 )
             else:
                 sessions = ov["sessions"]
                 if args.runtime != "all":
                     sessions = [s for s in sessions if s.get("runtime") == args.runtime]
-                print(
-                    json.dumps(
-                        {
-                            "ok": True,
-                            "count": len(sessions),
-                            "runtime_filter": args.runtime,
-                            "runtime_counts": ov["summary"]["runtime_counts"],
-                            "sessions": sessions,
-                        },
-                        indent=2,
-                    )
+                _emit_output(
+                    "scan",
+                    {
+                        "ok": True,
+                        "count": len(sessions),
+                        "runtime_filter": args.runtime,
+                        "runtime_counts": ov["summary"]["runtime_counts"],
+                        "sessions": sessions,
+                    },
+                    table=args.table and not args.json,
                 )
             return 0
         if cmd == "forge":
@@ -425,6 +538,29 @@ def run_cli(argv: list[str] | None = None) -> int:
         if cmd == "metrics":
             eng = autobot_server.AutoBotEngine()
             sys.stdout.write(eng.render_prometheus_metrics())
+            return 0
+        if cmd == "alerts":
+            eng = autobot_server.AutoBotEngine()
+            eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
+            al = eng.get_alerts(limit=args.limit, severity=args.severity)
+            _emit_output("alerts", {"ok": True, "count": len(al), "severity_filter": args.severity or "all", "alerts": al}, table=args.table and not args.json)
+            return 0
+        if cmd == "watch":
+            import time as _time
+            eng = autobot_server.AutoBotEngine()
+            interval = max(0.2, float(args.interval or 3.0))
+            max_ticks = max(0, int(args.count or 0))
+            tick = 0
+            try:
+                while max_ticks == 0 or tick < max_ticks:
+                    tick += 1
+                    ov = eng.build_overview(force_refresh=True, persist_state=False)
+                    sessions = ov["sessions"] if args.runtime == "all" else [s for s in ov["sessions"] if s.get("runtime") == args.runtime]
+                    print(_format_table("scan", {"ok": True, "sessions": sessions}))
+                    if max_ticks == 0 or tick < max_ticks:
+                        _time.sleep(interval)
+            except KeyboardInterrupt:
+                pass
             return 0
 
     # HTTP daemon client mode
@@ -505,11 +641,35 @@ def run_cli(argv: list[str] | None = None) -> int:
         )
     elif cmd == "metrics":
         code, text = _http_call(args.url, "/metrics")
+    elif cmd == "alerts":
+        params_a = [f"limit={int(args.limit)}"]
+        if args.severity:
+            params_a.append(f"severity={urllib.parse.quote(args.severity)}")
+        code, text = _http_call(args.url, f"/api/alerts?{'&'.join(params_a)}")
+    elif cmd == "watch":
+        import time as _time
+        interval = max(0.2, float(args.interval or 3.0))
+        max_ticks = max(0, int(args.count or 0))
+        q_w = f"?refresh=1&runtime={urllib.parse.quote(args.runtime)}" if args.runtime != "all" else "?refresh=1"
+        tick = 0
+        try:
+            while max_ticks == 0 or tick < max_ticks:
+                tick += 1
+                wcode, wtext = _http_call(args.url, f"/api/sessions{q_w}")
+                if not (200 <= wcode < 300):
+                    print(wtext)
+                    return 1
+                _emit_output("scan", wtext, table=True)
+                if max_ticks == 0 or tick < max_ticks:
+                    _time.sleep(interval)
+        except KeyboardInterrupt:
+            pass
+        return 0
     else:
         parser.print_help()
         return 0
 
-    print(text)
+    _emit_output(cmd, text, table=args.table and not args.json)
     return 0 if 200 <= code < 300 else 1
 
 

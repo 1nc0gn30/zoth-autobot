@@ -1334,7 +1334,7 @@ def test_mcp_stdio_main_wire_loop_parse_errors_and_notifications(isolated_env: P
     assert responses[0]["error"]["code"] == -32700  # Parse error
     assert responses[1]["error"]["code"] == -32600  # Invalid Request
     assert responses[2]["id"] == 1 and responses[2]["result"] == {}
-    assert responses[3]["id"] == 2 and len(responses[3]["result"]["tools"]) == 12
+    assert responses[3]["id"] == 2 and len(responses[3]["result"]["tools"]) == 13
     assert responses[4]["id"] == 3 and responses[4]["result"]["isError"] is True
 
 

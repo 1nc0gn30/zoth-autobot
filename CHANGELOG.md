@@ -2,25 +2,52 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [2.9.0] — 2026-12-12
+
+### Transition Alerts, Terminal Table/Watch CLI & 13th MCP Tool
+- **Real-Time Equilibrium Transition Alert Buffer & SSE Push (`server.py`, `public/app.js`)**: Added bounded in-memory `deque(maxlen=64)` alert buffer tracking genuine transitions (`PRE_COMPACTION_RESCUE` crossings and `FORGE_BOT`/`EVOLVE_BOT` promotions), wired `GET /api/alerts?limit=...&severity=...`, broadcast `event: alert` on `/api/events` (with live UI toast notifications), and added `zoth_autobot_alerts_buffered` to `/metrics`.
+- **Aligned Terminal Table UI (`--table`) & Live `watch` Monitor (`cli.py`)**: Added zero-dependency aligned terminal tables with ASCII occupancy bars (`[######----]`) for `scan`, `doctor`, `timeline`, `alerts`, `bots`, and `handoffs`, plus `zoth-autobot watch [--interval S] [--count N] [--runtime ...]` while keeping JSON output as the strict default.
+- **13th Stdio MCP Tool (`mcp_server.py`)**: Added `autobot_alerts` exposing buffered equilibrium transition alerts over JSON-RPC 2.0 stdio.
+- **Test & Studio Parity**: Expanded automated suite to **100 Python tests** (`92%` statement coverage across all 10 modules) + **12 Node unit tests** + Live/Offline Chrome CDP E2E; synced Zoth Studio v2 `/tools/zoth-autobot` and all 3 ZothOS CLI wrappers.
+
+## [2.8.0] — 2026-12-12
+
+### 2.4× Cold-Scan Speedup, Fuzz-Hardened Parsers, Radar Search/Sort & Security Suite
+- **2.4× Faster Cold Multi-Runtime Scans (`context_monitor.py`)**: Replaced backtracking word-boundary regexes (`_DOMAIN_RE`, `_FILE_EXT_RE`) with literal-dot `memchr`-anchored matchers (`_TLD_DOT_RE`, `_FILE_EXT_RE`), added fast C-level substring guards for `_ERROR_LINE_RE`, `_VERIFY_CMD_RE`, and `_PORT_RE`, switched stack tokenization to `str.translate` + `.split()`, and fixed `read_file` dump detection (`text[:240]`) past AGY's 2-line timestamp header. Cold all-runtimes scan dropped from `2,348ms` to **`988ms`** while boosting live focus signal purity (`72% -> 84%`).
+- **Fuzz-Hardened Parsers (`context_monitor.py`)**: Added `_safe_nonneg_int()` guarding all untrusted JSON token/sequence casts in AGY and Meta Muse Code parsers (fixing a `ValueError` crash uncovered by fuzzing).
+- **Radar Search/Sort & Browser State Restore (`public/index.html`, `public/app.js`, `public/styles.css`)**: Added Tab 01 session search input (`/` shortcut) + sort selector (`Recent & Live`, `Actionable First`, `Highest Fill %`, `Highest Score`), plus Tab 04 `↑ Restore (.json)` upload completing browser backup/restore.
+- **Dedicated Security, Fuzz & 16-Thread Concurrency Suite (`tests/test_autobot_security_fuzz.py`)**: Added adversarial fuzz payloads across all 4 parsers, 10-vector secret/prompt-injection audit, `git_enricher` symlink escape blocking, HTTP traversal & CORS spoof rejection, atomic state-import rollback, and a 16-thread simultaneous HTTP read/write stress test (zero 500s, verified JSON/JSONL integrity).
+
+## [2.7.0] — 2026-12-11
+
+### 2× Faster Muse Indexing, Prometheus `/metrics`, State Backup/Restore & Lab Handoff
+- **`os.scandir()` Muse Directory & Runtime Cache (`context_monitor.py`)**: Replaced `pathlib.glob("*/*/*/*/session.jsonl")` with 4-level `os.scandir()` + `_MUSE_DIR_INDEX` and `_MUSE_RUNTIME_CACHE`, cutting warm all-runtimes scan latency across AGY + 8 Hermes DBs + Muse from `15.6ms` to **`7.45ms`** (`298×` faster than cold).
+- **Prometheus / OpenMetrics Exposition (`server.py`, `cli.py`)**: Added zero-dependency `GET /metrics` (`text/plain; version=0.0.4`) and `zoth-autobot metrics`.
+- **Portable State Backup & Restore (`bridge.py`, `server.py`, `cli.py`)**: Added `export_state_bundle()` / `import_state_bundle()` (`schema: "zoth-autobot-state/v1"`), `GET /api/state/export`, `POST /api/state/import`, and `zoth-autobot backup` / `restore`.
+- **UI Upgrades (`public/*`)**: Added `⚗ Lab` live-session-to-simulator handoff + auto-sweep in Tab 01, Hermes multi-profile badges (`extractHermesProfile`), 1-click Tab 04 calibration presets (`Strict 0.76`, `Balanced 0.70`, `Proactive 0.64`), and `↓ Backup State (.json)`.
+
+## [2.6.0] — 2026-12-11
+
+### Multi-Profile Hermes Discovery, Chronological Trajectory Replay & 5%–95% Tipping Curve
+- **Multi-Profile Hermes Discovery (`context_monitor.py`, `diagnostics.py`)**: Auto-discovers active `~/.hermes/profiles/*/state.db` databases alongside `~/.hermes/state.db` (`hermes:<profile>:<sid>`, `[<profile>] ` title prefix, `hermes_profiles` breakdown in `/api/overview`).
+- **Trajectory Replay & Sensitivity Sweep (`governor.py`, `server.py`, `cli.py`, `mcp_server.py`, `public/*`)**: Added `replay_session_trajectory()` (`GET /api/replay/<id>`, Tab 01 `▶ Replay` drawer persisted across SSE ticks) and `sweep_threshold_sensitivity()` (`POST /api/simulate/sweep`, Tab 02 19-point 5%–95% SVG tipping curve with 68% rescue knee marker), CLI `replay`/`sweep`, and 12th MCP tool `autobot_replay_trajectory`.
+- **Coverage Expansion (`tests/test_autobot_v260.py`)**: Grew Python coverage to `92%` across all 10 modules.
+
+## [2.5.0] — 2026-12-11
+
+### Incremental JSONL Tail Parsing, Shared Browser Engine, Operational Doctor & CI Packaging
+- **Offset-Based Incremental Tail Parsing (`context_monitor.py`)**: Added `_SignalAccumulator`, `_AGY_INCR_CACHE`, and `_MUSE_INCR_CACHE` (inode + 256-byte head signature + byte offset + partial-line safety + truncation fallback) achieving `48×–134×` speedup (`~0.44–0.65ms`) on live growing 1.2 MB JSONL transcripts.
+- **Shared UMD Browser Engine & Automated Frontend Tests (`public/autobot_engine.js`, `tests/test_frontend_engine.mjs`, `tests/e2e_browser_smoke.mjs`)**: Extracted pure JS governor/proof/sanitizer/CSV/Markdown logic with zero-dependency Node unit tests and headless Chrome CDP E2E tests (passing on both live `:8192` and static offline previews).
+- **Operational Diagnostics, Snooze & Filtered Ledger (`diagnostics.py`, `server.py`, `cli.py`, `mcp_server.py`, `public/*`)**: Added 9-point `doctor` (`GET /api/doctor`, `zoth-autobot doctor`, 11th MCP tool `autobot_doctor`), repeatable `benchmark` (`zoth-autobot benchmark`), `feedback_type="snooze"`, filtered ledger (`GET /api/ledger?type=...`), and formula-safe CSV/JSON ledger export.
+- **Repository Packaging & CI (`pyproject.toml`, `SECURITY.md`, `.github/workflows/ci.yml`)**: Added PEP 621 metadata, vulnerability disclosure policy, and GitHub Actions CI workflow.
+
 ## [2.4.0] — 2026-12-11
 
 ### Security & Concurrency Hardening
-- **Atomic Cross-Process State & Zero Idle SSD Churn (`bridge.py`, `server.py`)**: Added cross-process `fcntl.flock` (`data/.state.lock`), `fsync()`, atomic `.tmp` cleanup, single-flight `AutoBotEngine._scan_lock`, key-scoped `update_policy()` and `commit_scan_memory()`, and `persist_state=False` on read-only CLI/MCP scans. Eliminated lost-update TOCTOU races and 6-second idle disk rewrites.
-- **Strict CORS, CSRF & HTTP Request Framing (`server.py`)**: Replaced `.ts.net` substring check with strict `urlparse(origin)` allowlisting (`127.0.0.1`, `localhost`, exact `.ts.net` HTTPS suffix) + `Vary: Origin`. Enforced `Content-Type: application/json` (`415`), `Sec-Fetch-Site: cross-site` / disallowed `Origin` (`403`) on `POST`, 1 MiB body limit (`413`), malformed JSON `400`, `HEAD` support, NUL-byte (raw + `%00`) rejection, and `GET /api` `404`.
-- **Prompt Injection & Secret Redaction (`synthesizer.py`, `server.py`)**: Added `sanitize_prompt_fragment()` redacting API keys (`sk-`, `ghp_`, `AKIA`, `Bearer`, URL creds, PEM blocks), stripping ANSI/control chars and backtick fences, neutralizing prompt-injection directives, and fencing untrusted session telemetry outside `Operating invariants:`. Escaped triple backticks inside `render_blueprint_markdown()`.
-- **Safe `git_enricher.py`**: Confined git/manifest inspection to `WORKSPACE_ROOT` (with explicit `allow_outside_workspace` opt-in), added bounded parent `.git` discovery (up to 4 levels for monorepos), disabled `fsmonitor`/hooks/prompts (`stdin=DEVNULL`, `GIT_TERMINAL_PROMPT=0`), combined branch+dirty into one `git status --porcelain=v1 -b` fork, capped `package.json` at 256 KiB, and returned deep copies from the 128-entry LRU cache.
-- **Unblocked Studio Iframe (`server.py`, `zoth-studio-v2`)**: Replaced loopback `X-Frame-Options: SAMEORIGIN` with `Content-Security-Policy: frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000` and wired `?embed=1&theme=dark|light`.
-
-### Core Engine, Performance & Parsers
-- **7×–30× Scan Speedup (`context_monitor.py`)**: Replaced `pathlib` scanning over 1,000+ AGY brain directories with `os.scandir()` + `_AGY_DIR_INDEX`, and replaced 8 multi-pass case-insensitive stack regexes with a single-pass O(N) token set intersection + C-guarded phrase index while isolating raw `read_file` dumps. Cold 12-session AGY scan dropped from `6,327ms` to `~902ms`; warm scan dropped from `118–242ms` to `~2.0ms` (full 3-runtime warm scan `~8.2ms`).
-- **Hermes SQLite Continuity & Resilience (`context_monitor.py`)**: Fixed ~200× active-context discontinuity using `api_call_count` + batched non-compacted message text length, full `PRAGMA table_info` schema introspection, URI-safe read-only connections with `busy_timeout=2000`, stale cache fallback on transient lock, subagent over-fetch, and real `messages.compacted = 1` counting.
-- **Governor Math, Dedupe & Bridge Safety (`governor.py`, `bridge.py`, `lifecycle.py`)**: Enforced `release < incubate < spawn`, capped `dwell_ticks` and preserved dwell across hysteresis hold band, eliminated high-entropy `EVOLVE_BOT` bypass and post-forge spurious evolution (`_is_memory_covered`), fixed cross-repo dedupe hijacking and 2-repo 50/50 ambiguity, hardened `compute_cross_agent_handoffs()` (active requirement, `<= 2h` gap, cross-runtime sibling stems, 3-tier urgency), made `EVOLVE_BOT` and `consolidate_duplicate_bots()` non-destructive (hydrating full remote memories and gating remote `DELETE` on survivor sync success), stopped Chronicle Vault 4xx responses from tripping the circuit breaker, and fixed `vault_online` reporting when `handoffs == []`.
-- **SSE, MCP, CLI & Systemd Hardening (`server.py`, `mcp_server.py`, `cli.py`, `zoth-autobot.service`)**: Added 64-subscriber SSE cap with eviction sentinel, `SIGTERM` graceful shutdown, watcher error telemetry in `/health`, systemd `TimeoutStopSec=10` / `MemoryMax=256M` / `TasksMax=64`, JSON-RPC `ping`/notification/`-32700` compliance across all 10 MCP tools, safe CLI `--` hoisting, and synchronized identical `v2.4.0` wrappers across `~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot.
-
-### Frontend, Accessibility, SEO & Zoth Studio v2 Parity
-- **Zero Edit-Wipe UI & 100% In-Browser Offline Preview Engine (`public/app.js`, `public/styles.css`, `public/index.html`)**: Guarded policy and blueprint editors from SSE overwrites, added 450ms debounced sequential refresh + debounced `AbortController` simulator, bundled deterministic in-browser 5-axis Governor + 9/9 proof suite + sample timeline for zero-backend Netlify previews, compacted the above-the-fold timeline, fixed WCAG AA Ivory Light/Obsidian Dark contrast, enforced 44px mobile touch targets, WAI-ARIA tablists, `:focus-visible`, `prefers-reduced-motion`, and generated a `1200×630` `public/og-autobot.png`. Achieved `8/8 (100%)` on `zoth-scaffold audit`.
-- **Zoth Studio v2 Route Upgrade (`/tools/zoth-autobot`)**: Upgraded `ZothAutoBotGodModeTool.jsx`, `toolsDocumentation.js`, `toolsData.js`, `site.js` (`FAQPage`), and `RealToolWorkspacePage.jsx` to full `v2.4.0` parity with live + offline 5-axis simulator, AGY/Hermes/Muse sparklines, interactive inspector, 9/9 proof suite, and 10-tool MCP/CLI deck.
-- **Test Expansion**: Grew automated suite from `26` to `66` tests covering Hermes SQLite, prompt injection, CORS/CSRF/HTTP framing, concurrency, mock Bot OS/Vault bridges, all 8 archetypes, MCP stdio wire protocol, and CLI (`87%+` total coverage across all 9 Python modules).
+- **Atomic Cross-Process State & Zero Idle SSD Churn (`bridge.py`, `server.py`)**: Added cross-process `fcntl.flock` (`data/.state.lock`), `fsync()`, atomic `.tmp` cleanup, single-flight `AutoBotEngine._scan_lock`, key-scoped `update_policy()` and `commit_scan_memory()`, and `persist_state=False` on read-only CLI/MCP scans.
+- **Strict CORS, CSRF & HTTP Request Framing (`server.py`)**: Replaced `.ts.net` substring check with strict `urlparse(origin)` allowlisting + `Vary: Origin`, `POST` CSRF (`415`/`403`), body limit (`413`), malformed JSON `400`, `HEAD` support, raw & `%00` NUL-byte rejection, and unblocked local Studio iframe (`CSP frame-ancestors`).
+- **Prompt Injection & Secret Redaction (`synthesizer.py`, `server.py`, `git_enricher.py`)**: Added `sanitize_prompt_fragment()`, secret redaction, non-authoritative telemetry fencing, Markdown fence escaping, and `WORKSPACE_ROOT`-confined git enrichment.
+- **Core Parsers, Governor Math & Standalone/Studio Parity**: Fixed Hermes ~200× active-context continuity, 7× AGY scan speedup, non-destructive `EVOLVE_BOT` & fleet consolidation, `8/8` `zoth-scaffold audit`, `1200×630` `og-autobot.png`, and Zoth Studio v2 `/tools/zoth-autobot` parity.
 
 ## [2.3.0] — 2026-12-11
 - Added TTL-cached Chronicle Vault (`:8161`) continuity recall bridge (`GET /api/continuity/project`), enriched handoff clusters with open-loop warnings, and injected continuity guardrails into forged/evolved bots.

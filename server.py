@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.8.0"
+VERSION = "2.9.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -133,6 +133,8 @@ class AutoBotEngine:
         self._verdicts_by_id: dict[str, dict[str, Any]] = {}
         self._snapshots_by_id: dict[str, context_monitor.SessionSnapshot] = {}
         self._timeline_history: deque[dict[str, Any]] = deque(maxlen=120)
+        self._alerts: deque[dict[str, Any]] = deque(maxlen=64)
+        self._last_alert_state: dict[str, tuple[str, bool]] = {}
         self._subscribers: list[queue.Queue[str | None]] = []
         self._stop_event = threading.Event()
         self._watcher_thread: threading.Thread | None = None
@@ -369,6 +371,8 @@ class AutoBotEngine:
                     forged_session_updates=forged_updates or None,
                 )
 
+            new_alerts: list[dict[str, Any]] = []
+            iso_now = datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
             with self._lock:
                 self._verdicts = verdicts
                 self._verdicts_by_id = {v["session_id"]: v for v in verdicts}
@@ -378,16 +382,82 @@ class AutoBotEngine:
                 scan_count_now = self._scan_count
                 self._record_timeline_sample_locked(verdicts, now_ts, policy.pre_compaction_fill)
 
+                # Detect meaningful equilibrium state transitions into bounded alert ring buffer
+                for v in verdicts:
+                    sid = v["session_id"]
+                    dec = str(v.get("decision") or "HOLD_OBSERVE")
+                    rescue = bool(v.get("pre_compaction_rescue"))
+                    prev_state = self._last_alert_state.get(sid)
+                    self._last_alert_state[sid] = (dec, rescue)
+                    if v.get("is_subagent"):
+                        continue
+                    ent = (v.get("focus") or {}).get("dominant_entity") or "general"
+                    fill_p = float((v.get("context_window") or {}).get("fill_pct") or 0.0)
+                    score_v = float(v.get("composite_score") or 0.0)
+                    prev_dec = prev_state[0] if prev_state else None
+                    prev_rescue = prev_state[1] if prev_state else False
+
+                    if rescue and not prev_rescue:
+                        al = {
+                            "id": f"al_{int(now_ts * 1000)}_{len(self._alerts)}",
+                            "ts": round(now_ts, 2),
+                            "created_at": iso_now,
+                            "kind": "PRE_COMPACTION_RESCUE",
+                            "severity": "critical",
+                            "session_id": sid,
+                            "runtime": v.get("runtime"),
+                            "entity": ent,
+                            "decision": dec,
+                            "fill_pct": round(fill_p, 1),
+                            "score": round(score_v, 3),
+                            "message": f"{str(v.get('runtime') or '').upper()} '{ent}' crossed rescue horizon ({fill_p:.0f}% fill -> {dec})",
+                        }
+                        self._alerts.append(al)
+                        new_alerts.append(al)
+                    elif dec in {"FORGE_BOT", "EVOLVE_BOT"} and prev_dec != dec:
+                        al = {
+                            "id": f"al_{int(now_ts * 1000)}_{len(self._alerts)}",
+                            "ts": round(now_ts, 2),
+                            "created_at": iso_now,
+                            "kind": "DECISION_PROMOTED",
+                            "severity": "high",
+                            "session_id": sid,
+                            "runtime": v.get("runtime"),
+                            "entity": ent,
+                            "decision": dec,
+                            "fill_pct": round(fill_p, 1),
+                            "score": round(score_v, 3),
+                            "message": f"{str(v.get('runtime') or '').upper()} '{ent}' promoted to {dec} (score {score_v:.2f})",
+                        }
+                        self._alerts.append(al)
+                        new_alerts.append(al)
+
+                if len(self._last_alert_state) > 256:
+                    active_sids = {v["session_id"] for v in verdicts}
+                    self._last_alert_state = {k: val for k, val in self._last_alert_state.items() if k in active_sids}
+
             if persist_state:
+                for al in new_alerts[:6]:
+                    self._broadcast("alert", al)
                 self._broadcast("scan", {
                     "scan_count": scan_count_now,
                     "session_count": len(verdicts),
                     "counts": dict(Counter(v["decision"] for v in verdicts)),
                     "runtime_counts": dict(Counter(v["runtime"] for v in verdicts)),
                     "autonomous_events": autonomous_events,
+                    "new_alerts": len(new_alerts),
                     "timestamp": round(now_ts, 2),
                 })
             return verdicts
+
+    def get_alerts(self, *, limit: int = 30, severity: str = "") -> list[dict[str, Any]]:
+        capped = max(1, min(64, int(limit or 30)))
+        sev_f = (severity or "").strip().lower()
+        with self._lock:
+            items = list(reversed(self._alerts))
+        if sev_f in {"critical", "high", "info"}:
+            items = [a for a in items if str(a.get("severity") or "").lower() == sev_f]
+        return items[:capped]
 
     def _record_timeline_sample_locked(
         self,
@@ -853,6 +923,9 @@ class AutoBotEngine:
             "# TYPE zoth_autobot_bridge_online gauge",
             f'zoth_autobot_bridge_online{{bridge="bot_os"}} {1 if s.get("bot_os_online") else 0}',
             f'zoth_autobot_bridge_online{{bridge="chronicle_vault"}} {1 if s.get("vault_online") else 0}',
+            "# HELP zoth_autobot_alerts_buffered Buffered equilibrium state transition alerts.",
+            "# TYPE zoth_autobot_alerts_buffered gauge",
+            f"zoth_autobot_alerts_buffered {len(self._alerts)}",
         ]
         return "\n".join(lines) + "\n"
 
@@ -1218,6 +1291,18 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 )
                 if not head_only:
                     self.wfile.write(raw)
+                return
+
+            if path == "/api/alerts":
+                raw_lim = qs.get("limit", ["30"])[0]
+                sev_f = (qs.get("severity", [""])[0] or "").strip().lower()
+                try:
+                    lim = max(1, min(64, int(raw_lim)))
+                except ValueError:
+                    lim = 30
+                ENGINE.get_sessions(force_refresh=False, persist_state=False)
+                alerts = ENGINE.get_alerts(limit=lim, severity=sev_f)
+                self._send_json({"ok": True, "count": len(alerts), "severity_filter": sev_f or "all", "alerts": alerts}, head_only=head_only)
                 return
 
             if path == "/api/doctor":

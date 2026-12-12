@@ -534,11 +534,12 @@ def test_cli_v260_replay_sweep_doctor_benchmark_and_error_paths(
 
 
 def test_mcp_v260_replay_trajectory_and_doctor_tools(isolated_env: Path):
-    # Tool list now exposes 12 tools including autobot_doctor and autobot_replay_trajectory
+    # Tool list exposes 13 tools including autobot_doctor, autobot_replay_trajectory & autobot_alerts
     names = {t["name"] for t in mcp_server.TOOLS}
-    assert len(mcp_server.TOOLS) == 12
+    assert len(mcp_server.TOOLS) == 13
     assert "autobot_doctor" in names
     assert "autobot_replay_trajectory" in names
+    assert "autobot_alerts" in names
 
     # 1. autobot_doctor
     doc = mcp_server.execute_tool("autobot_doctor", {"check_bridges": False})
@@ -1166,3 +1167,51 @@ def test_v270_muse_scandir_index_and_runtime_meta_cache(tmp_path: Path):
     snaps2 = context_monitor.scan_muse_sessions(sessions_root=sess_root, tui_history_path=tmp_path / "none.jsonl", runtime_root=rt_root, limit=5)
     assert len(snaps2) == 2
     assert str(sess_root) in context_monitor._MUSE_DIR_INDEX
+
+
+# =========================================================================
+# 8. v2.9.0: TRANSITION ALERTS API/SSE, 13TH MCP TOOL & CLI --table / watch
+# =========================================================================
+
+
+def test_v290_transition_alerts_mcp_and_cli_table_watch(
+    live_server,
+    capsys: pytest.CaptureFixture[str],
+):
+    base, _ = live_server
+
+    # 1. Trigger scan -> populates transition alerts for FORGE_BOT / PRE_COMPACTION_RESCUE
+    code, al, _ = _req(base, "/api/alerts?limit=20")
+    assert code == 200 and al["ok"] is True and al["count"] >= 1
+    assert any(a["kind"] in {"PRE_COMPACTION_RESCUE", "DECISION_PROMOTED"} for a in al["alerts"])
+
+    # Severity filter & bad limit fallback
+    code_c, al_c, _ = _req(base, "/api/alerts?limit=bad&severity=critical")
+    assert code_c == 200 and al_c["severity_filter"] == "critical"
+    assert all(a["severity"] == "critical" for a in al_c["alerts"])
+
+    # Prometheus /metrics exposes zoth_autobot_alerts_buffered
+    code_m, raw_m, _ = _req(base, "/metrics")
+    assert code_m == 200 and "zoth_autobot_alerts_buffered" in raw_m
+
+    # 2. 13th MCP tool autobot_alerts
+    mcp_al = mcp_server.execute_tool("autobot_alerts", {"limit": 10, "severity": ""})
+    assert mcp_al["ok"] is True and mcp_al["count"] >= 1
+
+    # 3. CLI --table formatting across scan, doctor, timeline, alerts, bots, handoffs (local + daemon)
+    for argv in [
+        ["--local", "--table", "scan"],
+        ["--local", "--table", "doctor", "--no-bridges"],
+        ["--local", "--table", "timeline"],
+        ["--local", "--table", "alerts"],
+        ["--local", "--table", "bots"],
+        ["--local", "--table", "handoffs"],
+        ["--url", base, "--table", "scan"],
+        ["--url", base, "--table", "alerts", "--severity", "critical"],
+        ["--local", "watch", "--count", "1", "--interval", "0.2"],
+        ["--url", base, "watch", "--count", "1", "--interval", "0.2"],
+    ]:
+        rc = cli.run_cli(argv)
+        assert rc == 0, f"CLI v2.9.0 command failed: {argv}"
+        out = capsys.readouterr().out
+        assert len(out.strip()) > 20

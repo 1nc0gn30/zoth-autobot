@@ -1,8 +1,8 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.8.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v2.9.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes all 12 Zoth AutoBot context-window equilibrium governor tools directly to
+Exposes all 13 Zoth AutoBot context-window equilibrium governor tools directly to
 Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
   2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
@@ -16,6 +16,7 @@ Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
  10. autobot_project_continuity : Query Chronicle Vault (:8161) continuity recall bridge
  11. autobot_doctor             : Run full operational self-diagnostics & parity checks
  12. autobot_replay_trajectory  : Replay a session's chronological Schmitt-Trigger trajectory or sensitivity sweep
+ 13. autobot_alerts             : Inspect recent equilibrium state-transition alerts (rescue / forge promotions)
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.8.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.9.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -190,6 +191,17 @@ TOOLS: list[dict[str, Any]] = [
                 "turn_count": {"type": "integer", "default": 5},
                 "mutation_count": {"type": "integer", "default": 4},
                 "error_count": {"type": "integer", "default": 1},
+            },
+        },
+    },
+    {
+        "name": "autobot_alerts",
+        "description": "Return recent equilibrium state-transition alerts (PRE_COMPACTION_RESCUE crossings and FORGE_BOT/EVOLVE_BOT promotions).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 64, "default": 20},
+                "severity": {"type": "string", "enum": ["", "critical", "high"], "default": ""},
             },
         },
     },
@@ -388,6 +400,15 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                 return {"ok": False, "error": "session_not_found", "session_id": sid}
             return governor.replay_session_trajectory(snap, policy=pol, existing_bots=bridge.get_unified_bots()["bots"])
         return governor.sweep_threshold_sensitivity(args, existing_bots=[], base_policy=pol)
+
+    if name == "autobot_alerts":
+        import server as autobot_server
+        lim = _int_arg(args, "limit", 20, 1, 64)
+        sev = str(args.get("severity") or "").strip().lower()
+        eng = autobot_server.AutoBotEngine()
+        eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
+        alerts = eng.get_alerts(limit=lim, severity=sev)
+        return {"ok": True, "count": len(alerts), "severity_filter": sev or "all", "alerts": alerts}
 
     raise ValueError(f"Unknown tool: {name}")
 

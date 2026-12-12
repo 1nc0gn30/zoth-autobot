@@ -2083,6 +2083,14 @@
           refreshAll(false);
         }, 450);
       });
+      es.addEventListener('alert', (ev) => {
+        try {
+          const al = JSON.parse(ev.data || '{}');
+          if (al && al.message) {
+            toast(`⚡ ${al.message}`);
+          }
+        } catch {}
+      });
       es.onerror = () => {
         try { es.close(); } catch {}
         state.sse = null;
