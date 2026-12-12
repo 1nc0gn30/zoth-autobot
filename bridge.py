@@ -22,6 +22,7 @@ import contextlib
 import copy
 import fcntl
 import json
+import math
 import os
 import re
 import threading
@@ -214,6 +215,12 @@ def _load_state_unlocked() -> dict[str, Any]:
         _prune_state_in_place(merged)
         return merged
     except Exception:
+        # Quarantine corrupt state file instead of silently wiping operator bots/policy on next save
+        try:
+            quarantine = path.with_suffix(f".corrupt.{int(time.time())}")
+            os.replace(path, quarantine)
+        except OSError:
+            pass
         return _default_state()
 
 
@@ -1255,14 +1262,14 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
         migrated_mems = list(secondary.get("pinned_memories") or [])
         if secondary.get("tagline"):
             migrated_mems.append(f"Consolidated from '{secondary.get('name') or a_slug}' ({a_slug}): {secondary.get('tagline')}")
-        synced, _, bot_os_error, _, _ = _sync_bot_to_bot_os(
+        synced, _, bot_os_error, _, mems_failed = _sync_bot_to_bot_os(
             k_slug,
             merged,
             action="EVOLVE_BOT",
             memories_to_push=migrated_mems[:6],
         )
-        # ONLY delete remote duplicate if survivor sync succeeded (prevents data loss!)
-        if synced:
+        # ONLY delete remote duplicate if survivor sync AND all memory migrations succeeded (prevents data loss!)
+        if synced and mems_failed == 0:
             delete_status, _ = _http_json(
                 f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(a_slug, safe='')}",
                 method="DELETE",
@@ -1332,12 +1339,13 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
         if not isinstance(raw_snoozes, dict):
             raise ValueError("bundle.snoozed_entities must be an object")
         now_ts = time.time()
+        max_exp = now_ts + MAX_SNOOZE_MINUTES * 60.0
         clean_snoozes = {}
         for k, v in raw_snoozes.items():
             slug = strict_slugify(str(k))
             exp = _safe_float(v, 0.0)
-            if slug and exp > now_ts:
-                clean_snoozes[slug] = round(exp, 1)
+            if slug and math.isfinite(exp) and exp > now_ts:
+                clean_snoozes[slug] = round(min(exp, max_exp), 1)
 
     raw_bots = bundle.get("local_bots")
     clean_bots: dict[str, dict[str, Any]] | None = None
@@ -1345,13 +1353,30 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
         if not isinstance(raw_bots, dict):
             raise ValueError("bundle.local_bots must be an object")
         clean_bots = {}
-        for bid, rec in raw_bots.items():
+        for bid, rec in list(raw_bots.items())[:100]:
             if not isinstance(rec, dict):
                 continue
             slug = strict_slugify(str(rec.get("id") or bid))
             if not slug:
                 continue
-            clean_bots[slug] = {**rec, "id": slug}
+            clean_rec = {**rec, "id": slug}
+            if not isinstance(clean_rec.get("pinned_memories"), list):
+                clean_rec["pinned_memories"] = []
+            else:
+                clean_rec["pinned_memories"] = [str(m)[:300] for m in clean_rec["pinned_memories"][:24] if str(m or "").strip()]
+            if not isinstance(clean_rec.get("skills"), list):
+                clean_rec["skills"] = []
+            else:
+                clean_rec["skills"] = [str(s)[:80] for s in clean_rec["skills"][:24] if str(s or "").strip()]
+            clean_bots[slug] = clean_rec
+
+    raw_cal = bundle.get("calibration")
+    clean_cal: dict[str, int] | None = None
+    if isinstance(raw_cal, dict):
+        clean_cal = {}
+        for ck in ("accepted", "dismissed_overbot", "forced_underbot", "evolved", "routed_existing", "threshold_adjustments"):
+            if ck in raw_cal:
+                clean_cal[ck] = max(0, _safe_int(raw_cal.get(ck), 0))
 
     restored_bots_count = 0
     with _state_file_lock():
@@ -1359,6 +1384,8 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
         if cleaned_patch:
             merged_pol = {**state.get("policy", {}), **cleaned_patch}
             state["policy"] = GovernorPolicy.from_dict(merged_pol).to_dict()
+        if clean_cal:
+            state.setdefault("calibration", {}).update(clean_cal)
         if clean_snoozes is not None:
             state["snoozed_entities"] = clean_snoozes
         if clean_bots is not None:

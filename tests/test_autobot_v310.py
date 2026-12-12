@@ -287,12 +287,12 @@ def test_notify_dns_rebinding_desktop_and_unreachable_edges(monkeypatch: pytest.
     res_conn = notify.send_webhook_sync("http://127.0.0.1:1/hook", {"kind": "TEST"}, timeout=0.5)
     assert res_conn["ok"] is False and res_conn["status"] == 0
 
-    # Desktop notification helper mocked cleanly
+    # Desktop notification helper mocked cleanly (verifies subprocess.run + '--' flag separator)
     spawned: list[list[str]] = []
     monkeypatch.setattr(notify.shutil, "which", lambda name: "/usr/bin/notify-send")
-    monkeypatch.setattr(notify.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd))
+    monkeypatch.setattr(notify.subprocess, "run", lambda cmd, **kw: spawned.append(cmd))
     assert notify._send_desktop_notification({"severity": "critical", "kind": "PRE_COMPACTION_RESCUE", "message": "Rescue"}) is True
-    assert spawned and "--urgency" in spawned[0] and "critical" in spawned[0]
+    assert spawned and "--urgency" in spawned[0] and "critical" in spawned[0] and "--" in spawned[0]
 
     # Missing notify-send returns False cleanly
     monkeypatch.setattr(notify.shutil, "which", lambda name: None)

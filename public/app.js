@@ -768,7 +768,7 @@
       const blockRate = an ? Number(an.overbot_block_rate_pct ?? 0) : Number(((blocked / totalS) * 100).toFixed(1));
       const prec = an ? Number(an.operator_precision_pct ?? 100) : 100.0;
       const topArch = an?.top_archetype?.label || sessions[0]?.blueprint?.archetype_label || 'Observer';
-      const topArchCnt = an?.top_archetype?.count ?? 0;
+      const topArchCnt = Number(an?.top_archetype?.count ?? 0);
       const rts = ov.summary?.runtime_counts || {};
       const rtStr = `${Number(rts.agy || 0)}A · ${Number(rts.hermes || 0)}H · ${Number(rts.muse || 0)}M`;
       anHost.innerHTML = `
@@ -995,10 +995,10 @@
         ? items.map((ev) => `
             <div class="ledger-item">
               <div class="session-top">
-                <strong style="color:var(--accent);">${esc(ev.event)}</strong>
+                <strong style="color:var(--accent);">${esc(ev.event || ev.type || 'event')}</strong>
                 <span style="color:var(--text-muted);">${esc(String(ev.created_at || '').slice(11, 19))}Z</span>
               </div>
-              <div>${esc(ev.bot_name || ev.entity || ev.session_id || 'Policy updated')}${ev.new_threshold != null ? ` · threshold ${esc(ev.old_threshold)} → ${esc(ev.new_threshold)}` : ''}${ev.synced_to_bot_os ? ' · synced :8190' : ''}</div>
+              <div>${esc(ev.bot_name || ev.entity || ev.session_id || (ev.status ? `Webhook HTTP ${ev.status}` : 'Policy updated'))}${ev.new_threshold != null ? ` · threshold ${esc(ev.old_threshold)} → ${esc(ev.new_threshold)}` : ''}${ev.synced_to_bot_os ? ' · synced :8190' : ''}</div>
             </div>
           `).join('')
         : `<div class="empty-box">No ${lf === 'all' ? '' : `${esc(lf)} `}ledger events recorded yet. Forge, evolve, or dismiss a candidate to populate the audit log.</div>`;
@@ -1333,12 +1333,12 @@
     const chips = rep.timeline.map((pt) => {
       const decTok = safeToken(pt.decision, 'HOLD_OBSERVE');
       const shortDec = pt.decision === 'FORGE_BOT' ? 'FORGE' : (pt.decision === 'EVOLVE_BOT' ? 'EVOLVE' : (pt.decision === 'INCUBATING' ? 'INCUB' : (pt.decision === 'ROUTE_EXISTING' ? 'ROUTE' : 'HOLD')));
-      return `<span class="replay-step replay-step--${decTok}">S${pt.step} · ${Math.round(pt.fill_pct)}% · ${shortDec} ${Number(pt.composite_score).toFixed(2)}${pt.compacted ? ' ⚡C' : ''}</span>`;
+      return `<span class="replay-step replay-step--${decTok}">S${Number(pt.step || 0)} · ${Math.round(Number(pt.fill_pct || 0))}% · ${shortDec} ${Number(pt.composite_score || 0).toFixed(2)}${pt.compacted ? ' ⚡C' : ''}</span>`;
     }).join('');
     return `
       <div class="replay-box">
         <div class="replay-head">
-          <div class="eyebrow">CHRONOLOGICAL EQUILIBRIUM REPLAY (${rep.total_steps} CHECKPOINTS)</div>
+          <div class="eyebrow">CHRONOLOGICAL EQUILIBRIUM REPLAY (${Number(rep.total_steps || rep.timeline.length)} CHECKPOINTS)</div>
           <span class="kpi-sub">${esc(tipText)}</span>
         </div>
         <div class="replay-strip">${chips}</div>
@@ -1359,7 +1359,8 @@
     });
     const poly = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
     const gateY = (H - 10 - gate * (H - 20)).toFixed(1);
-    const rescueX = (10 + ((68 - 5) / 90) * (W - 20)).toFixed(1);
+    const rescuePct = Math.round(Number(state.overview?.policy?.pre_compaction_fill ?? 0.68) * 100);
+    const rescueX = (10 + ((Math.max(5, Math.min(95, rescuePct)) - 5) / 90) * (W - 20)).toFixed(1);
     const dots = coords.map(([x, y, p]) => {
       const col = ['FORGE_BOT', 'EVOLVE_BOT'].includes(p.decision)
         ? 'var(--accent)'
@@ -1382,7 +1383,7 @@
           <polyline fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" points="${poly}"/>
           ${dots}
         </svg>
-        <div class="hyst-labels"><span>5% FILL</span><span>GATE ${gate.toFixed(2)}</span><span>68% RESCUE</span><span>95% FILL</span></div>
+        <div class="hyst-labels"><span>5% FILL</span><span>GATE ${gate.toFixed(2)}</span><span>${rescuePct}% RESCUE</span><span>95% FILL</span></div>
       </div>
     `;
   }
@@ -1551,8 +1552,8 @@
   }
 
   function setFilter(nextFilter) {
-    state.filter = nextFilter;
-    $$('.filter-pill').forEach((b) => {
+    state.filter = nextFilter || 'all';
+    $$('.filter-pill[data-filter]').forEach((b) => {
       const on = b.dataset.filter === state.filter;
       b.classList.toggle('is-active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1562,15 +1563,24 @@
     renderInspector({ force: true });
   }
 
+  function clearRadarSearch() {
+    if (state.searchQuery) {
+      state.searchQuery = '';
+      if ($('#session-search')) $('#session-search').value = '';
+    }
+  }
+
   function getActiveBlueprintForSession(sid) {
     const found = (state.overview?.sessions || []).find((s) => s.session_id === sid);
     if (!found?.blueprint) return null;
     if (state.editingBlueprint && state.selectedSessionId === sid) {
+      const edName = ($('#bp-edit-name')?.value || '').trim();
+      const edPrompt = ($('#bp-edit-prompt')?.value || '').trim();
       return {
         ...found.blueprint,
-        name: ($('#bp-edit-name')?.value || found.blueprint.name).trim(),
+        name: edName || found.blueprint.name,
         default_engine: $('#bp-edit-engine')?.value || found.blueprint.default_engine,
-        system_prompt: ($('#bp-edit-prompt')?.value || found.blueprint.system_prompt).trim(),
+        system_prompt: edPrompt || found.blueprint.system_prompt,
       };
     }
     return found.blueprint;
@@ -1594,7 +1604,7 @@
       });
     });
 
-    $$('.filter-pill').forEach((btn) => {
+    $$('.filter-pill[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => setFilter(btn.dataset.filter));
     });
 
@@ -1635,19 +1645,28 @@
     $('#btn-close-alerts')?.addEventListener('click', () => {
       state.alertsOpen = false;
       renderAlertsDrawer();
+      $('#btn-alerts-toggle')?.focus();
     });
 
-    $('#btn-clear-alerts')?.addEventListener('click', async () => {
+    $('#btn-clear-alerts')?.addEventListener('click', async (e) => {
       if (state.offlineMode) {
         state.alerts = [];
         renderAlertsDrawer();
         return;
       }
-      const res = await api('/api/alerts/clear', { method: 'POST', body: {} });
-      if (res && res.ok) {
-        state.alerts = [];
-        renderAlertsDrawer();
-        toast(`Cleared ${Number(res.cleared || 0)} transition alert(s)`);
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/alerts/clear', { method: 'POST', body: {} });
+        if (res && res.ok) {
+          state.alerts = [];
+          renderAlertsDrawer();
+          toast(`Cleared ${Number(res.cleared || 0)} transition alert(s)`);
+        } else {
+          toast(`Clear alerts failed: ${res?.message || res?.error || 'unavailable'}`);
+        }
+      } finally {
+        btn.disabled = false;
       }
     });
 
@@ -1656,11 +1675,10 @@
       if (!btn) return;
       state.selectedSessionId = btn.dataset.alertInspect;
       state.alertsOpen = false;
-      state.filter = 'all';
+      clearRadarSearch();
       renderAlertsDrawer();
       switchTab('radar');
-      renderSessionList();
-      renderInspector({ force: true });
+      setFilter('all');
     });
 
     $('#btn-scan-now')?.addEventListener('click', async (e) => {
@@ -1678,6 +1696,7 @@
       const btn = e.target.closest('[data-select-handoff-session]');
       if (!btn) return;
       state.selectedSessionId = btn.dataset.selectHandoffSession;
+      clearRadarSearch();
       setFilter('all');
     });
 
@@ -1685,6 +1704,7 @@
       const sessBtn = e.target.closest('[data-timeline-session]');
       if (sessBtn) {
         state.selectedSessionId = sessBtn.dataset.timelineSession;
+        clearRadarSearch();
         setFilter('all');
         $('#inspector-card')?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
         return;
@@ -1733,20 +1753,24 @@
           const domEnt = v.focus?.dominant_entity || '';
           const cleanTitle = String(v.title || '').replace(/(?:~\/|\/home\/[^/\s]+\/)NullAITech\/[a-z0-9._/-]*/gi, '').trim();
           const promptTxt = domEnt ? `${cleanTitle || 'Work on project'} in ~/NullAITech/${domEnt}`.trim() : (v.title || '');
-          const fillVal = Math.max(2, Math.min(98, Math.round(Number(v.context_window?.fill_pct || 35))));
-          const turnsVal = Math.max(1, Math.min(20, Number(v.telemetry?.turn_count || 4)));
-          const mutsVal = Math.max(0, Math.min(25, Number(v.telemetry?.mutation_count || 0)));
-          const errsVal = Math.max(0, Math.min(12, Number(v.telemetry?.error_count || 0)));
+          const fillVal = Math.max(2, Math.min(95, Math.round(Number(v.context_window?.fill_pct ?? 35))));
+          const turnsVal = Math.max(1, Math.min(15, Number(v.telemetry?.turn_count ?? 4)));
+          const mutsVal = Math.max(0, Math.min(12, Number(v.telemetry?.mutation_count ?? 0)));
+          const errsVal = Math.max(0, Math.min(8, Number(v.telemetry?.error_count ?? 0)));
           const rtVal = ['agy', 'hermes', 'muse'].includes(v.runtime) ? v.runtime : 'agy';
           if ($('#sim-prompt')) $('#sim-prompt').value = promptTxt;
           if ($('#sim-runtime')) $('#sim-runtime').value = rtVal;
-          if ($('#sim-fill')) { $('#sim-fill').value = String(fillVal); if ($('#sim-fill-val')) $('#sim-fill-val').textContent = `${fillVal}%`; }
-          if ($('#sim-turns')) { $('#sim-turns').value = String(turnsVal); if ($('#sim-turns-val')) $('#sim-turns-val').textContent = String(turnsVal); }
-          if ($('#sim-muts')) { $('#sim-muts').value = String(mutsVal); if ($('#sim-muts-val')) $('#sim-muts-val').textContent = String(mutsVal); }
-          if ($('#sim-errs')) { $('#sim-errs').value = String(errsVal); if ($('#sim-errs-val')) $('#sim-errs-val').textContent = String(errsVal); }
+          if ($('#sim-prev-state')) $('#sim-prev-state').value = 'HOLD_OBSERVE';
+          if ($('#sim-fill')) $('#sim-fill').value = String(fillVal);
+          if ($('#sim-turns')) $('#sim-turns').value = String(turnsVal);
+          if ($('#sim-muts')) $('#sim-muts').value = String(mutsVal);
+          if ($('#sim-errs')) $('#sim-errs').value = String(errsVal);
+          if ($('#sim-dwell')) $('#sim-dwell').value = '2';
+          if ($('#sim-recurrence')) $('#sim-recurrence').value = String(Math.max(1, Math.min(5, Number(v.recurrence_count ?? 1))));
           if ($('#sim-subagent')) $('#sim-subagent').checked = Boolean(v.is_subagent);
           if ($('#sim-handoff')) $('#sim-handoff').checked = Boolean(v.handoff?.cross_agent);
           if ($('#sim-compacted')) $('#sim-compacted').checked = Number(v.context_window?.compaction_count || 0) > 0;
+          syncSimLabels();
           switchTab('lab');
           await runSimulator();
           $('#btn-sim-sweep')?.click();
@@ -1776,12 +1800,27 @@
           }
           if (rep && rep.ok) {
             state.replayCache[sid] = rep;
-            state.replayOpenFor = sid;
-            box.innerHTML = renderReplayMarkup(rep);
-            repBtn.textContent = '✕ Hide';
-            repBtn.setAttribute('aria-expanded', 'true');
+            if (state.selectedSessionId === sid) {
+              state.replayOpenFor = sid;
+              const liveBox = $('#replay-drawer');
+              const liveBtn = $(`[data-replay-session="${CSS.escape(sid)}"]`);
+              if (liveBox) liveBox.innerHTML = renderReplayMarkup(rep);
+              if (liveBtn) {
+                liveBtn.textContent = '✕ Hide';
+                liveBtn.setAttribute('aria-expanded', 'true');
+              }
+            }
           } else {
-            toast(`Replay failed: ${rep?.error || 'unavailable'}`);
+            const v = (state.overview?.sessions || []).find((x) => x.session_id === sid);
+            if (rep?.offline && v) {
+              const fb = offlineReplayVerdict(v, state.overview?.policy);
+              state.replayCache[sid] = fb;
+              state.replayOpenFor = sid;
+              const liveBox = $('#replay-drawer');
+              if (liveBox) liveBox.innerHTML = renderReplayMarkup(fb);
+            } else {
+              toast(`Replay failed: ${rep?.error || 'unavailable'}`);
+            }
           }
         } finally {
           repBtn.disabled = false;
@@ -1941,9 +1980,12 @@
       if (!box) return;
       btn.disabled = true;
       try {
+        const ovSpawn = Number($('#sim-ov-spawn')?.value || 70) / 100;
+        const ovRescue = Number($('#sim-ov-rescue')?.value || 68) / 100;
+        const simRt = $('#sim-runtime')?.value || 'agy';
         const payload = {
           prompt: ($('#sim-prompt')?.value || '').trim(),
-          runtime: $('#sim-runtime')?.value || 'agy',
+          runtime: simRt,
           prev_decision: $('#sim-prev-state')?.value || 'HOLD_OBSERVE',
           context_fill_ratio: Number($('#sim-fill')?.value || 38) / 100,
           turn_count: Number($('#sim-turns')?.value || 5),
@@ -1953,15 +1995,19 @@
           recurrence_count: Number($('#sim-recurrence')?.value || 1),
           compaction_count: Boolean($('#sim-compacted')?.checked) ? 1 : 0,
           is_subagent: Boolean($('#sim-subagent')?.checked),
-          cross_agent_runtimes: Boolean($('#sim-handoff')?.checked) ? ['agy', $('#sim-runtime')?.value === 'agy' ? 'muse' : ($('#sim-runtime')?.value || 'muse')] : [],
+          recent_spawns_in_hour: Number($('#sim-recent-spawns')?.value || 0),
+          cross_agent_runtimes: Boolean($('#sim-handoff')?.checked) ? (simRt === 'muse' ? ['agy', 'muse'] : [simRt, 'muse']) : [],
           use_live_bots: $('#sim-live-bots') ? Boolean($('#sim-live-bots').checked) : false,
+          policy_overrides: { spawn_threshold: ovSpawn, pre_compaction_fill: ovRescue },
         };
-        const sw = state.offlineMode
+        let sw = state.offlineMode
           ? offlineSweepSensitivity(payload, state.overview?.policy)
           : await api('/api/simulate/sweep', { method: 'POST', body: payload });
-        if (sw && sw.ok) {
-          box.innerHTML = renderSweepCurveMarkup(sw);
-        } else {
+        if (sw?.offline) sw = offlineSweepSensitivity(payload, state.overview?.policy);
+        const liveSweepBox = $('#sim-sweep-box');
+        if (sw && sw.ok && liveSweepBox) {
+          liveSweepBox.innerHTML = renderSweepCurveMarkup(sw);
+        } else if (!sw?.ok) {
           toast(`Sweep failed: ${sw?.error || 'unavailable'}`);
         }
       } finally {
@@ -2130,7 +2176,15 @@
       }
     });
 
-    $('#btn-refresh-peers')?.addEventListener('click', () => refreshPeers(true));
+    $('#btn-refresh-peers')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await refreshPeers(true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     $('#btn-probe-peer')?.addEventListener('click', async (e) => {
       const urlVal = String($('#peer-url-input')?.value || '').trim();
@@ -2165,17 +2219,27 @@
       }
       const inp = $('#peer-url-input');
       const urlVal = String(inp?.value || '').trim();
-      if (!urlVal) return;
-      const existing = Array.isArray(state.overview?.policy?.peer_urls) ? [...state.overview.policy.peer_urls] : [];
-      if (!existing.includes(urlVal)) existing.push(urlVal);
-      const res = await api('/api/policy', { method: 'POST', body: { peer_urls: existing } });
-      if (res.ok) {
-        if (inp) inp.value = '';
-        toast('Sovereign peer added');
-        await refreshAll(false);
-        await refreshPeers(true);
-      } else {
-        toast(`Peer rejected: ${res.message || res.error}`);
+      if (!urlVal) {
+        toast('Enter a loopback, LAN, or Tailscale peer URL first');
+        inp?.focus();
+        return;
+      }
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const existing = Array.isArray(state.overview?.policy?.peer_urls) ? [...state.overview.policy.peer_urls] : [];
+        if (!existing.includes(urlVal)) existing.push(urlVal);
+        const res = await api('/api/policy', { method: 'POST', body: { peer_urls: existing } });
+        if (res.ok) {
+          if (inp) inp.value = '';
+          toast('Sovereign peer added');
+          await refreshAll(false);
+          await refreshPeers(true);
+        } else {
+          toast(`Peer rejected: ${res.message || res.error}`);
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -2183,13 +2247,20 @@
       const rmBtn = e.target.closest('[data-remove-peer]');
       if (!rmBtn || state.offlineMode) return;
       const targetUrl = rmBtn.dataset.removePeer;
-      const existing = Array.isArray(state.overview?.policy?.peer_urls) ? state.overview.policy.peer_urls : [];
-      const next = existing.filter((u) => u !== targetUrl);
-      const res = await api('/api/policy', { method: 'POST', body: { peer_urls: next } });
-      if (res.ok) {
-        toast('Peer removed from fleet');
-        await refreshAll(false);
-        await refreshPeers(true);
+      rmBtn.disabled = true;
+      try {
+        const existing = Array.isArray(state.overview?.policy?.peer_urls) ? state.overview.policy.peer_urls : [];
+        const next = existing.filter((u) => u !== targetUrl);
+        const res = await api('/api/policy', { method: 'POST', body: { peer_urls: next } });
+        if (res.ok) {
+          toast('Peer removed from fleet');
+          await refreshAll(false);
+          await refreshPeers(true);
+        } else {
+          toast(`Remove peer failed: ${res.message || res.error}`);
+        }
+      } finally {
+        rmBtn.disabled = false;
       }
     });
 
@@ -2333,6 +2404,7 @@
           state.searchQuery = '';
           $('#session-search').value = '';
           renderSessionList();
+          renderInspector({ force: true });
           return;
         }
         if (state.alertsOpen) {
@@ -2341,7 +2413,7 @@
           $('#btn-alerts-toggle')?.focus();
           return;
         }
-        if (state.replayOpenFor) {
+        if (state.replayOpenFor && !state.editingBlueprint && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
           state.replayOpenFor = null;
           renderInspector({ force: true });
           return;

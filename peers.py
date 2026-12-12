@@ -9,6 +9,7 @@ bounded response reads, parallel ThreadPoolExecutor fan-out, and 15s TTL caching
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 import socket
 import threading
@@ -126,7 +127,7 @@ def summarize_local_node(local_overview: dict[str, Any], *, local_port: int = 81
             "hermes": int(summary.get("hermes_sessions") or 0),
             "muse": int(summary.get("muse_sessions") or 0),
         },
-        "fleet_health_score": int(summary.get("fleet_health_score") or 100),
+        "fleet_health_score": int(summary["fleet_health_score"]) if summary.get("fleet_health_score") is not None else 100,
         "scan_ms": round(float(mon.get("last_scan_ms") or 0.0), 2),
         "latency_ms": 0.0,
         "top_actionable": _extract_actionable(sessions, f"{hostname} (local)", local_url),
@@ -185,7 +186,7 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
         with _LOCK:
             hit = _PEER_CACHE.get(base)
             if hit and (now_ts - hit[0]) < PEER_CACHE_TTL_SEC:
-                return dict(hit[1])
+                return copy.deepcopy(hit[1])
 
     parsed = urllib.parse.urlparse(base)
     host_label = parsed.netloc
@@ -212,7 +213,9 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
         }
         if use_cache:
             with _LOCK:
-                _PEER_CACHE[base] = (now_ts, res)
+                if len(_PEER_CACHE) > 32:
+                    _PEER_CACHE.clear()
+                _PEER_CACHE[base] = (now_ts, copy.deepcopy(res))
         return res
 
     req = urllib.request.Request(
@@ -222,7 +225,7 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
     )
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=max(0.5, min(8.0, float(timeout)))) as resp:  # nosec B310
+        with notify.SOVEREIGN_OPENER.open(req, timeout=max(0.5, min(8.0, float(timeout)))) as resp:
             raw = resp.read(MAX_PEER_RESPONSE_BYTES + 1)
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if len(raw) > MAX_PEER_RESPONSE_BYTES:
@@ -251,7 +254,7 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
                 "hermes": int(summary.get("hermes_sessions") or 0),
                 "muse": int(summary.get("muse_sessions") or 0),
             },
-            "fleet_health_score": int(summary.get("fleet_health_score") or 100),
+            "fleet_health_score": int(summary["fleet_health_score"]) if summary.get("fleet_health_score") is not None else 100,
             "scan_ms": round(float(mon.get("last_scan_ms") or 0.0), 2),
             "latency_ms": lat_ms,
             "top_actionable": _extract_actionable(sessions, host_label, base),
@@ -283,7 +286,7 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
         with _LOCK:
             if len(_PEER_CACHE) > 32:
                 _PEER_CACHE.clear()
-            _PEER_CACHE[base] = (now_ts, res)
+            _PEER_CACHE[base] = (now_ts, copy.deepcopy(res))
     return res
 
 

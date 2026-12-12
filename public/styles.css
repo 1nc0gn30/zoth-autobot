@@ -2033,7 +2033,7 @@ pre {
   border: 1px solid var(--border-subtle);
 }
 .doctor-badge--pass { color: var(--ok); background: var(--ok-dim); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
-.doctor-badge--warn { color: var(--accent); background: var(--accent-dim); border-color: var(--border-accent); }
+.doctor-badge--warn { color: var(--accent); background: var(--accent-dim); border-color: var(--border-strong); }
 .doctor-badge--fail { color: var(--danger); background: var(--danger-dim); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
 
 @media (max-width: 980px) {
@@ -2084,7 +2084,7 @@ pre {
   gap: 5px;
 }
 .replay-step--FORGE_BOT, .replay-step--EVOLVE_BOT {
-  border-color: var(--border-accent);
+  border-color: var(--border-strong);
   background: var(--accent-dim);
   color: var(--accent);
   font-weight: 700;
@@ -2163,7 +2163,7 @@ pre {
   margin-bottom: 16px;
   padding: 14px 16px;
   border-radius: 14px;
-  border: 1px solid var(--border-accent);
+  border: 1px solid var(--border-strong);
   background: var(--bg-surface);
 }
 .alert-row {
@@ -2197,7 +2197,7 @@ pre {
   border: 1px solid var(--border-subtle);
 }
 .alert-sev--critical { color: var(--danger); background: var(--danger-dim); border-color: color-mix(in srgb, var(--danger) 42%, transparent); }
-.alert-sev--high { color: var(--accent); background: var(--accent-dim); border-color: var(--border-accent); }
+.alert-sev--high { color: var(--accent); background: var(--accent-dim); border-color: var(--border-strong); }
 .analytics-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2248,4 +2248,13 @@ pre {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.webhook-sev-field { flex: 0 1 190px; }
+.toast-region { pointer-events: none; }
+.toast-region .toast { pointer-events: auto; }
+.fleet-card, .ledger-item, .doctor-item, .mini-chip { min-width: 0; overflow-wrap: anywhere; }
+.hyst-labels { flex-wrap: wrap; gap: 6px; }
+@media (max-width: 640px) {
+  .webhook-sev-field { flex: 1 1 100%; }
+  .radar-search-input, .radar-sort-select, .input-field { min-height: 44px; }
 }

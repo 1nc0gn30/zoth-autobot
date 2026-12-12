@@ -39,6 +39,7 @@ _VALUE_TAKING_OPTIONS = frozenset({
     "--mutations", "--errors", "--dwell", "--recurrence", "--compactions",
     "--prev-decision", "--recent-spawns", "--spawn-threshold", "--rescue-fill",
     "--type", "--iterations", "--out", "--severity", "--interval", "--count",
+    "--probe",
 })
 
 
@@ -53,11 +54,11 @@ def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str,
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(full_url, data=data, headers=headers, method=method)
     try:
-        # Scheme strictly validated as http/https above
+        # Scheme strictly validated as http/https above (bounded 4 MiB read)
         with urllib.request.urlopen(req, timeout=8.0) as resp:  # nosec B310
-            return resp.status, resp.read().decode("utf-8", errors="replace")
+            return resp.status, resp.read(4_194_304).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", errors="replace")
+        return exc.code, exc.read(1_048_576).decode("utf-8", errors="replace")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         reason = getattr(exc, "reason", None) or exc
         return 0, json.dumps(
@@ -757,7 +758,16 @@ def run_cli(argv: list[str] | None = None) -> int:
         return 0
 
     _emit_output(cmd, text, table=args.table and not args.json)
-    return 0 if 200 <= code < 300 else 1
+    if not (200 <= code < 300):
+        return 1
+    if cmd in {"doctor", "peers", "alerts"}:
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and parsed.get("ok") is False:
+                return 1
+        except Exception:
+            pass
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -98,12 +98,12 @@
     const header = ['id', 'timestamp', 'type', 'action', 'bot_id', 'entity', 'session_id', 'summary'];
     const rows = [header.join(',')];
     for (const ev of (Array.isArray(events) ? events : [])) {
-      const summary = ev.note || ev.bot_name || ev.mode || ev.entity || '';
+      const summary = ev.note || ev.bot_name || ev.mode || ev.entity || (ev.status ? `HTTP ${ev.status}` : '');
       rows.push([
         csvSafeCell(ev.id || ''),
-        csvSafeCell(ev.ts_iso || ev.timestamp || ''),
-        csvSafeCell(ev.type || ''),
-        csvSafeCell(ev.action || ev.feedback_type || ''),
+        csvSafeCell(ev.created_at || ev.ts_iso || ev.timestamp || ''),
+        csvSafeCell(ev.event || ev.type || ''),
+        csvSafeCell(ev.action || ev.feedback_type || ev.mode || ''),
         csvSafeCell(ev.bot_id || ''),
         csvSafeCell(ev.entity || ''),
         csvSafeCell(ev.session_id || ''),
@@ -415,6 +415,10 @@
       handoffs: [],
       summary: {
         total_sessions: verdicts.length,
+        active_sessions: verdicts.filter((v) => v.is_active !== false).length,
+        agy_sessions: verdicts.filter((v) => v.runtime === 'agy').length,
+        hermes_sessions: verdicts.filter((v) => v.runtime === 'hermes').length,
+        muse_sessions: verdicts.filter((v) => v.runtime === 'muse').length,
         runtime_counts: { agy: 2, hermes: 1, muse: 1 },
         cross_agent_handoffs: 0,
         forge_ready: verdicts.filter((v) => v.decision === 'FORGE_BOT').length,
@@ -491,7 +495,7 @@
   }
 
   function offlineSweepSensitivity(payload = {}, basePolicy = {}) {
-    const clamped = clampPolicyThresholds(basePolicy);
+    const clamped = clampPolicyThresholds({ ...basePolicy, ...(payload.policy_overrides || {}) });
     const fill_curve = [];
     let incubate_tipping_fill_pct = null;
     let forge_tipping_fill_pct = null;
@@ -545,9 +549,10 @@
   function offlineReplayVerdict(v = {}, basePolicy = {}) {
     const cw = v.context_window || {};
     const ceiling = Math.max(1, Number(cw.compaction_ceiling || 360000));
+    const curTok = cw.current_tokens ?? Math.round(ceiling * 0.4);
     const series = Array.isArray(cw.token_series) && cw.token_series.length >= 2
       ? cw.token_series
-      : [0.15, 0.35, 0.55, 0.78, 1.0].map((f, i) => ({ step: i + 1, tokens: Math.round(Number(cw.current_tokens || ceiling * 0.4) * f), compacted: false }));
+      : [0.15, 0.35, 0.55, 0.78, 1.0].map((f, i) => ({ step: i + 1, tokens: Math.round(Number(curTok) * f), compacted: false }));
     const timeline = [];
     let prevDec = 'HOLD_OBSERVE';
     let dwell = 0;
@@ -565,9 +570,9 @@
         prompt,
         runtime: v.runtime || 'agy',
         context_fill_ratio: fill,
-        turn_count: Math.max(1, Math.round(Number(v.telemetry?.turn_count || 5) * progress)),
-        mutation_count: Math.round(Number(v.telemetry?.mutation_count || 4) * progress),
-        error_count: Math.round(Number(v.telemetry?.error_count || 1) * progress),
+        turn_count: Math.max(1, Math.round(Number(v.telemetry?.turn_count ?? 5) * progress)),
+        mutation_count: Math.round(Number(v.telemetry?.mutation_count ?? 4) * progress),
+        error_count: Math.round(Number(v.telemetry?.error_count ?? 1) * progress),
         prev_decision: prevDec,
         dwell_ticks: dwell,
         is_subagent: Boolean(v.is_subagent),

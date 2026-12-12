@@ -136,7 +136,9 @@ class AutoBotEngine:
         self._snapshots_by_id: dict[str, context_monitor.SessionSnapshot] = {}
         self._timeline_history: deque[dict[str, Any]] = deque(maxlen=120)
         self._alerts: deque[dict[str, Any]] = deque(maxlen=64)
+        self._alert_seq: int = 0
         self._last_alert_state: dict[str, tuple[str, bool]] = {}
+        self._last_dispatched_state: dict[str, tuple[str, bool]] = {}
         self._subscribers: list[queue.Queue[str | None]] = []
         self._stop_event = threading.Event()
         self._watcher_thread: threading.Thread | None = None
@@ -384,62 +386,68 @@ class AutoBotEngine:
                 scan_count_now = self._scan_count
                 self._record_timeline_sample_locked(verdicts, now_ts, policy.pre_compaction_fill)
 
-                # Detect meaningful equilibrium state transitions into bounded alert ring buffer
+                # Record alerts into ring buffer on every scan, but track SSE/webhook dispatch separately
+                # so read-only scans (persist_state=False) never swallow outbound webhooks/SSE alerts
+                dispatch_alerts: list[dict[str, Any]] = []
                 for v in verdicts:
                     sid = v["session_id"]
                     dec = str(v.get("decision") or "HOLD_OBSERVE")
                     rescue = bool(v.get("pre_compaction_rescue"))
                     prev_state = self._last_alert_state.get(sid)
                     self._last_alert_state[sid] = (dec, rescue)
+                    prev_disp = self._last_dispatched_state.get(sid)
+                    if persist_state:
+                        self._last_dispatched_state[sid] = (dec, rescue)
                     if v.get("is_subagent"):
                         continue
                     ent = (v.get("focus") or {}).get("dominant_entity") or "general"
                     fill_p = float((v.get("context_window") or {}).get("fill_pct") or 0.0)
                     score_v = float(v.get("composite_score") or 0.0)
+
+                    def _make_alert(kind: str, sev: str, msg: str) -> dict[str, Any]:
+                        self._alert_seq += 1
+                        return {
+                            "id": f"al_{int(now_ts * 1000)}_{self._alert_seq}",
+                            "ts": round(now_ts, 2),
+                            "created_at": iso_now,
+                            "kind": kind,
+                            "severity": sev,
+                            "session_id": sid,
+                            "runtime": v.get("runtime"),
+                            "entity": ent,
+                            "decision": dec,
+                            "fill_pct": round(fill_p, 1),
+                            "score": round(score_v, 3),
+                            "message": msg,
+                        }
+
                     prev_dec = prev_state[0] if prev_state else None
                     prev_rescue = prev_state[1] if prev_state else False
-
+                    al_obj: dict[str, Any] | None = None
                     if rescue and not prev_rescue:
-                        al = {
-                            "id": f"al_{int(now_ts * 1000)}_{len(self._alerts)}",
-                            "ts": round(now_ts, 2),
-                            "created_at": iso_now,
-                            "kind": "PRE_COMPACTION_RESCUE",
-                            "severity": "critical",
-                            "session_id": sid,
-                            "runtime": v.get("runtime"),
-                            "entity": ent,
-                            "decision": dec,
-                            "fill_pct": round(fill_p, 1),
-                            "score": round(score_v, 3),
-                            "message": f"{str(v.get('runtime') or '').upper()} '{ent}' crossed rescue horizon ({fill_p:.0f}% fill -> {dec})",
-                        }
-                        self._alerts.append(al)
-                        new_alerts.append(al)
+                        al_obj = _make_alert("PRE_COMPACTION_RESCUE", "critical", f"{str(v.get('runtime') or '').upper()} '{ent}' crossed rescue horizon ({fill_p:.0f}% fill -> {dec})")
+                        self._alerts.append(al_obj)
+                        new_alerts.append(al_obj)
                     elif dec in {"FORGE_BOT", "EVOLVE_BOT"} and prev_dec != dec:
-                        al = {
-                            "id": f"al_{int(now_ts * 1000)}_{len(self._alerts)}",
-                            "ts": round(now_ts, 2),
-                            "created_at": iso_now,
-                            "kind": "DECISION_PROMOTED",
-                            "severity": "high",
-                            "session_id": sid,
-                            "runtime": v.get("runtime"),
-                            "entity": ent,
-                            "decision": dec,
-                            "fill_pct": round(fill_p, 1),
-                            "score": round(score_v, 3),
-                            "message": f"{str(v.get('runtime') or '').upper()} '{ent}' promoted to {dec} (score {score_v:.2f})",
-                        }
-                        self._alerts.append(al)
-                        new_alerts.append(al)
+                        al_obj = _make_alert("DECISION_PROMOTED", "high", f"{str(v.get('runtime') or '').upper()} '{ent}' promoted to {dec} (score {score_v:.2f})")
+                        self._alerts.append(al_obj)
+                        new_alerts.append(al_obj)
+
+                    if persist_state:
+                        disp_dec = prev_disp[0] if prev_disp else None
+                        disp_rescue = prev_disp[1] if prev_disp else False
+                        if rescue and not disp_rescue:
+                            dispatch_alerts.append(al_obj or _make_alert("PRE_COMPACTION_RESCUE", "critical", f"{str(v.get('runtime') or '').upper()} '{ent}' crossed rescue horizon ({fill_p:.0f}% fill -> {dec})"))
+                        elif dec in {"FORGE_BOT", "EVOLVE_BOT"} and disp_dec != dec:
+                            dispatch_alerts.append(al_obj or _make_alert("DECISION_PROMOTED", "high", f"{str(v.get('runtime') or '').upper()} '{ent}' promoted to {dec} (score {score_v:.2f})"))
 
                 if len(self._last_alert_state) > 256:
                     active_sids = {v["session_id"] for v in verdicts}
                     self._last_alert_state = {k: val for k, val in self._last_alert_state.items() if k in active_sids}
+                    self._last_dispatched_state = {k: val for k, val in self._last_dispatched_state.items() if k in active_sids}
 
             if persist_state:
-                for al in new_alerts[:6]:
+                for al in dispatch_alerts[:6]:
                     self._broadcast("alert", al)
                     if policy.webhook_url or (policy.desktop_notifications and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1"):
                         notify.dispatch_alert_async(
@@ -455,7 +463,7 @@ class AutoBotEngine:
                     "counts": dict(Counter(v["decision"] for v in verdicts)),
                     "runtime_counts": dict(Counter(v["runtime"] for v in verdicts)),
                     "autonomous_events": autonomous_events,
-                    "new_alerts": len(new_alerts),
+                    "new_alerts": len(dispatch_alerts),
                     "timestamp": round(now_ts, 2),
                 })
             return verdicts
@@ -1045,7 +1053,7 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK, *, head_only: bool = False) -> None:
-        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send_headers(int(status), "application/json; charset=utf-8", len(raw))
         if not head_only:
             self.wfile.write(raw)
@@ -1081,9 +1089,9 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_json_body(self) -> dict[str, Any]:
-        if (self.headers.get("Transfer-Encoding") or "").strip().lower() == "chunked":
+        if (self.headers.get("Transfer-Encoding") or "").strip():
             self.close_connection = True
-            raise _BadRequestError("Chunked Transfer-Encoding is not supported")
+            raise _BadRequestError("Transfer-Encoding is not supported on JSON endpoints")
 
         raw_len = self.headers.get("Content-Length")
         if raw_len is None or raw_len.strip() == "":
@@ -1102,8 +1110,12 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise _PayloadTooLargeError(f"Request body exceeds {MAX_JSON_BODY_BYTES} byte limit")
         raw = self.rfile.read(length)
+
+        def _reject_non_finite(token: str) -> Any:
+            raise ValueError(f"Non-standard JSON constant not allowed: {token}")
+
         try:
-            obj = json.loads(raw.decode("utf-8"))
+            obj = json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite)
         except Exception as exc:
             raise _BadRequestError(f"Malformed JSON body: {exc}") from exc
         if not isinstance(obj, dict):
@@ -1652,6 +1664,7 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 secret_val = str(body.get("secret") or "").strip()
                 res = notify.send_webhook_sync(target_url, test_alert, secret=secret_val, version=VERSION)
                 bridge.append_ledger({
+                    "event": "WEBHOOK_TEST",
                     "type": "webhook_test",
                     "ok": bool(res.get("ok")),
                     "status": res.get("status", 0),

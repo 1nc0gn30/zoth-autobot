@@ -11,7 +11,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
   <meta property="og:image" content="https://zoth.nullai.tech/og-autobot.png">
-  <meta property="og:image:alt" content="Zoth AutoBot v2.4.0 Context-Window Equilibrium Governor with 5-axis Shannon focus radar pentagon">
+  <meta property="og:image:alt" content="Zoth AutoBot v3.2.0 Context-Window Equilibrium Governor with 5-axis Shannon focus radar pentagon">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@1nc0gn30">
   <meta name="twitter:creator" content="@1nc0gn30">
@@ -107,7 +107,7 @@
         </div>
 
         <div class="topbar-controls">
-          <span class="live-pill" id="watcher-pill" role="status" aria-live="polite">
+          <span class="live-pill" id="watcher-pill" aria-label="Live watcher telemetry">
             <span class="live-dot" id="watcher-dot" aria-hidden="true"></span>
             <span id="watcher-pill-text">CONNECTING…</span>
           </span>
@@ -509,7 +509,7 @@
                     <span class="field-label">Signed Webhook URL (HMAC-SHA256 via ZOTH_AUTOBOT_WEBHOOK_SECRET)</span>
                     <input type="url" id="pol-webhook-url" class="input-field" placeholder="http://127.0.0.1:9000/hook or https://host.ts.net/hook" autocomplete="off">
                   </label>
-                  <label class="field" style="flex:0 1 190px;">
+                  <label class="field webhook-sev-field">
                     <span class="field-label">Trigger Severity</span>
                     <select id="pol-webhook-severity" class="input-field">
                       <option value="critical">Critical Only (Rescue)</option>
@@ -530,9 +530,9 @@
                 <button type="submit" class="btn-primary">Save Policy &amp; Re-Evaluate</button>
                 <button type="button" class="btn-ghost btn-sm" id="btn-backup-state">↓ Backup State (.json)</button>
                 <button type="button" class="btn-ghost btn-sm" id="btn-restore-state">↑ Restore (.json)</button>
-                <input type="file" id="restore-state-file" accept=".json,application/json" class="sr-only-input" aria-label="Upload Zoth AutoBot state backup JSON">
               </div>
             </form>
+            <input type="file" id="restore-state-file" accept=".json,application/json" class="sr-only-input" tabindex="-1" aria-hidden="true">
 
             <div class="snooze-block" id="snooze-block"></div>
             <form class="snooze-add-row" id="snooze-form" aria-label="Snooze noisy project entity">

@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -1454,7 +1455,8 @@ def _scan_hermes_db(
             is_sub = bool(parent_sid or src_val == "subagent" or raw_title.strip().lower().startswith("subagent:"))
             if is_sub:
                 if parent_sid:
-                    sub_counts[f"hermes:{parent_sid}"] += 1
+                    p_key = f"hermes:{profile_name}:{parent_sid}" if (profile_name and profile_name != "main") else f"hermes:{parent_sid}"
+                    sub_counts[p_key] += 1
                 subagent_rows.append((r, True))
             else:
                 primary_rows.append((r, False))
@@ -2558,8 +2560,10 @@ def _opt_int(payload: dict[str, Any], key: str, default: int) -> int:
     if val is None or isinstance(val, bool):
         return default
     try:
+        if isinstance(val, float) and not math.isfinite(val):
+            return default
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -2568,8 +2572,9 @@ def _opt_float(payload: dict[str, Any], key: str, default: float) -> float:
     if val is None or isinstance(val, bool):
         return default
     try:
-        return float(val)
-    except (TypeError, ValueError):
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

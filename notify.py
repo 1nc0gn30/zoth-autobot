@@ -16,6 +16,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess  # nosec B404
@@ -26,12 +27,31 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-_TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
-_LINK_LOCAL_V4 = ipaddress.ip_network("169.254.0.0/16")
-_LINK_LOCAL_V6 = ipaddress.ip_network("fe80::/10")
+_SOVEREIGN_V4_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),  # Tailscale CGNAT
+)
+_SOVEREIGN_V6_NETS = (
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),  # IPv6 ULA
+)
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 _DELIVERY_COOLDOWN_SEC = 180.0
 _MAX_COOLDOWN_KEYS = 256
 _LOCK = threading.Lock()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block all HTTP 30x redirects so SSRF/signature forwarding cannot escape validated hosts."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+SOVEREIGN_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
 _STATS: dict[str, Any] = {
     "delivered": 0,
@@ -46,16 +66,12 @@ _LAST_DISPATCH: dict[str, float] = {}
 
 
 def _is_sovereign_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Allow loopback, RFC-1918 private LAN, and Tailscale CGNAT; explicitly reject link-local/metadata/global."""
-    if ip_obj.is_loopback:
-        return True
+    """Allow ONLY explicit loopback, RFC-1918 LAN, Tailscale CGNAT, or IPv6 ULA CIDRs (unwrap IPv4-mapped IPv6 first)."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
     if isinstance(ip_obj, ipaddress.IPv4Address):
-        if ip_obj in _LINK_LOCAL_V4 or ip_obj.is_unspecified or ip_obj.is_multicast:
-            return False
-        return bool(ip_obj.is_private or ip_obj in _TAILSCALE_NET)
-    if ip_obj in _LINK_LOCAL_V6 or ip_obj.is_unspecified or ip_obj.is_multicast:
-        return False
-    return bool(ip_obj.is_private)
+        return any(ip_obj in net for net in _SOVEREIGN_V4_NETS)
+    return any(ip_obj in net for net in _SOVEREIGN_V6_NETS)
 
 
 def validate_webhook_url(url: str) -> tuple[bool, str]:
@@ -70,10 +86,18 @@ def validate_webhook_url(url: str) -> tuple[bool, str]:
         return False, f"Disallowed webhook scheme '{parsed.scheme}': only http/https permitted"
     if parsed.username or parsed.password:
         return False, "Embedded credentials in webhook URL are not permitted"
+    try:
+        port = parsed.port
+    except ValueError:
+        return False, "Invalid port number in webhook URL"
+    if port is not None and not (1 <= port <= 65535):
+        return False, "Webhook URL port out of range (1-65535)"
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         return False, "Webhook URL is missing a hostname"
-    if host in {"localhost", "ip6-localhost"} or host.endswith(".ts.net") or host.endswith(".local"):
+    if host in {"localhost", "ip6-localhost"}:
+        return True, ""
+    if (host.endswith(".ts.net") or host.endswith(".local")) and _HOST_LABEL_RE.match(host):
         return True, ""
     try:
         ip_obj = ipaddress.ip_address(host)
@@ -198,7 +222,7 @@ def send_webhook_sync(
     req = urllib.request.Request(clean_url, data=raw_bytes, headers=headers, method="POST")
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=max(0.5, min(10.0, float(timeout)))) as resp:  # nosec B310
+        with SOVEREIGN_OPENER.open(req, timeout=max(0.5, min(10.0, float(timeout)))) as resp:
             status = int(getattr(resp, "status", 200))
             resp.read(1024)
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -246,15 +270,17 @@ def _send_desktop_notification(alert: dict[str, Any]) -> bool:
     title = f"Zoth AutoBot · {str(alert.get('kind') or 'ALERT').replace('_', ' ')}"
     body = str(alert.get("message") or "")[:200]
     try:
-        subprocess.Popen(  # nosec B603
-            [bin_path, "--urgency", urgency, "--app-name", "Zoth AutoBot", title, body],
+        subprocess.run(  # nosec B603
+            [bin_path, "--urgency", urgency, "--app-name", "Zoth AutoBot", "--", title, body],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
         )
         with _LOCK:
             _STATS["desktop_sent"] += 1
         return True
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 

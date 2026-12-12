@@ -157,12 +157,12 @@ class GovernorPolicy:
         for k, (lo, hi) in int_fields.items():
             if k in patch:
                 v = patch[k]
-                if v is None or isinstance(v, bool):
-                    raise ValueError(f"{k} must be an integer")
+                if v is None or isinstance(v, bool) or (isinstance(v, float) and not math.isfinite(v)):
+                    raise ValueError(f"{k} must be a finite integer")
                 try:
                     iv = int(v)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"{k} must be an integer") from exc
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f"{k} must be a finite integer") from exc
                 cleaned[k] = max(lo, min(hi, iv))
 
         for k in bool_fields:
@@ -1608,7 +1608,12 @@ def replay_session_trajectory(
                 step = len(unpinned) / float(rem)
                 for k in range(rem):
                     pinned.add(unpinned[min(len(unpinned) - 1, int(k * step))])
-            points = [series[i] for i in sorted(pinned)[:max_steps]]
+            ordered = sorted(pinned)
+            if len(ordered) > max_steps:
+                # Always retain start (0) and final state (len(series) - 1) even when many compaction markers exist
+                mid = ordered[1:-1][: max(0, max_steps - 2)]
+                ordered = [ordered[0], *mid, ordered[-1]]
+            points = [series[i] for i in ordered]
         else:
             points = series
     else:
@@ -1741,7 +1746,8 @@ def sweep_threshold_sensitivity(
     safe_gate_ceiling: float | None = None
     for gate_int in range(55, 90, 5):
         gate = round(gate_int / 100.0, 2)
-        ov = dict(payload.get("policy_overrides") or {})
+        raw_ov = payload.get("policy_overrides")
+        ov = dict(raw_ov) if isinstance(raw_ov, dict) else {}
         ov["spawn_threshold"] = gate
         p_gate = {**payload, "policy_overrides": ov}
         sim = simulate_session_profile(p_gate, existing_bots=existing_bots, base_policy=pol)
