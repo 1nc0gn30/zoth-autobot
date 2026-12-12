@@ -355,14 +355,17 @@ def _tail_lines(path: Path, count: int) -> list[str]:
     return lines[-count:]
 
 
-def read_ledger(limit: int = 40) -> list[dict[str, Any]]:
+def read_ledger(limit: int = 40, *, event_type: str = "") -> list[dict[str, Any]]:
     capped = max(1, min(200, int(limit or 40)))
+    ev_filter = (event_type or "").strip().lower()
     with _state_file_lock():
         path = _ledger_file()
         if not path.is_file():
             return []
         try:
-            lines = _tail_lines(path, capped + 8)
+            # Read deeper tail when filtering by type so matches aren't starved
+            read_n = max(capped + 8, 240) if ev_filter else (capped + 8)
+            lines = _tail_lines(path, read_n)
         except Exception:
             return []
     out: list[dict[str, Any]] = []
@@ -371,8 +374,13 @@ def read_ledger(limit: int = 40) -> list[dict[str, Any]]:
             break
         try:
             obj = json.loads(ln)
-            if isinstance(obj, dict):
-                out.append(obj)
+            if not isinstance(obj, dict):
+                continue
+            if ev_filter:
+                blob = f"{obj.get('event') or ''} {obj.get('type') or ''} {obj.get('action') or ''}".lower()
+                if ev_filter not in blob:
+                    continue
+            out.append(obj)
         except Exception:
             continue
     return out
@@ -1098,7 +1106,7 @@ def record_operator_feedback(
     without one-way ratchet widening.
     """
     kind = (feedback_type or "").strip().lower()
-    if kind not in {"dismiss_overbot", "force_underbot", "approve", "unsnooze", "reset_calibration"}:
+    if kind not in {"dismiss_overbot", "force_underbot", "approve", "snooze", "unsnooze", "reset_calibration"}:
         raise ValueError(f"Unsupported feedback_type: {feedback_type}")
 
     try:
@@ -1149,6 +1157,10 @@ def record_operator_feedback(
             if runtime_tag:
                 rt_rec = per_rt.setdefault(runtime_tag, {"accepted": 0, "dismissed_overbot": 0, "forced_underbot": 0})
                 rt_rec["accepted"] = int(rt_rec.get("accepted", 0)) + 1
+        elif kind == "snooze":
+            if not ent_slug:
+                raise ValueError("Non-empty 'entity' is required for feedback_type='snooze'")
+            state.setdefault("snoozed_entities", {})[ent_slug] = round(time.time() + snooze_mins * 60.0, 1)
         elif kind == "unsnooze":
             if ent_slug:
                 state.setdefault("snoozed_entities", {}).pop(ent_slug, None)

@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "2.4.0",
+        "softwareVersion": "2.5.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -101,7 +101,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.4.0</span></h1>
+            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v2.5.0</span></h1>
             <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
           </div>
         </div>
@@ -455,6 +455,15 @@
             </form>
 
             <div class="snooze-block" id="snooze-block"></div>
+            <form class="snooze-add-row" id="snooze-form" aria-label="Snooze noisy project entity">
+              <input type="text" id="snooze-entity-input" class="input-field" placeholder="Project slug to snooze (e.g. scratch-repo)" aria-label="Project slug to snooze">
+              <select id="snooze-duration-select" class="input-field" aria-label="Snooze duration">
+                <option value="120">2 hours</option>
+                <option value="480">8 hours</option>
+                <option value="1440">24 hours</option>
+              </select>
+              <button type="submit" class="btn-ghost btn-sm">Snooze</button>
+            </form>
           </section>
 
           <section class="card">
@@ -463,6 +472,19 @@
                 <div class="eyebrow">IMMUTABLE DECISION AUDIT TRAIL</div>
                 <h2 class="section-title">Calibration &amp; Forge Ledger</h2>
               </div>
+              <div class="ledger-tools">
+                <button type="button" class="btn-ghost btn-sm" id="btn-export-ledger-csv">↓ CSV</button>
+                <button type="button" class="btn-ghost btn-sm" id="btn-export-ledger-json">↓ JSON</button>
+              </div>
+            </div>
+            <div class="ledger-meta-bar">
+              <div class="filter-pills" id="ledger-filter-bar" role="group" aria-label="Filter audit ledger by event type">
+                <button type="button" class="filter-pill is-active" data-ledger-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="filter-pill" data-ledger-filter="forge" aria-pressed="false">Forge</button>
+                <button type="button" class="filter-pill" data-ledger-filter="feedback" aria-pressed="false">Feedback</button>
+                <button type="button" class="filter-pill" data-ledger-filter="policy" aria-pressed="false">Policy</button>
+                <button type="button" class="filter-pill" data-ledger-filter="merge" aria-pressed="false">Merge</button>
+              </div>
               <span class="kpi-sub" id="calibration-counters">0 accepted · 0 over-bot · 0 under-bot</span>
             </div>
             <div class="ledger-list" id="ledger-list">
@@ -470,6 +492,22 @@
             </div>
           </section>
         </div>
+
+        <section class="card doctor-card" style="margin-top:16px;">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">OPERATIONAL SELF-DIAGNOSTICS · GET /api/doctor</div>
+              <h2 class="section-title">System Doctor &amp; Runtime Parity</h2>
+            </div>
+            <div class="ledger-tools">
+              <span class="live-pill" id="doctor-status-pill">Ready</span>
+              <button type="button" class="btn-ghost btn-sm" id="btn-run-doctor">↻ Run Doctor</button>
+            </div>
+          </div>
+          <div class="doctor-grid" id="doctor-grid">
+            <div class="empty-box">Click <strong>Run Doctor</strong> to verify atomic state locking, AGY/Hermes/Muse streams, 9/9 proofs, :8190/:8161 bridges, CLI wrapper parity, and RSS memory.</div>
+          </div>
+        </section>
       </section>
     </main>
 

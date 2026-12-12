@@ -1,8 +1,8 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.4.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v2.5.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes all 10 Zoth AutoBot context-window equilibrium governor tools directly to
+Exposes all 11 Zoth AutoBot context-window equilibrium governor tools directly to
 Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
   2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
@@ -14,6 +14,7 @@ Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   8. autobot_fleet_audit        : Audit bot fleet for duplicates & dormant sprawl
   9. autobot_calibration_prove  : Run the 9-scenario mathematical equilibrium proof suite
  10. autobot_project_continuity : Query Chronicle Vault (:8161) continuity recall bridge
+ 11. autobot_doctor             : Run full operational self-diagnostics & parity checks
 """
 
 from __future__ import annotations
@@ -30,12 +31,13 @@ if str(BASE_DIR) not in sys.path:
 
 import bridge
 import context_monitor
+import diagnostics
 import governor
 import lifecycle
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.4.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "2.5.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -135,7 +137,7 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "required": ["feedback_type"],
             "properties": {
-                "feedback_type": {"type": "string", "enum": ["dismiss_overbot", "force_underbot", "approve", "unsnooze", "reset_calibration"]},
+                "feedback_type": {"type": "string", "enum": ["dismiss_overbot", "force_underbot", "approve", "snooze", "unsnooze", "reset_calibration"]},
                 "entity": {"type": "string", "default": ""},
                 "session_id": {"type": "string", "default": ""},
                 "snooze_minutes": {"type": "integer", "default": 120, "minimum": 5, "maximum": 10080},
@@ -162,6 +164,16 @@ TOOLS: list[dict[str, Any]] = [
                 "query": {"type": "string", "default": ""},
                 "project": {"type": "string", "default": ""},
                 "refresh": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "autobot_doctor",
+        "description": "Run operational self-diagnostics across Python runtime, atomic data storage, AGY/Hermes/Muse streams, 9-scenario calibration proofs, Bot OS & Vault bridges, CLI wrapper parity, and RSS memory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "check_bridges": {"type": "boolean", "default": True},
             },
         },
     },
@@ -341,6 +353,13 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             str(args.get("query") or args.get("q") or ""),
             project=str(args.get("project") or ""),
             force=bool(args.get("refresh", False)),
+        )
+
+    if name == "autobot_doctor":
+        import server as autobot_server
+        return diagnostics.run_doctor(
+            version=autobot_server.VERSION,
+            check_bridges=bool(args.get("check_bridges", True)),
         )
 
     raise ValueError(f"Unknown tool: {name}")

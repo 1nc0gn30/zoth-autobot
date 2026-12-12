@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 import bridge
 import cli
 import context_monitor
+import diagnostics
 import git_enricher
 import governor
 import lifecycle
@@ -1334,7 +1335,7 @@ def test_mcp_stdio_main_wire_loop_parse_errors_and_notifications(isolated_env: P
     assert responses[0]["error"]["code"] == -32700  # Parse error
     assert responses[1]["error"]["code"] == -32600  # Invalid Request
     assert responses[2]["id"] == 1 and responses[2]["result"] == {}
-    assert responses[3]["id"] == 2 and len(responses[3]["result"]["tools"]) == 10
+    assert responses[3]["id"] == 2 and len(responses[3]["result"]["tools"]) == 11
     assert responses[4]["id"] == 3 and responses[4]["result"]["isError"] is True
 
 
@@ -1532,4 +1533,71 @@ def test_incremental_muse_tail_append_tracks_compaction_and_mutations(tmp_path: 
     assert m2.compaction_count == 1
     assert m2.mutation_count >= 1
     assert context_monitor.get_monitor_metrics()["incremental_hits"] == 1
+
+
+# ============================================================================
+# 11. v2.5.0 Operational Doctor, Benchmark, Snooze & Filtered Ledger Suite
+# ============================================================================
+def test_doctor_benchmark_snooze_and_filtered_ledger_across_http_cli_and_mcp(
+    live_server,
+    capsys: pytest.CaptureFixture[str],
+):
+    base, port = live_server
+
+    # 1. Pure snooze feedback snoozes entity WITHOUT shifting spawn_threshold
+    st_before = bridge.load_state()["policy"]["spawn_threshold"]
+    sn = bridge.record_operator_feedback("snooze", entity="scratch-pad", snooze_minutes=60)
+    assert sn["ok"] is True
+    assert sn["new_threshold"] == st_before
+    assert "scratch-pad" in sn["snoozed_entities"]
+
+    # Empty entity for snooze raises ValueError
+    with pytest.raises(ValueError):
+        bridge.record_operator_feedback("snooze", entity="")
+
+    # 2. Filtered ledger via HTTP (/api/ledger?type=feedback) & CLI (--local ledger --type feedback)
+    bridge.update_policy({"mode": "copilot"})
+    bridge.append_ledger({"event": "POLICY_UPDATED", "mode": "copilot"})
+    st_led, _, raw_led = _raw_http(port, "GET", "/api/ledger?type=feedback&limit=10")
+    assert st_led == 200
+    led_data = json.loads(raw_led.decode("utf-8"))
+    assert led_data["ok"] is True and led_data["type_filter"] == "feedback"
+    assert led_data["count"] >= 1
+    assert all("feedback" in str(e.get("event", "")).lower() for e in led_data["entries"])
+
+    rc_cli_led = cli.run_cli(["--local", "ledger", "--type", "policy", "--limit", "5"])
+    assert rc_cli_led == 0
+    cli_led = json.loads(capsys.readouterr().out)
+    assert cli_led["ok"] is True and cli_led["count"] >= 1
+
+    # 3. GET /api/doctor HTTP endpoint
+    st_doc, _, raw_doc = _raw_http(port, "GET", "/api/doctor?bridges=0")
+    assert st_doc == 200
+    doc = json.loads(raw_doc.decode("utf-8"))
+    assert doc["ok"] is True and doc["version"] == server.VERSION
+    assert doc["failed"] == 0 and doc["total"] >= 6
+    assert any(c["id"] == "calibration_proofs" and c["status"] == "pass" for c in doc["checks"])
+
+    # 4. CLI doctor & benchmark commands
+    rc_doc = cli.run_cli(["--local", "doctor", "--no-bridges"])
+    assert rc_doc == 0
+    cli_doc = json.loads(capsys.readouterr().out)
+    assert cli_doc["ok"] is True and cli_doc["passed"] >= 3
+
+    rc_bench = cli.run_cli(["benchmark", "--iterations", "2"])
+    assert rc_bench == 0
+    bench = json.loads(capsys.readouterr().out)
+    assert bench["ok"] is True
+    assert bench["incremental_speedup_x"] >= 5.0
+    assert bench["calibration_accuracy_pct"] == 100.0
+
+    # 5. 11th MCP tool autobot_doctor
+    mcp_doc = mcp_server.handle_rpc_request({
+        "jsonrpc": "2.0", "id": 91, "method": "tools/call",
+        "params": {"name": "autobot_doctor", "arguments": {"check_bridges": False}},
+    })
+    assert mcp_doc is not None and mcp_doc["result"]["isError"] is False
+    mcp_doc_data = json.loads(mcp_doc["result"]["content"][0]["text"])
+    assert mcp_doc_data["ok"] is True and mcp_doc_data["failed"] == 0
+
 

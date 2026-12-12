@@ -132,11 +132,15 @@ async function main() {
     const archCards = await evalVal(`document.querySelectorAll('#archetype-grid .fleet-card').length`);
     assert.equal(archCards, 8, `Expected 8 archetype cards, got ${archCards}`);
 
-    // 5. Switch to Tab 04 Policy & Audit Ledger
+    // 5. Switch to Tab 04 Policy, Audit Ledger & System Doctor
     await evalVal(`document.querySelector('[data-tab="policy"]')?.click()`);
     await sleep(300);
-    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form'))`);
-    assert.equal(policyHasForm, true, 'Policy form missing in Tab 04');
+    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv'))`);
+    assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger controls missing in Tab 04');
+    await evalVal(`document.querySelector('#btn-run-doctor')?.click()`);
+    await sleep(700);
+    const doctorItems = await evalVal(`document.querySelectorAll('#doctor-grid .doctor-item').length`);
+    assert.ok(doctorItems >= 3, `Expected >= 3 doctor check cards, got ${doctorItems}`);
 
     // 6. Mobile viewport (390px) overflow check across Radar tab
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

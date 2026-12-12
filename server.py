@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -43,6 +43,7 @@ if str(BASE_DIR) not in sys.path:
 
 import bridge
 import context_monitor
+import diagnostics
 import governor
 import lifecycle
 import synthesizer
@@ -1107,12 +1108,21 @@ class AutoBotHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ledger":
                 raw_lim = qs.get("limit", ["40"])[0]
+                ev_type = (qs.get("type", [""])[0] or "").strip()
                 try:
                     lim = max(1, min(200, int(raw_lim)))
                 except ValueError:
                     lim = 40
-                entries = bridge.read_ledger(limit=lim)
-                self._send_json({"ok": True, "count": len(entries), "entries": entries}, head_only=head_only)
+                entries = bridge.read_ledger(limit=lim, event_type=ev_type)
+                self._send_json({"ok": True, "count": len(entries), "type_filter": ev_type or "all", "entries": entries}, head_only=head_only)
+                return
+
+            if path == "/api/doctor":
+                check_bridges = qs.get("bridges", ["1"])[0] not in {"0", "false"}
+                self._send_json(
+                    diagnostics.run_doctor(version=VERSION, check_bridges=check_bridges),
+                    head_only=head_only,
+                )
                 return
 
             if path == "/api/calibration":

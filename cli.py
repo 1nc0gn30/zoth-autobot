@@ -26,6 +26,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import bridge
+import diagnostics
 import governor
 import lifecycle
 import mcp_server
@@ -185,7 +186,15 @@ def run_cli(argv: list[str] | None = None) -> int:
     sub.add_parser("calibration", aliases=["prove"], help="Run 9-scenario Over-Bot / Under-Bot / Muse / Handoff proof suite")
     sub.add_parser("audit", help="Run bot fleet hygiene & duplicate audit")
     sub.add_parser("bots", help="List unified bots")
-    sub.add_parser("ledger", help="Show decision & calibration audit ledger")
+    p_led = sub.add_parser("ledger", help="Show decision & calibration audit ledger")
+    p_led.add_argument("--type", dest="event_type", default="", help="Optional event type filter (e.g. forge, feedback, policy, merge)")
+    p_led.add_argument("--limit", type=int, default=40, help="Max ledger entries to return (default: 40)")
+
+    p_doc = sub.add_parser("doctor", help="Run operational self-diagnostics across storage, AGY/Hermes/Muse, proofs, bridges & CLI wrappers")
+    p_doc.add_argument("--no-bridges", action="store_true", help="Skip live HTTP probes to :8190 and :8161")
+
+    p_bench = sub.add_parser("benchmark", help="Run repeatable cold, warm, incremental-append & calibration latency benchmark")
+    p_bench.add_argument("--iterations", type=int, default=3, help="Warm scan iterations to average (default: 3)")
 
     p_pol = sub.add_parser("policy", help="Show or switch governor operating mode")
     p_pol.add_argument("mode", nargs="?", choices=["observe", "copilot", "autonomous"])
@@ -208,6 +217,11 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     if cmd == "mcp":
         mcp_server.main()
+        return 0
+
+    if cmd == "benchmark":
+        res = diagnostics.run_benchmark(iterations=args.iterations, version=autobot_server.VERSION)
+        print(json.dumps(res, indent=2))
         return 0
 
     if args.local:
@@ -239,9 +253,13 @@ def run_cli(argv: list[str] | None = None) -> int:
             print(json.dumps(bridge.get_unified_bots(), indent=2))
             return 0
         if cmd == "ledger":
-            entries = bridge.read_ledger(limit=40)
-            print(json.dumps({"ok": True, "count": len(entries), "entries": entries}, indent=2))
+            entries = bridge.read_ledger(limit=args.limit, event_type=args.event_type)
+            print(json.dumps({"ok": True, "count": len(entries), "type_filter": args.event_type or "all", "entries": entries}, indent=2))
             return 0
+        if cmd == "doctor":
+            doc = diagnostics.run_doctor(version=autobot_server.VERSION, check_bridges=not bool(args.no_bridges))
+            print(json.dumps(doc, indent=2))
+            return 0 if doc.get("ok") else 1
         if cmd == "policy":
             if args.mode:
                 _, new_pol = bridge.update_policy({"mode": args.mode})
@@ -370,7 +388,13 @@ def run_cli(argv: list[str] | None = None) -> int:
     elif cmd == "bots":
         code, text = _http_call(args.url, "/api/bots")
     elif cmd == "ledger":
-        code, text = _http_call(args.url, "/api/ledger")
+        params = [f"limit={int(args.limit)}"]
+        if args.event_type:
+            params.append(f"type={urllib.parse.quote(args.event_type)}")
+        code, text = _http_call(args.url, f"/api/ledger?{'&'.join(params)}")
+    elif cmd == "doctor":
+        qs_b = "?bridges=0" if args.no_bridges else ""
+        code, text = _http_call(args.url, f"/api/doctor{qs_b}")
     elif cmd == "policy":
         if args.mode:
             code, text = _http_call(args.url, "/api/policy", method="POST", body={"mode": args.mode})

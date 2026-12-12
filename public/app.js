@@ -31,8 +31,10 @@
     overview: null,
     timeline: null,
     calibration: null,
+    doctor: null,
     selectedSessionId: null,
     filter: 'all',
+    ledgerFilter: 'all',
     activeTab: 'radar',
     editingBlueprint: false,
     policyDirty: false,
@@ -820,7 +822,11 @@
 
     const ledger = $('#ledger-list');
     if (ledger) {
-      const items = ov.ledger || [];
+      const allItems = ov.ledger || [];
+      const lf = String(state.ledgerFilter || 'all').toLowerCase();
+      const items = lf === 'all'
+        ? allItems
+        : allItems.filter((ev) => `${ev.event || ''} ${ev.type || ''} ${ev.action || ''}`.toLowerCase().includes(lf));
       ledger.innerHTML = items.length
         ? items.map((ev) => `
             <div class="ledger-item">
@@ -831,7 +837,56 @@
               <div>${esc(ev.bot_name || ev.entity || ev.session_id || 'Policy updated')}${ev.new_threshold != null ? ` · threshold ${esc(ev.old_threshold)} → ${esc(ev.new_threshold)}` : ''}${ev.synced_to_bot_os ? ' · synced :8190' : ''}</div>
             </div>
           `).join('')
-        : '<div class="empty-box">No ledger events recorded yet. Forge, evolve, or dismiss a candidate to populate the calibration log.</div>';
+        : `<div class="empty-box">No ${lf === 'all' ? '' : `${esc(lf)} `}ledger events recorded yet. Forge, evolve, or dismiss a candidate to populate the audit log.</div>`;
+    }
+  }
+
+  function renderDoctor(doc) {
+    const grid = $('#doctor-grid');
+    const pill = $('#doctor-status-pill');
+    if (!grid) return;
+    if (!doc) return;
+    if (pill) {
+      const rss = doc.rss_mb != null ? ` · ${doc.rss_mb} MB RSS` : '';
+      const incr = doc.monitor_metrics?.incremental_hits != null ? ` · ${doc.monitor_metrics.incremental_hits} incr hits` : '';
+      pill.textContent = `${doc.status || 'OK'} · ${doc.passed}/${doc.total} PASS${rss}${incr}`;
+    }
+    grid.innerHTML = (doc.checks || []).map((c) => {
+      const st = safeToken(c.status, 'warn');
+      return `
+        <div class="doctor-item">
+          <div class="doctor-item-head">
+            <strong style="font-size:0.82rem;">${esc(c.label)}</strong>
+            <span class="doctor-badge doctor-badge--${st}">${esc(c.status)}</span>
+          </div>
+          <div class="kpi-sub">${esc(c.detail)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function runDoctorCheck() {
+    if (state.offlineMode) {
+      const mockDoc = {
+        ok: true,
+        status: 'PREVIEW',
+        passed: 3,
+        total: 3,
+        rss_mb: 0,
+        checks: [
+          { id: 'browser_engine', label: 'Shared Browser Engine (autobot_engine.js)', status: 'pass', detail: 'Deterministic 5-axis Governor & 9/9 proof suite active in-browser' },
+          { id: 'calibration_proofs', label: '9-Scenario Equilibrium Proofs', status: 'pass', detail: '9/9 passed (100%) with 0% FP / 0% FN' },
+          { id: 'local_daemon', label: 'Local Daemon (:8192)', status: 'warn', detail: 'Not connected — run zoth-autobot serve locally for live AGY/Hermes/Muse streams' },
+        ],
+      };
+      state.doctor = mockDoc;
+      renderDoctor(mockDoc);
+      return;
+    }
+    const res = await api('/api/doctor');
+    if (res && res.checks) {
+      state.doctor = res;
+      renderDoctor(res);
     }
   }
 
@@ -1609,6 +1664,68 @@
         } else {
           toast(`Reset failed: ${res.message || res.error}`);
         }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('#snooze-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.offlineMode) {
+        toast('Connect local daemon (127.0.0.1:8192) to manage entity snoozes');
+        return;
+      }
+      const inp = $('#snooze-entity-input');
+      const dur = $('#snooze-duration-select');
+      const entity = (inp?.value || '').trim();
+      if (!entity) {
+        toast('Enter a project slug to snooze');
+        return;
+      }
+      const mins = Number(dur?.value || 120);
+      const res = await api('/api/feedback', {
+        method: 'POST',
+        body: { feedback_type: 'snooze', entity, snooze_minutes: mins },
+      });
+      if (res.ok) {
+        if (inp) inp.value = '';
+        toast(`Snoozed '${entity}' for ${Math.round(mins / 60)}h`);
+        await refreshAll(true);
+      } else {
+        toast(`Snooze failed: ${res.message || res.error}`);
+      }
+    });
+
+    $('#ledger-filter-bar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ledger-filter]');
+      if (!btn) return;
+      state.ledgerFilter = btn.dataset.ledgerFilter || 'all';
+      $$('#ledger-filter-bar .filter-pill').forEach((c) => {
+        const active = c === btn;
+        c.classList.toggle('is-active', active);
+        c.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      renderPolicyAndLedger();
+    });
+
+    $('#btn-export-ledger-csv')?.addEventListener('click', () => {
+      const items = state.overview?.ledger || [];
+      triggerDownload('zoth-autobot-ledger.csv', renderLedgerCsv(items), 'text/csv;charset=utf-8');
+      toast(`Exported ${items.length} ledger event(s) as CSV`);
+    });
+
+    $('#btn-export-ledger-json')?.addEventListener('click', () => {
+      const items = state.overview?.ledger || [];
+      triggerDownload('zoth-autobot-ledger.json', JSON.stringify({ ok: true, count: items.length, entries: items }, null, 2), 'application/json;charset=utf-8');
+      toast(`Exported ${items.length} ledger event(s) as JSON`);
+    });
+
+    $('#btn-run-doctor')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await runDoctorCheck();
+        if (state.doctor) toast(`Doctor: ${state.doctor.status} (${state.doctor.passed}/${state.doctor.total} passed)`);
       } finally {
         btn.disabled = false;
       }
