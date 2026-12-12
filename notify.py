@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess  # nosec B404
 import threading
 import time
@@ -49,6 +51,42 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
+
+
+def build_pinned_opener(pinned_ip: str) -> urllib.request.OpenerDirector:
+    """Build a proxy-free, redirect-free opener whose TCP sockets connect directly to pinned_ip (eliminates DNS-rebinding TOCTOU)."""
+    target_ip = str(pinned_ip)
+
+    class _PinnedHTTPConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = socket.create_connection((target_ip, self.port), self.timeout, self.source_address)
+            if self._tunnel_host:
+                self._tunnel()
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            raw_sock = socket.create_connection((target_ip, self.port), self.timeout, self.source_address)
+            if self._tunnel_host:
+                self.sock = raw_sock
+                self._tunnel()
+            server_hostname = self._tunnel_host if self._tunnel_host else self.host
+            ctx = getattr(self, "_context", None) or ssl.create_default_context()
+            self.sock = ctx.wrap_socket(raw_sock, server_hostname=server_hostname)
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(_PinnedHTTPConnection, req)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            return self.do_open(_PinnedHTTPSConnection, req, context=ssl.create_default_context())
+
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+        _PinnedHTTPHandler(),
+        _PinnedHTTPSHandler(),
+    )
 
 
 SOVEREIGN_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
@@ -146,30 +184,42 @@ def reset_delivery_state() -> None:
         _LAST_DISPATCH.clear()
 
 
-def _verify_resolved_host(host: str) -> tuple[bool, str]:
-    """Double-check DNS resolution (defense against DNS rebinding on .local/.ts.net hosts)."""
+def resolve_sovereign_ip(host: str) -> tuple[bool, str, str]:
+    """Resolve host once, verify EVERY returned IP against sovereign CIDRs (including localhost), and return (ok, pinned_ip, err)."""
     low = (host or "").strip().lower().rstrip(".")
-    if low in {"localhost", "ip6-localhost"}:
-        return True, ""
+    if not low:
+        return False, "", "Missing hostname"
     try:
         ip_obj = ipaddress.ip_address(low)
-        return (_is_sovereign_ip(ip_obj), "" if _is_sovereign_ip(ip_obj) else f"Blocked IP {low}")
+        if _is_sovereign_ip(ip_obj):
+            return True, str(ip_obj.ipv4_mapped if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped else ip_obj), ""
+        return False, "", f"Blocked IP {low}"
     except ValueError:
         pass
     try:
         infos = socket.getaddrinfo(low, None, proto=socket.IPPROTO_TCP)
     except OSError as exc:
-        return False, f"DNS resolution failed for '{low}': {exc}"
+        return False, "", f"DNS resolution failed for '{low}': {exc}"
     if not infos:
-        return False, f"No addresses resolved for '{low}'"
+        return False, "", f"No addresses resolved for '{low}'"
+    first_ip = ""
     for info in infos:
-        addr = info[4][0]
+        addr = str(info[4][0]).split("%", 1)[0]
         try:
-            if not _is_sovereign_ip(ipaddress.ip_address(addr)):
-                return False, f"Resolved address '{addr}' for '{low}' is outside sovereign network ranges"
+            ip_obj = ipaddress.ip_address(addr)
         except ValueError:
-            return False, f"Invalid resolved address '{addr}'"
-    return True, ""
+            return False, "", f"Invalid resolved address '{addr}'"
+        if not _is_sovereign_ip(ip_obj):
+            return False, "", f"Resolved address '{addr}' for '{low}' is outside sovereign network ranges"
+        if not first_ip:
+            first_ip = str(ip_obj.ipv4_mapped if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped else ip_obj)
+    return True, first_ip, ""
+
+
+def _verify_resolved_host(host: str) -> tuple[bool, str]:
+    """Verify host resolves strictly to sovereign loopback/LAN/Tailscale IPs."""
+    ok, _ip, err = resolve_sovereign_ip(host)
+    return ok, err
 
 
 def send_webhook_sync(
@@ -178,7 +228,7 @@ def send_webhook_sync(
     *,
     secret: str = "",
     timeout: float = 3.0,
-    version: str = "3.1.0",
+    version: str = "3.3.0",
 ) -> dict[str, Any]:
     """Synchronously validate, optionally HMAC-sign, and POST an alert payload."""
     clean_url = str(url or "").strip()
@@ -192,7 +242,7 @@ def send_webhook_sync(
         return {"ok": False, "status": 0, "error": err_url, "latency_ms": 0.0}
 
     parsed = urllib.parse.urlparse(clean_url)
-    ok_dns, err_dns = _verify_resolved_host(parsed.hostname or "")
+    ok_dns, pinned_ip, err_dns = resolve_sovereign_ip(parsed.hostname or "")
     if not ok_dns:
         with _LOCK:
             _STATS["failed"] += 1
@@ -219,10 +269,11 @@ def send_webhook_sync(
         headers["X-Zoth-AutoBot-Signature"] = sig
         sig_preview = sig[:23] + "…"
 
+    opener = build_pinned_opener(pinned_ip)
     req = urllib.request.Request(clean_url, data=raw_bytes, headers=headers, method="POST")
     t0 = time.perf_counter()
     try:
-        with SOVEREIGN_OPENER.open(req, timeout=max(0.5, min(10.0, float(timeout)))) as resp:
+        with opener.open(req, timeout=max(0.5, min(10.0, float(timeout)))) as resp:
             status = int(getattr(resp, "status", 200))
             resp.read(1024)
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)

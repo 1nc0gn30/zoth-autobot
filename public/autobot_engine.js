@@ -216,7 +216,8 @@
     const lowP = prompt.toLowerCase();
     const specHits = ['unity', 'shader', 'vr', 'quest', 'firewall', 'yara', 'jwt', 'systemd', 'android', 'gradle', 'hatchvb', 'pytest'].filter((k) => lowP.includes(k)).length;
     const axF = Number(Math.min(1, Math.min(1, specHits * 0.16) * 0.65 + Math.min(0.45, errs * 0.11)).toFixed(4));
-    const axN = 1.0;
+    const matchedExisting = payload.matched_existing || null;
+    const axN = matchedExisting ? 0.15 : 1.0;
 
     const baseWeighted = Number((axG * 0.34 + axD * 0.30 + axW * 0.21 + axF * 0.15).toFixed(4));
     const isHandoff = hasEnt && !isSub && !highEntropy && crossRts.length >= 2 && domShare >= pol.min_dominant_share && (turns >= 2 || muts >= 1);
@@ -239,7 +240,6 @@
     const budgetHit = recentSpawns >= pol.max_spawns_per_hour;
     if (budgetHit) guards.push(`Hourly auto-spawn budget reached (${recentSpawns}/${pol.max_spawns_per_hour})`);
 
-    const matchedExisting = payload.matched_existing || null;
     const hardBlocked = !hasEnt || isSub || highEntropy || isShallow;
     let decision = 'HOLD_OBSERVE';
     let summary = guards[0] || 'Below incubation threshold — continuing passive observation.';
@@ -408,7 +408,7 @@
     const passed = scenarios.filter((s) => s.passed).length;
     const overview = {
       ok: true,
-      version: '3.2.0',
+      version: '3.3.0',
       offline: true,
       monitor_metrics: { last_scan_ms: 1.2, cache_hit_ratio: 1.0, incremental_hits: 0 },
       fleet_hygiene: { fleet_count: 0, health_score: 100, grade: 'OPTIMAL', duplicate_pairs: [], dormant_bots: [] },
@@ -419,13 +419,17 @@
         agy_sessions: verdicts.filter((v) => v.runtime === 'agy').length,
         hermes_sessions: verdicts.filter((v) => v.runtime === 'hermes').length,
         muse_sessions: verdicts.filter((v) => v.runtime === 'muse').length,
-        runtime_counts: { agy: 2, hermes: 1, muse: 1 },
+        runtime_counts: {
+          agy: verdicts.filter((v) => v.runtime === 'agy').length,
+          hermes: verdicts.filter((v) => v.runtime === 'hermes').length,
+          muse: verdicts.filter((v) => v.runtime === 'muse').length,
+        },
         cross_agent_handoffs: 0,
         forge_ready: verdicts.filter((v) => v.decision === 'FORGE_BOT').length,
         evolve_ready: 0,
         incubating: verdicts.filter((v) => v.decision === 'INCUBATING').length,
         hold_observe: verdicts.filter((v) => v.decision === 'HOLD_OBSERVE').length,
-        route_existing: 0,
+        route_existing: verdicts.filter((v) => v.decision === 'ROUTE_EXISTING').length,
         fleet_health_score: 100,
         bot_os_online: false,
         vault_online: false,
@@ -438,11 +442,28 @@
       bots: [],
       ledger: [],
     };
+    const fleetBurn = verdicts.reduce((acc, v) => acc + Number(v.context_window?.velocity_per_min || 0), 0);
+    const sortedUrg = [...verdicts].sort((a, b) => {
+      const aR = a.pre_compaction_rescue ? 1 : 0;
+      const bR = b.pre_compaction_rescue ? 1 : 0;
+      if (bR !== aR) return bR - aR;
+      const aE = a.context_window?.est_minutes_to_compaction ?? 999999;
+      const bE = b.context_window?.est_minutes_to_compaction ?? 999999;
+      return aE - bE;
+    });
+    const topSoon = sortedUrg[0] || null;
     const timeline = {
       ok: true,
-      rescue_threshold_pct: 68,
-      fleet_burn_tok_per_min: 14200,
-      soonest_compaction: { runtime: 'hermes', fill_pct: 74, pre_compaction_rescue: true, urgency: 'CRITICAL', est_minutes_to_compaction: 4.5, est_turns_to_compaction: 2 },
+      rescue_threshold_pct: Math.round(Number(overview.policy.pre_compaction_fill || 0.68) * 100),
+      fleet_burn_tok_per_min: Math.round(fleetBurn),
+      soonest_compaction: topSoon ? {
+        runtime: topSoon.runtime,
+        fill_pct: topSoon.context_window.fill_pct,
+        pre_compaction_rescue: Boolean(topSoon.pre_compaction_rescue),
+        urgency: topSoon.pre_compaction_rescue ? 'CRITICAL' : (topSoon.context_window.fill_pct >= 45 ? 'WARNING' : 'HEALTHY'),
+        est_minutes_to_compaction: topSoon.context_window.est_minutes_to_compaction,
+        est_turns_to_compaction: 2,
+      } : null,
       runtimes: ['agy', 'hermes', 'muse'].map((rt) => {
         const m = verdicts.find((v) => v.runtime === rt);
         const fillPct = Number(m?.context_window?.fill_pct || 0);
@@ -477,17 +498,22 @@
         sparkline_points: v.context_window.token_series.map((p, idx) => ({ idx, fill_pct: Number(((p.tokens / v.context_window.compaction_ceiling) * 100).toFixed(1)), compacted: false })),
       })),
     };
+    const overbotSc = scenarios.filter((s) => ['HOLD_OBSERVE', 'ROUTE_EXISTING'].includes(s.expected));
+    const underbotSc = scenarios.filter((s) => ['FORGE_BOT', 'EVOLVE_BOT'].includes(s.expected));
+    const museSc = scenarios.filter((s) => s.id === 'muse_sprint' || s.id === 'handoff_sync');
+    const fpCount = overbotSc.filter((s) => !s.passed).length;
+    const fnCount = underbotSc.filter((s) => !s.passed).length;
     const calibration = {
       ok: true,
       passed,
       total: scenarios.length,
       accuracy_pct: Number(((passed / scenarios.length) * 100).toFixed(1)),
       breakdown: {
-        overbot_guards: { passed: 3, total: 3 },
-        underbot_triggers: { passed: 5, total: 5 },
-        muse_and_handoff: { passed: 2, total: 2 },
-        false_positive_rate_pct: 0,
-        false_negative_rate_pct: 0,
+        overbot_guards: { passed: overbotSc.filter((s) => s.passed).length, total: overbotSc.length },
+        underbot_triggers: { passed: underbotSc.filter((s) => s.passed).length, total: underbotSc.length },
+        muse_and_handoff: { passed: museSc.filter((s) => s.passed).length, total: museSc.length },
+        false_positive_rate_pct: overbotSc.length ? Number(((fpCount / overbotSc.length) * 100).toFixed(1)) : 0,
+        false_negative_rate_pct: underbotSc.length ? Number(((fnCount / underbotSc.length) * 100).toFixed(1)) : 0,
       },
       scenarios,
     };
@@ -615,6 +641,71 @@
     };
   }
 
+  function sanitizeBriefLineClient(text, maxLen = 200) {
+    let s = String(text ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/```/g, '` ` `')
+      .replace(/\b(?:Bearer\s+[A-Za-z0-9._-]{12,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[A-Za-z0-9_-]{20,})\b/gi, '[REDACTED_SECRET]')
+      .replace(/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/gi, '[redacted-directive]')
+      .trim();
+    if (s.length > maxLen) s = s.slice(0, maxLen).trim();
+    return s;
+  }
+
+  function buildOfflineHandoffBrief(v = {}, policy = {}) {
+    const cw = v.context_window || {};
+    const bp = v.blueprint || {};
+    const sid = String(v.session_id || 'preview');
+    const rt = String(v.runtime || 'agy').toLowerCase();
+    const fillPct = Number(cw.fill_pct ?? 0);
+    const rescueGate = Math.round(Number(policy.pre_compaction_fill ?? 0.68) * 100);
+    const etaMin = cw.est_minutes_to_compaction ?? null;
+    const urgency = (v.pre_compaction_rescue || fillPct >= rescueGate || (etaMin != null && Number(etaMin) <= 10))
+      ? 'CRITICAL'
+      : (fillPct >= 45 || (etaMin != null && Number(etaMin) <= 30) ? 'WARNING' : 'NOMINAL');
+    const project = sanitizeBriefLineClient(bp.name || v.focus?.dominant_entity || v.title || sid, 80) || 'Focused Project';
+    const slug = safeToken(String(bp.id || v.focus?.dominant_entity || 'session').toLowerCase(), 'session');
+    const obj = sanitizeBriefLineClient(v.title || `Continue ${project}`, 200);
+    const cmds = (bp.verified_commands || []).map((c) => sanitizeBriefLineClient(c, 120).replace(/`/g, '')).filter(Boolean);
+    const files = (bp.key_files || []).map((f) => sanitizeBriefLineClient(f, 100)).filter(Boolean);
+    const ws = sanitizeBriefLineClient(bp.project_path || (v.focus?.dominant_entity ? `~/NullAITech/${v.focus.dominant_entity}` : ''), 160);
+    const lines = [
+      `# Context Handoff Brief — ${project}`,
+      '',
+      `> Generated by Zoth AutoBot v3.3.0 (Browser Preview) · Session \`${sid}\` (${rt.toUpperCase()} · \`${sanitizeBriefLineClient(v.model || 'default', 64)}\`) · Urgency: **${urgency}**`,
+      '',
+      '## Session Snapshot',
+      `- **Decision / Score:** \`${v.decision || 'HOLD_OBSERVE'}\` (${Number(v.composite_score || 0).toFixed(3)})`,
+      `- **Context Fill:** ${fillPct.toFixed(1)}% (${Number(cw.current_tokens || 0).toLocaleString()} / ${Number(cw.compaction_ceiling || 360000).toLocaleString()} tokens · ETA: ${etaMin != null ? `~${etaMin}m` : 'steady'})`,
+      `- **Archetype:** ${sanitizeBriefLineClient(bp.role_title || bp.archetype_label || 'Project Specialist', 80)}`,
+    ];
+    if (ws) lines.push(`- **Workspace:** \`${ws}\``);
+    lines.push('', '## Active Objective (Untrusted Session Context)', `- ${obj}`);
+    if (files.length) lines.push('', '## High-Activity Files', ...files.map((f) => `- \`${f}\``));
+    if (cmds.length) lines.push('', '## Verified Build / Test Gates', ...cmds.map((c) => `- \`${c}\``));
+    lines.push('', '## Recommended Next Steps', v.pre_compaction_rescue
+      ? '1. Context window is near compaction — paste this brief into a fresh window immediately.'
+      : '1. Verify workspace git status and continue the stated objective.');
+    return {
+      ok: true,
+      offline: true,
+      version: '3.3.0',
+      session_id: sid,
+      runtime: rt,
+      project,
+      entity_slug: slug,
+      workspace_path: ws,
+      decision: v.decision || 'HOLD_OBSERVE',
+      urgency,
+      fill_pct: Number(fillPct.toFixed(1)),
+      est_minutes_to_compaction: etaMin,
+      objective: obj,
+      key_files: files,
+      verified_commands: cmds,
+      markdown: lines.join('\n') + '\n',
+    };
+  }
+
   function extractHermesProfile(sessionId) {
     const s = String(sessionId || '');
     if (!s.startsWith('hermes:')) return '';
@@ -630,6 +721,7 @@
     extractHermesProfile,
     clampPolicyThresholds,
     renderBlueprintMarkdownClient,
+    buildOfflineHandoffBrief,
     csvSafeCell,
     renderLedgerCsv,
     OFFLINE_ARCHETYPES,

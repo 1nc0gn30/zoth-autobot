@@ -2,6 +2,14 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [3.3.0] — 2026-12-12
+
+### 1-Click Sanitized Context Handoff Briefs, Pinned-IP TOCTOU Elimination, Parser Stripe-Locking & Full Frontend/Studio UX Parity
+- **Context Handoff Briefs (`synthesizer.py`, `server.py`, `cli.py`, `mcp_server.py`, `public/*`, `zoth-studio-v2`)**: Added `build_handoff_brief()` producing secret-redacted, prompt-injection-sanitized, fence-escaped JSON + ready-to-paste Markdown briefs for transferring active context before compaction or across AGY ↔ Hermes ↔ Meta Muse Code. Exposed via `GET /api/handoff-brief/<session_id>?format=json|md`, `zoth-autobot brief <session_id> [--md|--json] [--no-vault]`, **15th stdio MCP tool `autobot_handoff_brief`**, Tab 01 **`📋 Brief`** button (with offline fallback in `autobot_engine.js`), and Studio **`📋 Copy Handoff Brief`**.
+- **TOCTOU-Free Pinned-IP HTTP/HTTPS Connections (`notify.py`, `peers.py`)**: Replaced double-lookup DNS checks with `resolve_sovereign_ip()` + `build_pinned_opener(pinned_ip)` (custom `_PinnedHTTPConnection`/`_PinnedHTTPSConnection` connecting TCP directly to the validated IP while preserving `Host` header and TLS SNI, plus `ProxyHandler({})` and `_NoRedirectHandler`), eliminating DNS-rebinding TOCTOU at the socket layer.
+- **Concurrency, Cache Epoch & Parser Hardening (`context_monitor.py`, `bridge.py`, `governor.py`, `server.py`, `cli.py`)**: Added 64-stripe per-file locking + mid-read growth guard (`post_st`) in `parse_agy_transcript()`/`parse_muse_session()`, bounded `_REPO_PATH_RE_CACHE` & dir indexes under `_CACHE_LOCK`, fixed empty-dir skipping in `scan_agy_sessions()`, switched `_load_muse_runtime_meta()` to per-file `(name, mtime_ns, size)` caching, parsed Hermes ISO-8601 timestamps via `_parse_iso_ts()`, decoupled `_FILE_THREAD_LOCK` from HTTP cache `_LOCK` with monotonic `_BOT_OS_EPOCH`/`_VAULT_EPOCH` invalidation guards, unified `governor.canonical_group_slug()` across handoffs and `scan_and_evaluate()`, added atomic `get_session_and_snapshot()`, fixed `watch --json` NDJSON streaming and corrupt `restore` exit `1`.
+- **Frontend & Zoth Studio v2 UX Polish (`public/*`, `ZothAutoBotGodModeTool.jsx`)**: Preserved keyboard focus across 6s SSE ticks, invalidated stale replay/peer caches on refresh, added SSE-to-polling fallback & seamless offline↔online reconnect, dynamic `renderTokenCurveSvg` rescue line, mobile sticky nav bar & 44px touch-target specificity fix (`<=768px`), offline `buildOfflineBundle()` dynamic burn/breakdown, and Studio stale-state clearing + toggleable replay + accessibility attributes.
+
 ## [3.2.0] — 2026-12-12
 
 ### Multi-Host Tailscale/LAN Sovereign Peer Fleet Aggregation & 14th MCP Tool

@@ -32,7 +32,7 @@ def _read_rss_mb() -> float:
 
 def run_doctor(
     *,
-    version: str = "3.2.0",
+    version: str = "3.3.0",
     check_bridges: bool = True,
     check_wrappers: bool = True,
 ) -> dict[str, Any]:

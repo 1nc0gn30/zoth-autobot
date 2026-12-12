@@ -45,6 +45,9 @@ BOT_OS_BASE_URL = os.environ.get("ZOTH_BOT_OS_URL", "http://127.0.0.1:8190").rst
 VAULT_BASE_URL = os.environ.get("ZOTH_VAULT_URL", "http://127.0.0.1:8161").rstrip("/")
 
 _LOCK = threading.RLock()
+_FILE_THREAD_LOCK = threading.RLock()
+_BOT_OS_EPOCH = 0
+_VAULT_EPOCH = 0
 _BOT_OS_CACHE: dict[str, Any] = {"fetched_at": 0.0, "online": False, "bots": []}
 BOT_OS_FETCH_TTL_SEC = 10.0
 
@@ -94,13 +97,17 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 
 
 def invalidate_bot_os_cache() -> None:
+    global _BOT_OS_EPOCH
     with _LOCK:
+        _BOT_OS_EPOCH += 1
         _BOT_OS_CACHE["fetched_at"] = 0.0
         _BOT_OS_CACHE["bots"] = []
 
 
 def invalidate_vault_cache() -> None:
+    global _VAULT_EPOCH
     with _LOCK:
+        _VAULT_EPOCH += 1
         _VAULT_CACHE.clear()
         _VAULT_OFFLINE_UNTIL.clear()
         _VAULT_HEALTH_CACHE.clear()
@@ -131,8 +138,8 @@ def _lock_file() -> Path:
 
 @contextlib.contextmanager
 def _state_file_lock() -> Iterator[None]:
-    """Serialize state & ledger I/O across both threads and OS processes."""
-    with _LOCK:
+    """Serialize state & ledger I/O across both threads and OS processes without blocking HTTP cache reads."""
+    with _FILE_THREAD_LOCK:
         lf = _lock_file()
         lf.parent.mkdir(parents=True, exist_ok=True)
         with lf.open("a+b") as fh:
@@ -572,8 +579,9 @@ def check_vault_online(*, force: bool = False) -> bool:
     if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1" and not os.environ.get("ZOTH_VAULT_URL"):
         return False
     now_ts = time.time()
-    if not force:
-        with _LOCK:
+    with _LOCK:
+        req_epoch = _VAULT_EPOCH
+        if not force:
             if float(_VAULT_OFFLINE_UNTIL.get(vault_url, 0.0)) > now_ts:
                 return False
             hit = _VAULT_HEALTH_CACHE.get(vault_url)
@@ -584,11 +592,12 @@ def check_vault_online(*, force: bool = False) -> bool:
     code, payload = _http_json(f"{vault_url}/health", method="GET", timeout=0.6)
     online = code == 200 and isinstance(payload, dict)
     with _LOCK:
-        _VAULT_HEALTH_CACHE[vault_url] = (now_ts, online)
-        if online:
-            _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
-        elif code == 0 or code >= 500:
-            _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
+        if _VAULT_EPOCH == req_epoch:
+            _VAULT_HEALTH_CACHE[vault_url] = (now_ts, online)
+            if online:
+                _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
+            elif code == 0 or code >= 500:
+                _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
     return online
 
 
@@ -615,8 +624,9 @@ def fetch_vault_continuity(
     now_ts = time.time()
     cache_key = (vault_url, q.lower(), proj.lower())
 
-    if not force:
-        with _LOCK:
+    with _LOCK:
+        req_epoch = _VAULT_EPOCH
+        if not force:
             entry = _VAULT_CACHE.get(cache_key)
             if entry is not None:
                 age = now_ts - float(entry["fetched_at"])
@@ -659,25 +669,27 @@ def fetch_vault_continuity(
             from_overview=from_overview,
         )
         with _LOCK:
-            _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
-            _VAULT_HEALTH_CACHE[vault_url] = (now_ts, True)
-            if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
-                oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
-                _VAULT_CACHE.pop(oldest_key, None)
-            _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(result)}
+            if _VAULT_EPOCH == req_epoch:
+                _VAULT_OFFLINE_UNTIL.pop(vault_url, None)
+                _VAULT_HEALTH_CACHE[vault_url] = (now_ts, True)
+                if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
+                    oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
+                    _VAULT_CACHE.pop(oldest_key, None)
+                _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(result)}
         return result
 
     err_msg = str(payload.get("error") or f"http_{code}") if isinstance(payload, dict) else f"http_{code}"
     fallback = _empty_vault_continuity(q, proj, vault_url, error=err_msg)
     with _LOCK:
-        # Only trip host-wide offline circuit-breaker on network/timeout (0) or 5xx — never 4xx
-        if code == 0 or code >= 500:
-            _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
-            _VAULT_HEALTH_CACHE[vault_url] = (now_ts, False)
-        if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
-            oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
-            _VAULT_CACHE.pop(oldest_key, None)
-        _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(fallback)}
+        if _VAULT_EPOCH == req_epoch:
+            # Only trip host-wide offline circuit-breaker on network/timeout (0) or 5xx — never 4xx
+            if code == 0 or code >= 500:
+                _VAULT_OFFLINE_UNTIL[vault_url] = now_ts + VAULT_OFFLINE_TTL_SEC
+                _VAULT_HEALTH_CACHE[vault_url] = (now_ts, False)
+            if len(_VAULT_CACHE) >= VAULT_CACHE_MAX_ENTRIES:
+                oldest_key = min(_VAULT_CACHE.keys(), key=lambda k: float(_VAULT_CACHE[k]["fetched_at"]))
+                _VAULT_CACHE.pop(oldest_key, None)
+            _VAULT_CACHE[cache_key] = {"fetched_at": now_ts, "data": copy.deepcopy(fallback)}
     return fallback
 
 
@@ -781,21 +793,24 @@ def enrich_blueprint_with_vault(
 
 
 def fetch_bot_os_bots(*, force: bool = False) -> tuple[bool, list[dict[str, Any]]]:
-    """Fetch live bots from Zoth Bot OS (:8190/api/bots) with 10s TTL caching."""
+    """Fetch live bots from Zoth Bot OS (:8190/api/bots) with 10s TTL & generation-epoch caching."""
     if os.environ.get("ZOTH_AUTOBOT_TEST_MODE") == "1" and not os.environ.get("ZOTH_BOT_OS_URL"):
         return False, []
     now_ts = time.time()
-    if not force:
-        with _LOCK:
-            if _BOT_OS_CACHE["fetched_at"] > 0 and (now_ts - float(_BOT_OS_CACHE["fetched_at"])) < BOT_OS_FETCH_TTL_SEC:
-                return bool(_BOT_OS_CACHE["online"]), copy.deepcopy(_BOT_OS_CACHE["bots"])
+    with _LOCK:
+        start_epoch = _BOT_OS_EPOCH
+        if not force and _BOT_OS_CACHE["fetched_at"] > 0 and (now_ts - float(_BOT_OS_CACHE["fetched_at"])) < BOT_OS_FETCH_TTL_SEC:
+            return bool(_BOT_OS_CACHE["online"]), copy.deepcopy(_BOT_OS_CACHE["bots"])
     code, payload = _http_json(f"{_bot_os_base_url()}/api/bots", timeout=1.8)
     online = code == 200 and isinstance(payload, dict) and isinstance(payload.get("bots"), list)
     bots = [b for b in payload["bots"] if isinstance(b, dict)] if online else []
+    done_ts = time.time()
     with _LOCK:
-        _BOT_OS_CACHE["fetched_at"] = now_ts
-        _BOT_OS_CACHE["online"] = online
-        _BOT_OS_CACHE["bots"] = copy.deepcopy(bots)
+        # Avoid overwriting cache with stale pre-invalidation response
+        if _BOT_OS_EPOCH == start_epoch and done_ts >= float(_BOT_OS_CACHE["fetched_at"]):
+            _BOT_OS_CACHE["fetched_at"] = done_ts
+            _BOT_OS_CACHE["online"] = online
+            _BOT_OS_CACHE["bots"] = copy.deepcopy(bots)
     return online, bots
 
 
@@ -1249,6 +1264,10 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
 
     with _state_file_lock():
         state = _load_state_unlocked()
+        fresh_primary = state.get("local_bots", {}).get(k_slug)
+        if isinstance(fresh_primary, dict):
+            # Re-merge against fresh survivor state so concurrent forge_or_evolve updates are never clobbered
+            merged = lifecycle.merge_bot_records(fresh_primary, merged)
         state.setdefault("local_bots", {})[k_slug] = merged
         state["local_bots"].pop(a_slug, None)
         state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
@@ -1298,7 +1317,6 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
         "bot_os_error": bot_os_error,
         "ledger_event": ev,
     }
-
 
 
 def export_state_bundle(*, include_ledger: bool = True, ledger_limit: int = 100) -> dict[str, Any]:

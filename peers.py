@@ -190,7 +190,7 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
 
     parsed = urllib.parse.urlparse(base)
     host_label = parsed.netloc
-    ok_dns, err_dns = notify._verify_resolved_host(parsed.hostname or "")
+    ok_dns, pinned_ip, err_dns = notify.resolve_sovereign_ip(parsed.hostname or "")
     if not ok_dns:
         res = {
             "peer_url": base,
@@ -218,14 +218,15 @@ def probe_peer(raw_url: str, *, timeout: float = PEER_TIMEOUT_SEC, use_cache: bo
                 _PEER_CACHE[base] = (now_ts, copy.deepcopy(res))
         return res
 
+    opener = notify.build_pinned_opener(pinned_ip)
     req = urllib.request.Request(
         f"{base}/api/overview",
-        headers={"Accept": "application/json", "User-Agent": "ZothAutoBot-PeerFleet/3.2.0"},
+        headers={"Accept": "application/json", "User-Agent": "ZothAutoBot-PeerFleet/3.3.0"},
         method="GET",
     )
     t0 = time.perf_counter()
     try:
-        with notify.SOVEREIGN_OPENER.open(req, timeout=max(0.5, min(8.0, float(timeout)))) as resp:
+        with opener.open(req, timeout=max(0.5, min(8.0, float(timeout)))) as resp:
             raw = resp.read(MAX_PEER_RESPONSE_BYTES + 1)
         lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if len(raw) > MAX_PEER_RESPONSE_BYTES:

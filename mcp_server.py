@@ -1,8 +1,8 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v3.0.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v3.3.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes all 13 Zoth AutoBot context-window equilibrium governor tools directly to
+Exposes all 15 Zoth AutoBot context-window equilibrium governor tools directly to
 Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
   1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
   2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
@@ -17,6 +17,8 @@ Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
  11. autobot_doctor             : Run full operational self-diagnostics & parity checks
  12. autobot_replay_trajectory  : Replay a session's chronological Schmitt-Trigger trajectory or sensitivity sweep
  13. autobot_alerts             : Inspect recent equilibrium state-transition alerts (rescue / forge promotions)
+ 14. autobot_peer_fleet         : Aggregate multi-host Tailscale/LAN Zoth AutoBot peers or probe a peer node
+ 15. autobot_handoff_brief      : Compile a secret-redacted, prompt-injection-sanitized Context Handoff Brief
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ import peers
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.2.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.3.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -218,6 +220,18 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "autobot_handoff_brief",
+        "description": "Compile a secret-redacted, prompt-injection-sanitized Context Handoff Brief (JSON + ready-to-paste Markdown) for an active AGY, Hermes, or Meta Muse Code session.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["session_id"],
+            "properties": {
+                "session_id": {"type": "string", "description": "Monitored session_id (e.g. agy:..., hermes:..., muse:...)"},
+                "include_vault": {"type": "boolean", "default": True, "description": "Include open Chronicle Vault (:8161) continuity warnings when online"},
+            },
+        },
+    },
 ]
 
 
@@ -249,21 +263,35 @@ def _scan_and_evaluate_live(
         hermes_limit=hermes_limit,
         muse_limit=muse_limit,
     )
-    recurrence = Counter(
+    all_slugs: set[str] = {
         synthesizer.strict_slugify(s.dominant_entity)
+        for s in snaps
+        if s.dominant_entity and not s.is_subagent
+    }
+    all_slugs.discard("")
+    recurrence = Counter(
+        governor.canonical_group_slug(s.dominant_entity, all_slugs)
         for s in snaps
         if s.dominant_entity and s.dominant_share >= pol.min_dominant_share and not s.is_subagent
     )
     entity_runtimes: dict[str, set[str]] = {}
+    entity_active_times: dict[str, list[tuple[bool, float, str]]] = {}
     for s in snaps:
         if s.dominant_entity and s.dominant_share >= pol.min_dominant_share and not s.is_subagent:
-            slug = synthesizer.strict_slugify(s.dominant_entity)
+            slug = governor.canonical_group_slug(s.dominant_entity, all_slugs)
             if slug and s.runtime and s.runtime != "synthetic":
-                entity_runtimes.setdefault(slug, set()).add(s.runtime)
+                entity_active_times.setdefault(slug, []).append((s.is_active, s.last_activity_at, s.runtime))
+    for slug, entries in entity_active_times.items():
+        if not any(act for act, _, _ in entries):
+            continue
+        max_t = max((ts for _, ts, _ in entries), default=0.0)
+        for _, ts, rt in entries:
+            if max_t <= 0.0 or ts <= 0.0 or (max_t - ts) <= 7200.0:
+                entity_runtimes.setdefault(slug, set()).add(rt)
 
     verdicts: list[dict[str, Any]] = []
     for s in snaps:
-        slug = synthesizer.strict_slugify(s.dominant_entity) if s.dominant_entity else ""
+        slug = governor.canonical_group_slug(s.dominant_entity, all_slugs) if s.dominant_entity else ""
         verdict = governor.evaluate_session(
             s,
             existing_bots=existing_bots,
@@ -276,7 +304,7 @@ def _scan_and_evaluate_live(
         )
         verdict["already_forged"] = s.session_id in forged_sessions
         verdicts.append(verdict)
-    handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share)
+    handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share, policy=pol)
     runtime_counts = dict(Counter(v["runtime"] for v in verdicts))
     rt = (runtime_filter or "all").strip().lower()
     if rt and rt != "all":
@@ -433,6 +461,28 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         eng = autobot_server.AutoBotEngine()
         ov = eng.build_overview(force_refresh=bool(args.get("force_refresh", False)), persist_state=False)
         return peers.aggregate_peer_fleet(ov, pol.peer_urls, force_refresh=bool(args.get("force_refresh", False)))
+
+    if name == "autobot_handoff_brief":
+        sid = str(args.get("session_id") or "").strip()
+        if not sid:
+            raise ValueError("session_id is required")
+        import server as autobot_server
+        eng = autobot_server.AutoBotEngine()
+        verdict, snap = eng.get_session_and_snapshot(sid, persist_state=False)
+        if not verdict:
+            return {"ok": False, "error": "session_not_found", "session_id": sid}
+        vc = None
+        if bool(args.get("include_vault", True)):
+            dom = str((verdict.get("focus") or {}).get("dominant_entity") or "").strip()
+            slug = synthesizer.strict_slugify(dom) if dom else ""
+            if dom:
+                vc = bridge.fetch_vault_continuity(dom, project=slug, force=False)
+        return synthesizer.build_handoff_brief(
+            snap,
+            verdict,
+            vault_continuity=vc,
+            rescue_threshold_pct=round(pol.pre_compaction_fill * 100.0, 1),
+        )
 
     raise ValueError(f"Unknown tool: {name}")
 

@@ -1,4 +1,4 @@
-# Zoth AutoBot (`zoth-autobot` · v3.2.0)
+# Zoth AutoBot (`zoth-autobot` · v3.3.0)
 
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
 
@@ -8,8 +8,9 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool`)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
 - **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, and `watch` live monitor
-- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **14 tools** + `ping` + strict notification compliance)
-- **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), SSRF-locked loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
+- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **15 tools** + `ping` + strict notification compliance)
+- **Context Handoff Briefs:** 1-click secret-redacted, prompt-injection-sanitized Markdown/JSON handoff briefs (`GET /api/handoff-brief/<id>`, `zoth-autobot brief`, `autobot_handoff_brief`, Tab 01 `📋 Brief` + offline fallback)
+- **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), TOCTOU-free pinned-IP loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
 
 ---
@@ -38,7 +39,7 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 
 4. **Atomic State, Signed Sovereign Webhooks, Prometheus Metrics & Diagnostics (`bridge.py` + `notify.py` + `lifecycle.py` + `diagnostics.py` + `server.py`)**:
    - Cross-process `fcntl.flock` (`data/.state.lock`) + `fsync()` + key-scoped atomic commits eliminate lost-update TOCTOU races and idle 6-second SSD churn.
-   - Opt-in sovereign alert delivery (`notify.py`): HMAC-SHA256 signed webhooks (`X-Zoth-AutoBot-Signature: sha256=...`) strictly confined to loopback, RFC-1918 LAN, or Tailscale (`100.64.0.0/10`, `*.ts.net`) with DNS-rebinding defense (blocking public internet & `169.254.169.254` cloud metadata), per-session cooldown deduplication, and optional local `notify-send` desktop alerts.
+   - Opt-in sovereign alert delivery (`notify.py`): HMAC-SHA256 signed webhooks (`X-Zoth-AutoBot-Signature: sha256=...`) strictly confined to loopback, RFC-1918 LAN, or Tailscale (`100.64.0.0/10`, `*.ts.net`) with socket-layer pinned-IP DNS-rebinding elimination (`resolve_sovereign_ip` + `build_pinned_opener`, blocking public internet, proxies, HTTP redirects & `169.254.169.254` cloud metadata), per-session cooldown deduplication, and optional local `notify-send` desktop alerts.
    - Portable state snapshot backup/restore (`schema: "zoth-autobot-state/v1"`) with strict schema validation and atomic rollback on malformed input.
    - Hardened HTTP/SSE daemon with strict `urlparse` CORS allowlist, `POST` CSRF enforcement (`415`/`403`), 2 MB body cap (`413`), NUL-byte rejection (`400`), 64-subscriber SSE cap with transition `event: alert` broadcasts, `GET /metrics` Prometheus exposition, `SIGTERM` graceful shutdown, and `CSP frame-ancestors` for Studio embedding.
    - Operational `diagnostics.py` powers 9-point `doctor` self-checks and repeatable `benchmark` latency/RSS measurements.
@@ -73,6 +74,7 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 | `GET /api/fleet/audit` | Fleet health score (`0–100`), duplicate pair detection, and dormant bot audit |
 | `POST /api/fleet/merge` | Safely consolidate overlapping bots, migrating remote memories before deleting absorbed duplicate |
 | `GET /api/export/blueprint/<id>?format=md\|json` | Download fence-safe Markdown or JSON blueprint (`Content-Disposition: attachment`) |
+| `GET /api/handoff-brief/<id>?format=json\|md` | Compile secret-redacted, prompt-injection-sanitized Context Handoff Brief (JSON or downloadable Markdown + Vault continuity) |
 | `GET /api/state/export` | Download portable `zoth-autobot-state/v1` JSON backup (policy, calibration, snoozes, local bots, ledger tail) |
 | `POST /api/state/import` | Validate and atomically restore a portable state backup bundle |
 | `POST /api/forge` | Forge or evolve a bot with Vault continuity guardrails and non-destructive Zoth Bot OS sync |
@@ -83,7 +85,7 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 
 ---
 
-## ZothOS CLI & 14-Tool MCP Server
+## ZothOS CLI & 15-Tool MCP Server
 
 ```bash
 # Manage systemd user daemon
@@ -110,30 +112,31 @@ zoth-autobot ledger --type forge --limit 25
 zoth-autobot policy copilot        # observe | copilot | autonomous
 zoth-autobot forge <session_id>
 zoth-autobot export <session_id> md
+zoth-autobot brief <session_id> --md  # Ready-to-paste sanitized Context Handoff Brief (--json for JSON)
 zoth-autobot backup --out autobot-state.json
 zoth-autobot restore autobot-state.json
 zoth-autobot metrics               # Prometheus 0.0.4 exposition
 zoth-autobot analytics             # Block rate, operator precision, runtime & archetype breakdown
 zoth-autobot peers --table         # Multi-host Tailscale/LAN peer fleet summary (--probe URL)
-zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (14 tools)
+zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (15 tools)
 zoth-autobot open                  # Open http://127.0.0.1:8192
 ```
 
-**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 14 Tools):**
-`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`.
+**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 15 Tools):**
+`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`, `autobot_handoff_brief`.
 
 ---
 
 ## Verification & Test Suite
 
 ```bash
-# Full automated Python verification suite (121 tests, 95% statement coverage across all 12 modules)
+# Full automated Python verification suite (132 tests, 94% statement coverage across all 12 modules)
 /opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer tests/
 
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
 python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py
 
-# Zero-dependency Node.js shared browser engine unit tests (12 tests)
+# Zero-dependency Node.js shared browser engine unit tests (14 tests)
 node --test tests/test_frontend_engine.mjs
 
 # Headless Chrome CDP interactive E2E smoke test (live :8192 & static offline preview)

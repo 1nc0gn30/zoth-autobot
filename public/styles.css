@@ -132,12 +132,16 @@ pre {
 }
 
 /* Top Bar */
-.topbar {
+.sticky-chrome {
   position: sticky;
   top: 0;
   z-index: 40;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.topbar {
+  background: var(--bg-surface);
 }
 
 .topbar-inner {
@@ -199,7 +203,7 @@ pre {
   flex-wrap: wrap;
 }
 
-@media (min-width: 641px) and (max-width: 1040px) {
+@media (min-width: 769px) and (max-width: 1040px) {
   .topbar-controls {
     gap: 6px;
   }
@@ -1895,6 +1899,8 @@ pre {
   .btn-primary,
   .btn-danger,
   .btn-sm,
+  .topbar-controls .btn-ghost,
+  .topbar-controls .mode-btn,
   .nav-tab,
   .support-link,
   .whatif-summary,
@@ -1924,8 +1930,13 @@ pre {
 }
 
 @media (max-width: 640px) {
+  .sticky-chrome {
+    display: contents;
+  }
+
   .topbar {
     position: static;
+    border-bottom: none;
   }
 
   .topbar-inner {

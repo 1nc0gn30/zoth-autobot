@@ -104,7 +104,11 @@ async function main() {
     assert.ok(init.sessions >= 1, 'Expected at least 1 session card rendered');
     assert.equal(init.overflow, 0, `Horizontal overflow on Radar tab: ${init.overflow}px`);
 
-    // 1b. Click ▶ Replay inside Tab 01 Live Inspector & verify chronological checkpoints render
+    // 1b. Click 📋 Brief & ▶ Replay inside Tab 01 Live Inspector & verify brief toast + chronological checkpoints
+    const hasBriefBtn = await evalVal(`Boolean(document.querySelector('[data-copy-brief]'))`);
+    assert.equal(hasBriefBtn, true, 'Missing 1-click Context Handoff Brief button ([data-copy-brief])');
+    await evalVal(`document.querySelector('[data-copy-brief]')?.click()`);
+    await sleep(350);
     await evalVal(`document.querySelector('[data-replay-session]')?.click()`);
     await sleep(600);
     const replaySteps = await evalVal(`document.querySelectorAll('#replay-drawer .replay-step').length`);

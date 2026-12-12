@@ -254,18 +254,21 @@ _XML_TAG_RE = re.compile(r"</?(?:USER_REQUEST|ADDITIONAL_METADATA|CONTEXT_SUMMAR
 
 # Fingerprint, incremental tail & directory caches (cuts warm scan latency >60x and live-append parse >50x)
 _CACHE_LOCK = threading.RLock()
+_PARSE_STRIPES = tuple(threading.Lock() for _ in range(64))
 _TRANSCRIPT_CACHE: dict[str, tuple[tuple[int, int, int], "SessionSnapshot"]] = {}
 _AGY_INCR_CACHE: dict[str, dict[str, Any]] = {}
 _AGY_DIR_INDEX: dict[str, dict[str, Any]] = {}
 _MUSE_SESSION_CACHE: dict[str, tuple[tuple[Any, ...], "SessionSnapshot"]] = {}
 _MUSE_INCR_CACHE: dict[str, dict[str, Any]] = {}
 _MUSE_DIR_INDEX: dict[str, dict[str, Any]] = {}
-_MUSE_RUNTIME_CACHE: dict[str, Any] = {"root": "", "mtime_ns": 0, "items": {}}
+_MUSE_RUNTIME_CACHE: dict[str, Any] = {"root": "", "sig": (), "items": {}}
 _MUSE_TUI_CACHE: dict[str, Any] = {"path": "", "sig": None, "prompts": {}, "projects": {}}
 _HOME_PROJECT_CACHE: dict[str, tuple[float, bool]] = {}
 _HERMES_CACHE: dict[tuple[str, int, float], dict[str, Any]] = {}
 AGY_FULL_SWEEP_INTERVAL_SEC = 60.0
 MUSE_DIR_SWEEP_INTERVAL_SEC = 10.0
+DIR_INDEX_MAX = 16
+REPO_PATH_RE_CACHE_MAX = 32
 HOME_PROJECT_CACHE_MAX = 512
 HERMES_CACHE_MAX = 16
 INCR_CACHE_MAX = 64
@@ -281,16 +284,24 @@ _MONITOR_METRICS: dict[str, Any] = {
 }
 
 
+def _stripe_lock(cache_key: str) -> threading.Lock:
+    """Return a per-file striped lock so concurrent parses of the same file serialize safely."""
+    return _PARSE_STRIPES[hash(cache_key) & 63]
+
+
 def _repo_path_re(workspace_root: Path) -> re.Pattern[str]:
     root_name = re.escape(workspace_root.name or "NullAITech")
     key = root_name
-    pat = _REPO_PATH_RE_CACHE.get(key)
-    if pat is None:
-        pat = re.compile(
-            rf"(?:~/{root_name}|/home/[^/\s\"']+/{root_name})/([A-Za-z0-9._-]+)(?:/([A-Za-z0-9._/-]+))?"
-        )
-        _REPO_PATH_RE_CACHE[key] = pat
-    return pat
+    with _CACHE_LOCK:
+        pat = _REPO_PATH_RE_CACHE.get(key)
+        if pat is None:
+            pat = re.compile(
+                rf"(?:~/{root_name}|/home/[^/\s\"']+/{root_name})/([A-Za-z0-9._-]+)(?:/([A-Za-z0-9._/-]+))?"
+            )
+            if len(_REPO_PATH_RE_CACHE) >= REPO_PATH_RE_CACHE_MAX:
+                _REPO_PATH_RE_CACHE.clear()
+            _REPO_PATH_RE_CACHE[key] = pat
+        return pat
 
 
 def get_monitor_metrics() -> dict[str, Any]:
@@ -321,8 +332,9 @@ def clear_monitor_caches() -> None:
         _MUSE_SESSION_CACHE.clear()
         _MUSE_INCR_CACHE.clear()
         _MUSE_DIR_INDEX.clear()
+        _REPO_PATH_RE_CACHE.clear()
         _MUSE_RUNTIME_CACHE["root"] = ""
-        _MUSE_RUNTIME_CACHE["mtime_ns"] = 0
+        _MUSE_RUNTIME_CACHE["sig"] = ()
         _MUSE_RUNTIME_CACHE["items"] = {}
         _MUSE_TUI_CACHE["path"] = ""
         _MUSE_TUI_CACHE["sig"] = None
@@ -1099,171 +1111,179 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
         return None
 
     cache_key = str(transcript_path)
-    prev_incr: dict[str, Any] | None = None
-    if use_cache:
-        with _CACHE_LOCK:
-            cached = _TRANSCRIPT_CACHE.get(cache_key)
-            if cached and cached[0] == fp:
-                _MONITOR_METRICS["cache_hits"] += 1
-                active_now = (now_ts - mtime) <= 900.0
-                if cached[1].is_active == active_now:
-                    return cached[1]
-                updated = dataclasses.replace(cached[1], is_active=active_now)
-                _TRANSCRIPT_CACHE[cache_key] = (fp, updated)
-                return updated
-            prev_incr = _AGY_INCR_CACHE.get(cache_key)
-            _MONITOR_METRICS["cache_misses"] += 1
-
-    conv_id = transcript_path.parent.parent.parent.name or transcript_path.parent.name or "unknown"
-    head_sig, ends_nl = _read_file_head_and_tail_nl(transcript_path, st_size)
-    acc: dict[str, Any] | None = None
-    new_offset = st_size if ends_nl else 0
-
-    # Fast offset-based incremental tail update for live growing append-only JSONL
-    if (
-        use_cache
-        and prev_incr is not None
-        and prev_incr["ino"] == st_ino
-        and prev_incr["offset"] > 0
-        and st_size > prev_incr["offset"]
-        and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
-        and head_sig
-        and head_sig == prev_incr["head_sig"]
-    ):
-        delta_steps, next_off = _read_appended_jsonl(transcript_path, prev_incr["offset"], muse_filter=False)
-        if next_off >= prev_incr["offset"]:
-            acc = prev_incr["state"]
-            acc["last_ts"] = max(acc["last_ts"], mtime)
-            if delta_steps:
-                _ingest_agy_steps(acc, delta_steps, conv_id=conv_id, check_step0=False)
-            new_offset = next_off
+    with _stripe_lock(cache_key):
+        prev_incr: dict[str, Any] | None = None
+        if use_cache:
             with _CACHE_LOCK:
-                _MONITOR_METRICS["incremental_hits"] += 1
+                cached = _TRANSCRIPT_CACHE.get(cache_key)
+                if cached and cached[0] == fp:
+                    _MONITOR_METRICS["cache_hits"] += 1
+                    active_now = (now_ts - mtime) <= 900.0
+                    if cached[1].is_active == active_now:
+                        return cached[1]
+                    updated = dataclasses.replace(cached[1], is_active=active_now)
+                    _TRANSCRIPT_CACHE[cache_key] = (fp, updated)
+                    return updated
+                prev_incr = _AGY_INCR_CACHE.get(cache_key)
+                _MONITOR_METRICS["cache_misses"] += 1
 
-    if acc is None:
-        steps = _read_jsonl_window(transcript_path)
-        if not steps:
-            return None
-        acc = {
-            "model": "",
-            "started_at": 0.0,
-            "last_ts": mtime,
-            "turn_count": 0,
-            "step_count": 0,
-            "explicit_tool_calls": 0,
-            "tool_result_steps": 0,
-            "current_ctx_tokens": 0,
-            "peak_ctx_tokens": 0,
-            "prev_ctx_tokens": 0,
-            "compaction_count": 0,
-            "compaction_steps": [],
-            "token_series": [],
-            "title": "",
-            "is_subagent": False,
-            "parent_session_id": "",
-            "sig_acc": _SignalAccumulator(),
-        }
-        _ingest_agy_steps(acc, steps, conv_id=conv_id, check_step0=True)
+        conv_id = transcript_path.parent.parent.parent.name or transcript_path.parent.name or "unknown"
+        head_sig, ends_nl = _read_file_head_and_tail_nl(transcript_path, st_size)
+        acc: dict[str, Any] | None = None
+        new_offset = st_size if ends_nl else 0
 
-    started_at = acc["started_at"] or mtime
-    last_ts = max(acc["last_ts"], mtime)
-    duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
-    model_final = acc["model"] or "gemini-4-neon-high"
-    raw_limit, compaction_ceiling = resolve_model_windows(model_final)
-    current_ctx_tokens = acc["current_ctx_tokens"]
-    peak_ctx_tokens = acc["peak_ctx_tokens"]
-    context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
-    raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
+        # Fast offset-based incremental tail update for live growing append-only JSONL
+        if (
+            use_cache
+            and prev_incr is not None
+            and prev_incr["ino"] == st_ino
+            and prev_incr["offset"] > 0
+            and st_size > prev_incr["offset"]
+            and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
+            and head_sig
+            and head_sig == prev_incr["head_sig"]
+        ):
+            delta_steps, next_off = _read_appended_jsonl(transcript_path, prev_incr["offset"], muse_filter=False)
+            if next_off >= prev_incr["offset"]:
+                acc = prev_incr["state"]
+                acc["last_ts"] = max(acc["last_ts"], mtime)
+                if delta_steps:
+                    _ingest_agy_steps(acc, delta_steps, conv_id=conv_id, check_step0=False)
+                new_offset = next_off
+                with _CACHE_LOCK:
+                    _MONITOR_METRICS["incremental_hits"] += 1
 
-    token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
-        acc["token_series"],
-        acc["compaction_steps"],
-        compaction_ceiling,
-        current_ctx_tokens,
-        duration_min,
-    )
+        if acc is None:
+            steps = _read_jsonl_window(transcript_path)
+            if not steps:
+                return None
+            # Guard against mid-read file growth so incremental tail never double-counts bytes
+            try:
+                post_st = transcript_path.stat()
+                if post_st.st_size != st_size or post_st.st_ino != st_ino:
+                    new_offset = 0
+            except OSError:
+                new_offset = 0
+            acc = {
+                "model": "",
+                "started_at": 0.0,
+                "last_ts": mtime,
+                "turn_count": 0,
+                "step_count": 0,
+                "explicit_tool_calls": 0,
+                "tool_result_steps": 0,
+                "current_ctx_tokens": 0,
+                "peak_ctx_tokens": 0,
+                "prev_ctx_tokens": 0,
+                "compaction_count": 0,
+                "compaction_steps": [],
+                "token_series": [],
+                "title": "",
+                "is_subagent": False,
+                "parent_session_id": "",
+                "sig_acc": _SignalAccumulator(),
+            }
+            _ingest_agy_steps(acc, steps, conv_id=conv_id, check_step0=True)
 
-    signals = acc["sig_acc"].finalize()
-    compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
-    title = acc["title"]
-    if not title:
-        if signals["dominant_entity"]:
-            prefix = "AGY Subagent" if acc["is_subagent"] else "AGY"
-            title = f"{prefix} · {signals['dominant_entity']}"
-        else:
-            title = f"AGY Session {conv_id[:8]}"
+        started_at = acc["started_at"] or mtime
+        last_ts = max(acc["last_ts"], mtime)
+        duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
+        model_final = acc["model"] or "gemini-4-neon-high"
+        raw_limit, compaction_ceiling = resolve_model_windows(model_final)
+        current_ctx_tokens = acc["current_ctx_tokens"]
+        peak_ctx_tokens = acc["peak_ctx_tokens"]
+        context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
+        raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
 
-    token_series_out = _downsample_token_series(list(acc["token_series"]), max_points=28)
-    tool_call_count = acc["explicit_tool_calls"] if acc["explicit_tool_calls"] > 0 else acc["tool_result_steps"]
+        token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
+            acc["token_series"],
+            acc["compaction_steps"],
+            compaction_ceiling,
+            current_ctx_tokens,
+            duration_min,
+        )
 
-    snap = SessionSnapshot(
-        session_id=f"agy:{conv_id}",
-        runtime="agy",
-        title=title,
-        model=model_final,
-        is_active=(now_ts - mtime) <= 900.0,
-        started_at=round(started_at, 1),
-        last_activity_at=round(mtime, 1),
-        duration_min=duration_min,
-        turn_count=max(acc["turn_count"], 1 if len(token_series_out) >= 1 else 0),
-        step_count=acc["step_count"],
-        tool_call_count=tool_call_count,
-        mutation_count=signals["mutation_count"],
-        read_count=signals["read_count"],
-        error_count=signals["error_count"],
-        current_context_tokens=current_ctx_tokens,
-        peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
-        compaction_count=compaction_count,
-        raw_context_limit=raw_limit,
-        compaction_ceiling=compaction_ceiling,
-        context_fill_ratio=context_fill_ratio,
-        raw_fill_ratio=raw_fill_ratio,
-        token_velocity_per_min=token_vel,
-        est_minutes_to_compaction=est_min_to_compact,
-        est_turns_to_compaction=est_turns_to_compact,
-        compression_streaks=0,
-        explicit_bot_request=signals["explicit_bot_request"],
-        is_subagent=acc["is_subagent"],
-        parent_session_id=acc["parent_session_id"],
-        dominant_entity=signals["dominant_entity"],
-        dominant_entity_type=signals["dominant_entity_type"],
-        dominant_share=signals["dominant_share"],
-        entity_counts=signals["entity_counts"],
-        family_members=signals["family_members"],
-        workspace_path=signals["workspace_path"],
-        domain=signals["domain"],
-        ports=signals["ports"],
-        extensions=signals["extensions"],
-        key_files=signals["key_files"],
-        verified_commands=signals["verified_commands"],
-        pitfalls=signals["pitfalls"],
-        user_prompts=signals["user_prompts"],
-        token_series=token_series_out,
-        compaction_steps=list(acc["compaction_steps"]),
-        stack_signals=signals["stack_signals"],
-        source_path=str(transcript_path),
-    )
+        signals = acc["sig_acc"].finalize()
+        compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
+        title = acc["title"]
+        if not title:
+            if signals["dominant_entity"]:
+                prefix = "AGY Subagent" if acc["is_subagent"] else "AGY"
+                title = f"{prefix} · {signals['dominant_entity']}"
+            else:
+                title = f"AGY Session {conv_id[:8]}"
 
-    if use_cache:
-        with _CACHE_LOCK:
-            _TRANSCRIPT_CACHE[cache_key] = (fp, snap)
-            if head_sig and new_offset > 0:
-                _AGY_INCR_CACHE[cache_key] = {
-                    "ino": st_ino,
-                    "offset": new_offset,
-                    "head_sig": head_sig,
-                    "ts": now_ts,
-                    "state": acc,
-                }
-                if len(_AGY_INCR_CACHE) > INCR_CACHE_MAX:
-                    oldest_i = sorted(_AGY_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
-                    for k, _ in oldest_i:
-                        _AGY_INCR_CACHE.pop(k, None)
-            if len(_TRANSCRIPT_CACHE) > 96:
-                oldest = sorted(_TRANSCRIPT_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
-                for k, _ in oldest:
-                    _TRANSCRIPT_CACHE.pop(k, None)
-    return snap
+        token_series_out = _downsample_token_series(list(acc["token_series"]), max_points=28)
+        tool_call_count = acc["explicit_tool_calls"] if acc["explicit_tool_calls"] > 0 else acc["tool_result_steps"]
+
+        snap = SessionSnapshot(
+            session_id=f"agy:{conv_id}",
+            runtime="agy",
+            title=title,
+            model=model_final,
+            is_active=(now_ts - mtime) <= 900.0,
+            started_at=round(started_at, 1),
+            last_activity_at=round(mtime, 1),
+            duration_min=duration_min,
+            turn_count=max(acc["turn_count"], 1 if len(token_series_out) >= 1 else 0),
+            step_count=acc["step_count"],
+            tool_call_count=tool_call_count,
+            mutation_count=signals["mutation_count"],
+            read_count=signals["read_count"],
+            error_count=signals["error_count"],
+            current_context_tokens=current_ctx_tokens,
+            peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
+            compaction_count=compaction_count,
+            raw_context_limit=raw_limit,
+            compaction_ceiling=compaction_ceiling,
+            context_fill_ratio=context_fill_ratio,
+            raw_fill_ratio=raw_fill_ratio,
+            token_velocity_per_min=token_vel,
+            est_minutes_to_compaction=est_min_to_compact,
+            est_turns_to_compaction=est_turns_to_compact,
+            compression_streaks=0,
+            explicit_bot_request=signals["explicit_bot_request"],
+            is_subagent=acc["is_subagent"],
+            parent_session_id=acc["parent_session_id"],
+            dominant_entity=signals["dominant_entity"],
+            dominant_entity_type=signals["dominant_entity_type"],
+            dominant_share=signals["dominant_share"],
+            entity_counts=signals["entity_counts"],
+            family_members=signals["family_members"],
+            workspace_path=signals["workspace_path"],
+            domain=signals["domain"],
+            ports=signals["ports"],
+            extensions=signals["extensions"],
+            key_files=signals["key_files"],
+            verified_commands=signals["verified_commands"],
+            pitfalls=signals["pitfalls"],
+            user_prompts=signals["user_prompts"],
+            token_series=token_series_out,
+            compaction_steps=list(acc["compaction_steps"]),
+            stack_signals=signals["stack_signals"],
+            source_path=str(transcript_path),
+        )
+
+        if use_cache:
+            with _CACHE_LOCK:
+                _TRANSCRIPT_CACHE[cache_key] = (fp, snap)
+                if head_sig and new_offset > 0:
+                    _AGY_INCR_CACHE[cache_key] = {
+                        "ino": st_ino,
+                        "offset": new_offset,
+                        "head_sig": head_sig,
+                        "ts": now_ts,
+                        "state": acc,
+                    }
+                    if len(_AGY_INCR_CACHE) > INCR_CACHE_MAX:
+                        oldest_i = sorted(_AGY_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
+                        for k, _ in oldest_i:
+                            _AGY_INCR_CACHE.pop(k, None)
+                if len(_TRANSCRIPT_CACHE) > 96:
+                    oldest = sorted(_TRANSCRIPT_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
+                    for k, _ in oldest:
+                        _TRANSCRIPT_CACHE.pop(k, None)
+        return snap
 
 
 def scan_agy_sessions(
@@ -1296,10 +1316,10 @@ def scan_agy_sessions(
             for entry in it:
                 name = entry.name
                 prev = cached_entries.get(name)
-                # Skip statting known cold/empty directories between periodic full sweeps
+                # Skip statting known cold directories (keep checking empty dirs so newly written transcripts appear immediately)
                 if not full_sweep and prev is not None:
                     prev_mtime, prev_has = prev
-                    if not prev_has or (cold_cutoff > 0 and prev_mtime < cold_cutoff):
+                    if prev_has and cold_cutoff > 0 and prev_mtime < cold_cutoff:
                         updated_entries[name] = prev
                         continue
                 if not entry.is_dir(follow_symlinks=False):
@@ -1319,6 +1339,9 @@ def scan_agy_sessions(
         return []
 
     with _CACHE_LOCK:
+        if len(_AGY_DIR_INDEX) >= DIR_INDEX_MAX and root_key not in _AGY_DIR_INDEX:
+            oldest_k = min(_AGY_DIR_INDEX.keys(), key=lambda k: float(_AGY_DIR_INDEX[k].get("last_full_sweep") or 0.0))
+            _AGY_DIR_INDEX.pop(oldest_k, None)
         _AGY_DIR_INDEX[root_key] = {
             "last_full_sweep": now if full_sweep else float(idx_state["last_full_sweep"]),
             "entries": updated_entries,
@@ -1446,7 +1469,7 @@ def _scan_hermes_db(
         subagent_rows: list[Any] = []
         sub_counts: Counter[str] = Counter()
         for r in rows:
-            last_ts = float(r["last_activity_at"] or r["started_at"] or 0.0)
+            last_ts = _parse_iso_ts(r["last_activity_at"]) or _parse_iso_ts(r["started_at"]) or 0.0
             if max_age_sec > 0 and last_ts > 0 and (now - last_ts) > max_age_sec:
                 continue
             raw_title = str(r["title"] or "")
@@ -1500,9 +1523,9 @@ def _scan_hermes_db(
         subagents: list[SessionSnapshot] = []
 
         for r, is_subagent in selected_rows:
-            last_ts = float(r["last_activity_at"] or r["started_at"] or 0.0)
+            last_ts = _parse_iso_ts(r["last_activity_at"]) or _parse_iso_ts(r["started_at"]) or 0.0
             sid = str(r["id"])
-            started_at = float(r["started_at"] or last_ts or now)
+            started_at = _parse_iso_ts(r["started_at"]) or last_ts or now
             model = str(r["model"] or "deepseek/deepseek-v4.1-flash")
             raw_limit, compaction_ceiling = resolve_model_windows(model)
             in_tok = _safe_nonneg_int(r["input_tokens"], 0)
@@ -1832,47 +1855,52 @@ def _is_live_muse_pid(pid: int | None) -> bool:
 
 
 def _load_muse_runtime_meta(runtime_root: Path = MUSE_RUNTIME_SESSIONS_ROOT) -> dict[str, dict[str, Any]]:
-    """Read active Meta Muse Code runtime socket descriptors using os.scandir() + mtime caching."""
+    """Read active Meta Muse Code runtime socket descriptors using os.scandir() + per-file mtime/size signature caching."""
     live: dict[str, dict[str, Any]] = {}
     if not runtime_root.is_dir():
         return live
     root_key = str(runtime_root)
+    file_entries: list[tuple[str, str, int, int]] = []
     try:
-        dir_mtime_ns = runtime_root.stat().st_mtime_ns
+        with os.scandir(runtime_root) as it:
+            for entry in it:
+                if not entry.name.endswith(".json") or not entry.is_file():
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                file_entries.append((entry.name, entry.path, st.st_mtime_ns, st.st_size))
     except OSError:
         return live
+    file_entries.sort(key=lambda item: item[0])
+    files_sig = tuple((name, mtime_ns, size) for name, _, mtime_ns, size in file_entries)
 
     parsed_items: dict[str, tuple[dict[str, Any], int | None]] | None = None
     with _CACHE_LOCK:
-        if _MUSE_RUNTIME_CACHE["root"] == root_key and _MUSE_RUNTIME_CACHE["mtime_ns"] == dir_mtime_ns:
+        if _MUSE_RUNTIME_CACHE["root"] == root_key and _MUSE_RUNTIME_CACHE["sig"] == files_sig:
             parsed_items = dict(_MUSE_RUNTIME_CACHE["items"])
 
     if parsed_items is None:
         parsed_items = {}
-        try:
-            with os.scandir(runtime_root) as it:
-                for entry in it:
-                    if not entry.name.endswith(".json") or not entry.is_file():
-                        continue
-                    try:
-                        with open(entry.path, "r", encoding="utf-8", errors="replace") as fh:
-                            meta = json.load(fh)
-                    except Exception:
-                        continue
-                    if not isinstance(meta, dict):
-                        continue
-                    sid = str(meta.get("session_id") or "").strip()
-                    if not sid:
-                        continue
-                    hint = str(meta.get("process_generation_hint") or "")
-                    pm = _MUSE_PID_RE.search(hint)
-                    pid = int(pm.group(1)) if pm else None
-                    parsed_items[sid] = (meta, pid)
-        except OSError:
-            return live
+        for _, fpath, _, _ in file_entries:
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                    meta = json.load(fh)
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            sid = str(meta.get("session_id") or "").strip()
+            if not sid:
+                continue
+            hint = str(meta.get("process_generation_hint") or "")
+            pm = _MUSE_PID_RE.search(hint)
+            pid = int(pm.group(1)) if pm else None
+            parsed_items[sid] = (meta, pid)
         with _CACHE_LOCK:
             _MUSE_RUNTIME_CACHE["root"] = root_key
-            _MUSE_RUNTIME_CACHE["mtime_ns"] = dir_mtime_ns
+            _MUSE_RUNTIME_CACHE["sig"] = files_sig
             _MUSE_RUNTIME_CACHE["items"] = dict(parsed_items)
 
     for sid, (meta, pid) in parsed_items.items():
@@ -2223,199 +2251,207 @@ def parse_muse_session(
     cache_key = str(session_path)
     meta_sig = (prompts_hash, is_subagent, parent_session_id, tui_project)
     fp = (mtime_ns, st_size, st_ino, prompts_hash, subagent_dir_count, is_subagent, parent_session_id, tui_project)
-    prev_incr: dict[str, Any] | None = None
-    if use_cache:
-        with _CACHE_LOCK:
-            cached = _MUSE_SESSION_CACHE.get(cache_key)
-            if cached and cached[0] == fp:
-                _MONITOR_METRICS["cache_hits"] += 1
-                if cached[1].is_active == active_now:
-                    return cached[1]
-                updated = dataclasses.replace(cached[1], is_active=active_now)
-                _MUSE_SESSION_CACHE[cache_key] = (fp, updated)
-                return updated
-            prev_incr = _MUSE_INCR_CACHE.get(cache_key)
-            _MONITOR_METRICS["cache_misses"] += 1
-
-    head_sig, ends_nl = _read_file_head_and_tail_nl(session_path, st_size)
-    acc: dict[str, Any] | None = None
-    new_offset = st_size if ends_nl else 0
-
-    if (
-        use_cache
-        and prev_incr is not None
-        and prev_incr["ino"] == st_ino
-        and prev_incr["meta_sig"] == meta_sig
-        and prev_incr["offset"] > 0
-        and st_size > prev_incr["offset"]
-        and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
-        and head_sig
-        and head_sig == prev_incr["head_sig"]
-    ):
-        delta_events, next_off = _read_appended_jsonl(session_path, prev_incr["offset"], muse_filter=True)
-        if next_off >= prev_incr["offset"]:
-            acc = prev_incr["state"]
-            acc["last_ts"] = max(acc["last_ts"], mtime)
-            if delta_events:
-                _ingest_muse_events(acc, delta_events)
-            new_offset = next_off
+    with _stripe_lock(cache_key):
+        prev_incr: dict[str, Any] | None = None
+        if use_cache:
             with _CACHE_LOCK:
-                _MONITOR_METRICS["incremental_hits"] += 1
+                cached = _MUSE_SESSION_CACHE.get(cache_key)
+                if cached and cached[0] == fp:
+                    _MONITOR_METRICS["cache_hits"] += 1
+                    if cached[1].is_active == active_now:
+                        return cached[1]
+                    updated = dataclasses.replace(cached[1], is_active=active_now)
+                    _MUSE_SESSION_CACHE[cache_key] = (fp, updated)
+                    return updated
+                prev_incr = _MUSE_INCR_CACHE.get(cache_key)
+                _MONITOR_METRICS["cache_misses"] += 1
 
-    if acc is None:
-        events = _read_muse_jsonl_window(session_path)
-        if not events and not prompts_list:
-            return None
-        ws_init = (tui_project or "").strip()
-        anchored_init = [ws_init] if (ws_init and ws_init != str(Path.home())) else []
-        sig_acc = _SignalAccumulator(anchored_workspaces=anchored_init)
-        tui_texts = [("user", "TUI_PROMPT", p_txt[:2200]) for p_txt in prompts_list if p_txt and not _is_muse_slash_cmd(p_txt)]
-        if tui_texts:
-            sig_acc.ingest(tui_texts)
-        acc = {
-            "model": "",
-            "workspace_hint": ws_init,
-            "started_at": 0.0,
-            "last_ts": mtime,
-            "turn_count": 0,
-            "event_count": 0,
-            "tool_call_count": 0,
-            "muse_mutations": 0,
-            "muse_reads": 0,
-            "current_ctx_tokens": 0,
-            "peak_ctx_tokens": 0,
-            "prev_ctx_tokens": 0,
-            "compaction_count": 0,
-            "compaction_steps": [],
-            "pending_compaction_marker": False,
-            "token_series": [],
-            "fallback_ctx_tokens": 0,
-            "observed_subagents": set(),
-            "event_prompts": [],
-            "is_subagent": is_subagent,
-            "sig_acc": sig_acc,
-        }
-        _ingest_muse_events(acc, events)
+        head_sig, ends_nl = _read_file_head_and_tail_nl(session_path, st_size)
+        acc: dict[str, Any] | None = None
+        new_offset = st_size if ends_nl else 0
 
-    current_ctx_tokens = acc["current_ctx_tokens"]
-    peak_ctx_tokens = acc["peak_ctx_tokens"]
-    raw_series = list(acc["token_series"])
-    if current_ctx_tokens == 0 and acc["fallback_ctx_tokens"] > 0:
-        current_ctx_tokens = acc["fallback_ctx_tokens"]
-        peak_ctx_tokens = max(peak_ctx_tokens, acc["fallback_ctx_tokens"])
-        raw_series.append({"step": 1, "tokens": acc["fallback_ctx_tokens"], "output": 0, "ts": round(acc["last_ts"], 1), "compacted": False})
+        if (
+            use_cache
+            and prev_incr is not None
+            and prev_incr["ino"] == st_ino
+            and prev_incr["meta_sig"] == meta_sig
+            and prev_incr["offset"] > 0
+            and st_size > prev_incr["offset"]
+            and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
+            and head_sig
+            and head_sig == prev_incr["head_sig"]
+        ):
+            delta_events, next_off = _read_appended_jsonl(session_path, prev_incr["offset"], muse_filter=True)
+            if next_off >= prev_incr["offset"]:
+                acc = prev_incr["state"]
+                acc["last_ts"] = max(acc["last_ts"], mtime)
+                if delta_events:
+                    _ingest_muse_events(acc, delta_events)
+                new_offset = next_off
+                with _CACHE_LOCK:
+                    _MONITOR_METRICS["incremental_hits"] += 1
 
-    started_at = acc["started_at"] or mtime
-    last_ts = max(acc["last_ts"], mtime)
-    duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
-    model_final = acc["model"] or "muse-spark-1.3"
-    raw_limit, compaction_ceiling = resolve_model_windows(model_final)
-    context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
-    raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
+        if acc is None:
+            events = _read_muse_jsonl_window(session_path)
+            if not events and not prompts_list:
+                return None
+            # Guard against mid-read file growth so incremental tail never double-counts bytes
+            try:
+                post_st = session_path.stat()
+                if post_st.st_size != st_size or post_st.st_ino != st_ino:
+                    new_offset = 0
+            except OSError:
+                new_offset = 0
+            ws_init = (tui_project or "").strip()
+            anchored_init = [ws_init] if (ws_init and ws_init != str(Path.home())) else []
+            sig_acc = _SignalAccumulator(anchored_workspaces=anchored_init)
+            tui_texts = [("user", "TUI_PROMPT", p_txt[:2200]) for p_txt in prompts_list if p_txt and not _is_muse_slash_cmd(p_txt)]
+            if tui_texts:
+                sig_acc.ingest(tui_texts)
+            acc = {
+                "model": "",
+                "workspace_hint": ws_init,
+                "started_at": 0.0,
+                "last_ts": mtime,
+                "turn_count": 0,
+                "event_count": 0,
+                "tool_call_count": 0,
+                "muse_mutations": 0,
+                "muse_reads": 0,
+                "current_ctx_tokens": 0,
+                "peak_ctx_tokens": 0,
+                "prev_ctx_tokens": 0,
+                "compaction_count": 0,
+                "compaction_steps": [],
+                "pending_compaction_marker": False,
+                "token_series": [],
+                "fallback_ctx_tokens": 0,
+                "observed_subagents": set(),
+                "event_prompts": [],
+                "is_subagent": is_subagent,
+                "sig_acc": sig_acc,
+            }
+            _ingest_muse_events(acc, events)
 
-    token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
-        raw_series,
-        acc["compaction_steps"],
-        compaction_ceiling,
-        current_ctx_tokens,
-        duration_min,
-    )
+        current_ctx_tokens = acc["current_ctx_tokens"]
+        peak_ctx_tokens = acc["peak_ctx_tokens"]
+        raw_series = list(acc["token_series"])
+        if current_ctx_tokens == 0 and acc["fallback_ctx_tokens"] > 0:
+            current_ctx_tokens = acc["fallback_ctx_tokens"]
+            peak_ctx_tokens = max(peak_ctx_tokens, acc["fallback_ctx_tokens"])
+            raw_series.append({"step": 1, "tokens": acc["fallback_ctx_tokens"], "output": 0, "ts": round(acc["last_ts"], 1), "compacted": False})
 
-    signals = acc["sig_acc"].finalize()
-    compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
-    total_subagents = max(subagent_dir_count, len(acc["observed_subagents"]))
-    eff_is_sub = bool(acc["is_subagent"])
+        started_at = acc["started_at"] or mtime
+        last_ts = max(acc["last_ts"], mtime)
+        duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
+        model_final = acc["model"] or "muse-spark-1.3"
+        raw_limit, compaction_ceiling = resolve_model_windows(model_final)
+        context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
+        raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
 
-    meaningful_prompts = [p for p in [*acc["event_prompts"], *prompts_list] if p and not _is_muse_slash_cmd(p) and not p.startswith("[WAR ROOM")]
-    if meaningful_prompts:
-        title = _truncate_title(meaningful_prompts[0], 84)
-    elif signals["dominant_entity"]:
-        prefix = "Muse Subagent" if eff_is_sub else "Muse"
-        title = f"{prefix} · {signals['dominant_entity']}"
-    else:
-        title = f"Muse {'Subagent ' if eff_is_sub else 'Session '}{sid[:8]}"
+        token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
+            raw_series,
+            acc["compaction_steps"],
+            compaction_ceiling,
+            current_ctx_tokens,
+            duration_min,
+        )
 
-    effective_turn_count = max(
-        acc["turn_count"],
-        len([p for p in prompts_list if p and not _is_muse_slash_cmd(p)]),
-        1 if raw_series else 0,
-    )
-    effective_workspace = signals["workspace_path"]
-    if not effective_workspace and acc["workspace_hint"] and acc["workspace_hint"] != str(Path.home()):
-        effective_workspace = acc["workspace_hint"]
+        signals = acc["sig_acc"].finalize()
+        compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
+        total_subagents = max(subagent_dir_count, len(acc["observed_subagents"]))
+        eff_is_sub = bool(acc["is_subagent"])
 
-    token_series_out = _downsample_token_series(raw_series, max_points=28)
+        meaningful_prompts = [p for p in [*acc["event_prompts"], *prompts_list] if p and not _is_muse_slash_cmd(p) and not p.startswith("[WAR ROOM")]
+        if meaningful_prompts:
+            title = _truncate_title(meaningful_prompts[0], 84)
+        elif signals["dominant_entity"]:
+            prefix = "Muse Subagent" if eff_is_sub else "Muse"
+            title = f"{prefix} · {signals['dominant_entity']}"
+        else:
+            title = f"Muse {'Subagent ' if eff_is_sub else 'Session '}{sid[:8]}"
 
-    snap = SessionSnapshot(
-        session_id=f"muse:{sid}",
-        runtime="muse",
-        title=title,
-        model=model_final,
-        is_active=active_now,
-        started_at=round(started_at, 1),
-        last_activity_at=round(mtime, 1),
-        duration_min=duration_min,
-        turn_count=effective_turn_count,
-        step_count=acc["event_count"],
-        tool_call_count=acc["tool_call_count"],
-        mutation_count=max(signals["mutation_count"], acc["muse_mutations"]),
-        read_count=max(signals["read_count"], acc["muse_reads"]),
-        error_count=signals["error_count"],
-        current_context_tokens=current_ctx_tokens,
-        peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
-        compaction_count=compaction_count,
-        raw_context_limit=raw_limit,
-        compaction_ceiling=compaction_ceiling,
-        context_fill_ratio=context_fill_ratio,
-        raw_fill_ratio=raw_fill_ratio,
-        token_velocity_per_min=token_vel,
-        est_minutes_to_compaction=est_min_to_compact,
-        est_turns_to_compaction=est_turns_to_compact,
-        compression_streaks=0,
-        explicit_bot_request=signals["explicit_bot_request"],
-        is_subagent=eff_is_sub,
-        parent_session_id=parent_session_id,
-        subagent_count=total_subagents,
-        dominant_entity=signals["dominant_entity"],
-        dominant_entity_type=signals["dominant_entity_type"],
-        dominant_share=signals["dominant_share"],
-        entity_counts=signals["entity_counts"],
-        family_members=signals["family_members"],
-        workspace_path=effective_workspace,
-        domain=signals["domain"],
-        ports=signals["ports"],
-        extensions=signals["extensions"],
-        key_files=signals["key_files"],
-        verified_commands=signals["verified_commands"],
-        pitfalls=signals["pitfalls"],
-        user_prompts=signals["user_prompts"],
-        token_series=token_series_out,
-        compaction_steps=list(acc["compaction_steps"]),
-        stack_signals=signals["stack_signals"],
-        source_path=str(session_path),
-    )
+        effective_turn_count = max(
+            acc["turn_count"],
+            len([p for p in prompts_list if p and not _is_muse_slash_cmd(p)]),
+            1 if raw_series else 0,
+        )
+        effective_workspace = signals["workspace_path"]
+        if not effective_workspace and acc["workspace_hint"] and acc["workspace_hint"] != str(Path.home()):
+            effective_workspace = acc["workspace_hint"]
 
-    if use_cache:
-        with _CACHE_LOCK:
-            _MUSE_SESSION_CACHE[cache_key] = (fp, snap)
-            if head_sig and new_offset > 0:
-                _MUSE_INCR_CACHE[cache_key] = {
-                    "ino": st_ino,
-                    "offset": new_offset,
-                    "head_sig": head_sig,
-                    "meta_sig": meta_sig,
-                    "ts": now_ts,
-                    "state": acc,
-                }
-                if len(_MUSE_INCR_CACHE) > INCR_CACHE_MAX:
-                    oldest_i = sorted(_MUSE_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
-                    for k, _ in oldest_i:
-                        _MUSE_INCR_CACHE.pop(k, None)
-            if len(_MUSE_SESSION_CACHE) > 96:
-                oldest = sorted(_MUSE_SESSION_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
-                for k, _ in oldest:
-                    _MUSE_SESSION_CACHE.pop(k, None)
-    return snap
+        token_series_out = _downsample_token_series(raw_series, max_points=28)
+
+        snap = SessionSnapshot(
+            session_id=f"muse:{sid}",
+            runtime="muse",
+            title=title,
+            model=model_final,
+            is_active=active_now,
+            started_at=round(started_at, 1),
+            last_activity_at=round(mtime, 1),
+            duration_min=duration_min,
+            turn_count=effective_turn_count,
+            step_count=acc["event_count"],
+            tool_call_count=acc["tool_call_count"],
+            mutation_count=max(signals["mutation_count"], acc["muse_mutations"]),
+            read_count=max(signals["read_count"], acc["muse_reads"]),
+            error_count=signals["error_count"],
+            current_context_tokens=current_ctx_tokens,
+            peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
+            compaction_count=compaction_count,
+            raw_context_limit=raw_limit,
+            compaction_ceiling=compaction_ceiling,
+            context_fill_ratio=context_fill_ratio,
+            raw_fill_ratio=raw_fill_ratio,
+            token_velocity_per_min=token_vel,
+            est_minutes_to_compaction=est_min_to_compact,
+            est_turns_to_compaction=est_turns_to_compact,
+            compression_streaks=0,
+            explicit_bot_request=signals["explicit_bot_request"],
+            is_subagent=eff_is_sub,
+            parent_session_id=parent_session_id,
+            subagent_count=total_subagents,
+            dominant_entity=signals["dominant_entity"],
+            dominant_entity_type=signals["dominant_entity_type"],
+            dominant_share=signals["dominant_share"],
+            entity_counts=signals["entity_counts"],
+            family_members=signals["family_members"],
+            workspace_path=effective_workspace,
+            domain=signals["domain"],
+            ports=signals["ports"],
+            extensions=signals["extensions"],
+            key_files=signals["key_files"],
+            verified_commands=signals["verified_commands"],
+            pitfalls=signals["pitfalls"],
+            user_prompts=signals["user_prompts"],
+            token_series=token_series_out,
+            compaction_steps=list(acc["compaction_steps"]),
+            stack_signals=signals["stack_signals"],
+            source_path=str(session_path),
+        )
+
+        if use_cache:
+            with _CACHE_LOCK:
+                _MUSE_SESSION_CACHE[cache_key] = (fp, snap)
+                if head_sig and new_offset > 0:
+                    _MUSE_INCR_CACHE[cache_key] = {
+                        "ino": st_ino,
+                        "offset": new_offset,
+                        "head_sig": head_sig,
+                        "meta_sig": meta_sig,
+                        "ts": now_ts,
+                        "state": acc,
+                    }
+                    if len(_MUSE_INCR_CACHE) > INCR_CACHE_MAX:
+                        oldest_i = sorted(_MUSE_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
+                        for k, _ in oldest_i:
+                            _MUSE_INCR_CACHE.pop(k, None)
+                if len(_MUSE_SESSION_CACHE) > 96:
+                    oldest = sorted(_MUSE_SESSION_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
+                    for k, _ in oldest:
+                        _MUSE_SESSION_CACHE.pop(k, None)
+        return snap
 
 
 def _walk_muse_session_files(sessions_root: Path, *, max_age_sec: float, now: float) -> list[tuple[str, str]]:
@@ -2491,6 +2527,9 @@ def scan_muse_sessions(
     if indexed_files is None:
         indexed_files = _walk_muse_session_files(sessions_root, max_age_sec=max_age_sec, now=now)
         with _CACHE_LOCK:
+            if len(_MUSE_DIR_INDEX) >= DIR_INDEX_MAX and root_key not in _MUSE_DIR_INDEX:
+                oldest_k = min(_MUSE_DIR_INDEX.keys(), key=lambda k: float(_MUSE_DIR_INDEX[k].get("swept_at") or 0.0))
+                _MUSE_DIR_INDEX.pop(oldest_k, None)
             _MUSE_DIR_INDEX[root_key] = {
                 "root_mtime_ns": root_mtime_ns,
                 "max_age_sec": max_age_sec,

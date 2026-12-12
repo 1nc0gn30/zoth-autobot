@@ -11,7 +11,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
   <meta property="og:image" content="https://zoth.nullai.tech/og-autobot.png">
-  <meta property="og:image:alt" content="Zoth AutoBot v3.2.0 Context-Window Equilibrium Governor with 5-axis Shannon focus radar pentagon">
+  <meta property="og:image:alt" content="Zoth AutoBot v3.3.0 Context-Window Equilibrium Governor with 5-axis Shannon focus radar pentagon">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@1nc0gn30">
   <meta name="twitter:creator" content="@1nc0gn30">
@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "3.2.0",
+        "softwareVersion": "3.3.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -96,33 +96,35 @@
 <body>
   <a class="skip-link" href="#main-content">Skip to workspace</a>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-inner">
-        <div class="brand-lockup">
-          <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
-          <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.2.0</span></h1>
-            <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
-          </div>
-        </div>
-
-        <div class="topbar-controls">
-          <span class="live-pill" id="watcher-pill" aria-label="Live watcher telemetry">
-            <span class="live-dot" id="watcher-dot" aria-hidden="true"></span>
-            <span id="watcher-pill-text">CONNECTING…</span>
-          </span>
-
-          <div class="mode-seg" role="group" aria-label="Governor operating mode">
-            <button type="button" class="mode-btn" data-mode="observe" aria-pressed="false">Observe</button>
-            <button type="button" class="mode-btn is-active" data-mode="copilot" aria-pressed="true">Copilot</button>
-            <button type="button" class="mode-btn" data-mode="autonomous" aria-pressed="false">Autonomous</button>
+    <div class="sticky-chrome">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand-lockup">
+            <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
+            <div>
+              <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.3.0</span></h1>
+              <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
+            </div>
           </div>
 
-          <button type="button" class="btn-ghost" id="btn-alerts-toggle" aria-expanded="false" aria-controls="alerts-drawer">⚡ Alerts <span id="alerts-count-badge">0</span></button>
-          <button type="button" class="btn-ghost" id="btn-scan-now">↻ Scan</button>
-          <button type="button" class="btn-ghost" id="btn-theme-toggle" aria-label="Toggle dark and light theme" aria-pressed="false">Ivory Light</button>
+          <div class="topbar-controls">
+            <span class="live-pill" id="watcher-pill" aria-label="Live watcher telemetry">
+              <span class="live-dot" id="watcher-dot" aria-hidden="true"></span>
+              <span id="watcher-pill-text">CONNECTING…</span>
+            </span>
+
+            <div class="mode-seg" role="group" aria-label="Governor operating mode">
+              <button type="button" class="mode-btn" data-mode="observe" aria-pressed="false">Observe</button>
+              <button type="button" class="mode-btn is-active" data-mode="copilot" aria-pressed="true">Copilot</button>
+              <button type="button" class="mode-btn" data-mode="autonomous" aria-pressed="false">Autonomous</button>
+            </div>
+
+            <button type="button" class="btn-ghost" id="btn-alerts-toggle" aria-expanded="false" aria-controls="alerts-drawer">⚡ Alerts <span id="alerts-count-badge">0</span></button>
+            <button type="button" class="btn-ghost" id="btn-scan-now">↻ Scan</button>
+            <button type="button" class="btn-ghost" id="btn-theme-toggle" aria-label="Toggle dark and light theme" aria-pressed="false">Ivory Light</button>
+          </div>
         </div>
-      </div>
+      </header>
 
       <div class="nav-strip-wrap">
         <nav class="nav-strip" role="tablist" aria-label="Zoth AutoBot Workspaces">
@@ -132,7 +134,7 @@
           <button type="button" class="nav-tab" id="tab-policy" role="tab" aria-selected="false" aria-controls="view-policy" tabindex="-1" data-tab="policy">04 · Policy &amp; Audit Ledger</button>
         </nav>
       </div>
-    </header>
+    </div>
 
     <main class="main-wrap" id="main-content" tabindex="-1">
       <div class="offline-banner is-hidden" id="offline-banner" role="status">
@@ -381,7 +383,7 @@
               </div>
             </form>
 
-            <div class="sim-result" id="sim-result"></div>
+            <div class="sim-result" id="sim-result" aria-live="polite"></div>
           </section>
         </div>
       </section>
@@ -482,15 +484,15 @@
               <div class="policy-row">
                 <label class="field">
                   <span class="field-label">Dwell Confirmations</span>
-                  <input type="number" id="pol-dwell" class="input-field" min="1" max="6" value="2">
+                  <input type="number" id="pol-dwell" class="input-field" min="1" max="6" value="2" required>
                 </label>
                 <label class="field">
                   <span class="field-label">Max Auto-Forges / Hour</span>
-                  <input type="number" id="pol-budget" class="input-field" min="1" max="20" value="4">
+                  <input type="number" id="pol-budget" class="input-field" min="1" max="20" value="4" required>
                 </label>
                 <label class="field">
                   <span class="field-label">Cooldown (Seconds)</span>
-                  <input type="number" id="pol-cooldown" class="input-field" min="15" max="1800" value="180">
+                  <input type="number" id="pol-cooldown" class="input-field" min="15" max="1800" value="180" required>
                 </label>
               </div>
               <label class="check-row">

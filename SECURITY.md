@@ -28,9 +28,9 @@ Zoth AutoBot is designed as a **local-first, zero-egress governor daemon** (`127
    - Outbound HTTP bridge and CLI calls validate `http`/`https` URL schemes only (blocking `file://` CWE-22/SSRF) and cap response sizes at 1 MiB.
    - Duplicate bot consolidation migrates full remote memories and gates remote `DELETE` strictly on survivor sync success.
 
-5. **Sovereign Webhook & Multi-Host Peer SSRF / DNS-Rebinding Defense (`notify.py`, `peers.py`)**:
-   - Opt-in alert webhooks and multi-host peer federation URLs strictly enforce `http`/`https` to loopback (`127.0.0.1`, `localhost`, `::1`), RFC-1918 private LAN (`10/8`, `172.16/12`, `192.168/16`), or Tailscale (`100.64.0.0/10`, `*.ts.net`, `*.local`).
-   - Public internet hosts, cloud metadata IPs (`169.254.169.254`, `fe80::/10`), embedded credentials, and control characters are rejected before any socket opens; DNS responses are re-verified via `socket.getaddrinfo()` to block DNS rebinding.
+5. **Sovereign Webhook & Multi-Host Peer SSRF / Pinned-IP DNS-Rebinding Defense (`notify.py`, `peers.py`)**:
+   - Opt-in alert webhooks and multi-host peer federation URLs strictly enforce `http`/`https` to loopback (`127.0.0.1`, `localhost`, `::1`), RFC-1918 private LAN (`10/8`, `172.16/12`, `192.168/16`), or Tailscale (`100.64.0.0/10`, `*.ts.net`, `*.local`), unwrapping IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) and rejecting HTTP 30x redirects and environment proxies.
+   - Public internet hosts, cloud metadata IPs (`169.254.169.254`, `fe80::/10`), embedded credentials, and control characters are rejected before any socket opens; `resolve_sovereign_ip()` validates every resolved address once and `build_pinned_opener(pinned_ip)` dials TCP directly to the validated IP (preserving `Host` header and TLS SNI) to eliminate DNS-rebinding TOCTOU at the socket layer.
    - Webhooks support optional HMAC-SHA256 signing (`X-Zoth-AutoBot-Signature: sha256=...`) via `ZOTH_AUTOBOT_WEBHOOK_SECRET` (never returned in API responses or backup exports).
    - Continuous CI enforces `bandit -ll *.py` (strict Medium+ severity across all confidence levels) with **0 warnings and 0 findings**.
 

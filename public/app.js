@@ -11,6 +11,8 @@
   let simAbort = null;
   let simDebounceTimer = null;
   let sseDebounceTimer = null;
+  let ssePollingTimer = null;
+  let ssePollingFallback = false;
   let sseRetryCount = 0;
 
   function safeStorageGet(key, fallback) {
@@ -62,6 +64,7 @@
     extractHermesProfile,
     clampPolicyThresholds,
     renderBlueprintMarkdownClient,
+    buildOfflineHandoffBrief,
     renderLedgerCsv,
     OFFLINE_ARCHETYPES,
     offlineSimulate,
@@ -216,7 +219,7 @@
     `;
   }
 
-  function renderTokenCurveSvg(series, ceiling) {
+  function renderTokenCurveSvg(series, ceiling, rescueFill = 0.68) {
     const pts = Array.isArray(series) && series.length ? series : [{ tokens: 0 }, { tokens: 0 }];
     const normPts = pts.length === 1 ? [pts[0], pts[0]] : pts;
     const vals = normPts.map((p) => Number(p.tokens || 0));
@@ -225,7 +228,8 @@
     const h = 72;
     const padX = 6;
     const padY = 8;
-    const rescueY = h - padY - (0.68 * (h - padY * 2));
+    const rescueRatio = Math.min(0.95, Math.max(0.30, Number(rescueFill || 0.68)));
+    const rescueY = h - padY - (rescueRatio * (h - padY * 2));
     const gradId = `ctxGrad_${++svgUid}`;
 
     const coords = normPts.map((p, i) => {
@@ -236,7 +240,7 @@
     const line = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x},${c.y}`).join(' ');
     const area = `${line} L${coords[coords.length - 1].x},${h - 4} L${coords[0].x},${h - 4} Z`;
     const last = coords[coords.length - 1];
-    const stroke = (vals[vals.length - 1] / maxV) >= 0.68 ? 'var(--warn)' : 'var(--accent)';
+    const stroke = (vals[vals.length - 1] / maxV) >= rescueRatio ? 'var(--warn)' : 'var(--accent)';
 
     const compactionMarkers = coords
       .filter((c) => c.compacted)
@@ -343,7 +347,8 @@
       } else {
         const ms = mon.last_scan_ms != null ? `${Number(mon.last_scan_ms).toFixed(1)}ms` : 'live';
         const hit = mon.cache_hit_ratio != null ? ` · ${Math.round(Number(mon.cache_hit_ratio) * 100)}% HIT` : '';
-        wp.textContent = `LIVE · ${Number(s.total_sessions || 0)} WIN · ${ms}${hit}`;
+        const modeTag = ssePollingFallback ? 'POLLING' : 'LIVE';
+        wp.textContent = `${modeTag} · ${Number(s.total_sessions || 0)} WIN · ${ms}${hit}`;
       }
     }
 
@@ -430,6 +435,9 @@
   function renderSessionList() {
     const host = $('#session-list');
     if (!host) return;
+    const focusedSid = host.contains(document.activeElement)
+      ? document.activeElement?.closest?.('[data-session-id]')?.dataset?.sessionId || null
+      : null;
     const list = filteredSessions();
     if (!list.length) {
       host.innerHTML = '<div class="empty-box">No monitored sessions match this filter. Try "All" or run a scenario in the Calibration Lab.</div>';
@@ -491,6 +499,9 @@
         </button>
       `;
     }).join('');
+    if (focusedSid) {
+      host.querySelector(`[data-session-id="${CSS.escape(focusedSid)}"]`)?.focus({ preventScroll: true });
+    }
   }
 
   // renderBlueprintMarkdownClient imported from /autobot_engine.js
@@ -593,7 +604,7 @@
           </div>
           <div class="inspector-actions">
             <button type="button" class="btn-primary" data-forge-session="${esc(v.session_id)}" data-forge-action="${v.decision === 'EVOLVE_BOT' ? 'EVOLVE_BOT' : 'FORGE_BOT'}">${esc(primaryActionLabel)}</button>
-            <button type="button" class="btn-ghost" data-toggle-bp-edit="1" aria-expanded="${state.editingBlueprint ? 'true' : 'false'}">${state.editingBlueprint ? 'Hide Editor' : '✎ Customize'}</button>
+            <button type="button" class="btn-ghost" data-toggle-bp-edit="1" aria-expanded="${state.editingBlueprint ? 'true' : 'false'}" aria-controls="bp-editor-box">${state.editingBlueprint ? 'Hide Editor' : '✎ Customize'}</button>
             <button type="button" class="btn-ghost" data-copy-prompt="${esc(v.session_id)}">Copy Prompt</button>
             <button type="button" class="btn-ghost" data-export-md="${esc(v.session_id)}" data-export-slug="${bpIdSafe}">↓ Export .md</button>
             <button type="button" class="btn-ghost" data-export-json="${esc(v.session_id)}" data-export-slug="${bpIdSafe}">↓ .json</button>
@@ -652,9 +663,9 @@
         <div class="subpanel">
           <div class="replay-head">
             <div class="eyebrow">CONTEXT HORIZON</div>
-            ${interactive ? `<div class="replay-btn-group"><button type="button" class="btn-ghost btn-sm" data-send-to-lab="${esc(v.session_id)}" title="Load this live session into the Calibration Lab simulator">⚗ Lab</button><button type="button" class="btn-ghost btn-sm" data-replay-session="${esc(v.session_id)}" aria-expanded="${state.replayOpenFor === v.session_id ? 'true' : 'false'}">${state.replayOpenFor === v.session_id ? '✕ Hide' : '▶ Replay'}</button></div>` : ''}
+            ${interactive ? `<div class="replay-btn-group"><button type="button" class="btn-ghost btn-sm" data-copy-brief="${esc(v.session_id)}" title="Copy secret-redacted Context Handoff Brief (Markdown)">📋 Brief</button><button type="button" class="btn-ghost btn-sm" data-send-to-lab="${esc(v.session_id)}" title="Load this live session into the Calibration Lab simulator">⚗ Lab</button><button type="button" class="btn-ghost btn-sm" data-replay-session="${esc(v.session_id)}" aria-expanded="${state.replayOpenFor === v.session_id ? 'true' : 'false'}" aria-controls="replay-drawer">${state.replayOpenFor === v.session_id ? '✕ Hide' : '▶ Replay'}</button></div>` : ''}
           </div>
-          ${renderTokenCurveSvg(cw.token_series, cw.compaction_ceiling)}
+          ${renderTokenCurveSvg(cw.token_series, cw.compaction_ceiling, state.overview?.policy?.pre_compaction_fill ?? 0.68)}
           <div class="session-meta-row">
             <span>${fmtTokens(cw.current_tokens)} / ${fmtTokens(cw.compaction_ceiling)} (${Number(cw.fill_pct ?? 0).toFixed(1)}%)</span>
             <span>${fmtTokens(cw.velocity_per_min)} tok/min</span>
@@ -687,8 +698,8 @@
   function renderInspector({ force = false } = {}) {
     const card = $('#inspector-card');
     if (!card) return;
-    // Never wipe active Blueprint Editor inputs during 6-second background SSE ticks
-    if (!force && (state.editingBlueprint || card.querySelector('#bp-editor-box')?.contains(document.activeElement))) {
+    // Never wipe active Blueprint Editor inputs or keyboard focus during 6-second background SSE ticks
+    if (!force && (state.editingBlueprint || card.contains(document.activeElement))) {
       return;
     }
     const list = filteredSessions();
@@ -890,7 +901,7 @@
         host: 'local workstation',
         is_local: true,
         online: true,
-        version: ov.version || '3.2.0',
+        version: ov.version || '3.3.0',
         mode: ov.policy?.mode || 'copilot',
         sessions: Number(ov.summary?.total_sessions || 0),
         active: Number(ov.summary?.active_sessions || 0),
@@ -912,7 +923,7 @@
       <article class="fleet-card">
         <div class="session-top">
           <strong>${esc(n.host || n.peer_url)}</strong>
-          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '3.2.0')}` : 'OFFLINE'}</span>
+          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '3.3.0')}` : 'OFFLINE'}</span>
         </div>
         <div class="kpi-sub"><code>${esc(n.peer_url)}</code>${n.is_local ? ' · local' : ` · ${Number(n.latency_ms || 0).toFixed(1)}ms`}</div>
         ${n.online
@@ -1045,13 +1056,16 @@
       };
       state.doctor = mockDoc;
       renderDoctor(mockDoc);
-      return;
+      return true;
     }
     const res = await api('/api/doctor');
     if (res && res.checks) {
       state.doctor = res;
       renderDoctor(res);
+      return true;
     }
+    toast(`Doctor check failed: ${res?.message || res?.error || 'daemon unreachable'}`);
+    return false;
   }
 
   function renderCompactionTimeline() {
@@ -1084,6 +1098,15 @@
     }
 
     const cards = Array.isArray(tl.runtimes) ? tl.runtimes : [];
+    const focusedGridSess = grid.contains(document.activeElement)
+      ? document.activeElement?.closest?.('[data-timeline-session]')?.dataset?.timelineSession || null
+      : null;
+    const focusedGridRt = !focusedGridSess && grid.contains(document.activeElement)
+      ? document.activeElement?.closest?.('[data-timeline-runtime]')?.dataset?.timelineRuntime || null
+      : null;
+    const focusedListSess = listEl.contains(document.activeElement)
+      ? document.activeElement?.closest?.('[data-timeline-session]')?.dataset?.timelineSession || null
+      : null;
     grid.innerHTML = cards.map((rc) => {
       const rt = safeToken(rc.runtime, 'agy');
       const status = String(rc.status || 'IDLE');
@@ -1155,6 +1178,13 @@
         </button>
       `;
     }).join('');
+    if (focusedGridSess) {
+      grid.querySelector(`[data-timeline-session="${CSS.escape(focusedGridSess)}"]`)?.focus({ preventScroll: true });
+    } else if (focusedGridRt) {
+      grid.querySelector(`[data-timeline-runtime="${CSS.escape(focusedGridRt)}"]`)?.focus({ preventScroll: true });
+    } else if (focusedListSess) {
+      listEl.querySelector(`[data-timeline-session="${CSS.escape(focusedListSess)}"]`)?.focus({ preventScroll: true });
+    }
   }
 
   function applyOfflinePreview() {
@@ -1188,12 +1218,14 @@
 
   async function refreshAll(force = false) {
     const seq = ++refreshSeq;
+    const wasOffline = state.offlineMode;
     // Sequential overview -> timeline prevents redundant dual force-scans & SSE storms
     const ov = await api(`/api/overview${force ? '?refresh=1' : ''}`);
     if (seq !== refreshSeq) return;
     if (ov && ov.ok) {
       state.offlineMode = false;
       state.overview = ov;
+      state.replayCache = {};
       if (!state.simPolicyTouched && ov.policy) {
         syncSimPolicyOverridesFromLive(ov.policy);
       }
@@ -1202,6 +1234,14 @@
       renderInspector();
       renderFleetAndArchetypes();
       renderPolicyAndLedger();
+
+      if (wasOffline || (!state.sse && ssePollingFallback)) {
+        sseRetryCount = 0;
+        ssePollingFallback = false;
+        clearInterval(ssePollingTimer);
+        ssePollingTimer = null;
+        connectSse();
+      }
 
       const [tl, al, an] = await Promise.all([
         api('/api/timeline'),
@@ -1220,10 +1260,18 @@
         state.analytics = an;
         renderFleetAndArchetypes();
       }
+      if (seq === refreshSeq && (state.activeTab === 'fleet' || state.peerFleet)) {
+        refreshPeers(force);
+      }
       return;
     }
-    if (ov?.offline && !state.overview) {
-      applyOfflinePreview();
+    if (ov?.offline) {
+      if (!state.overview || !state.offlineMode) {
+        if (state.overview && !state.offlineMode) {
+          toast('Local daemon (:8192) disconnected — switched to in-browser preview');
+        }
+        applyOfflinePreview();
+      }
     } else if (ov && !ov.aborted && force) {
       toast(`Refresh failed: ${ov.message || ov.error}`);
     }
@@ -1525,7 +1573,7 @@
     if ($('#sim-recent-spawns-val')) $('#sim-recent-spawns-val').textContent = `${$('#sim-recent-spawns').value} / hr`;
   }
 
-  function switchTab(target, { updateUrl = true } = {}) {
+  function switchTab(target, { updateUrl = true, fetchPeers = true } = {}) {
     if (!['radar', 'lab', 'fleet', 'policy'].includes(target)) return;
     state.activeTab = target;
     $$('.nav-tab').forEach((t) => {
@@ -1539,7 +1587,7 @@
       p.classList.toggle('is-active', on);
       p.hidden = !on;
     });
-    if (target === 'fleet') {
+    if (target === 'fleet' && fetchPeers) {
       refreshPeers(false);
     }
     if (updateUrl) {
@@ -1732,6 +1780,37 @@
       if (e.target.closest('[data-toggle-bp-edit]')) {
         state.editingBlueprint = !state.editingBlueprint;
         renderInspector({ force: true });
+        $('[data-toggle-bp-edit]')?.focus({ preventScroll: true });
+        return;
+      }
+
+      const briefBtn = e.target.closest('[data-copy-brief]');
+      if (briefBtn) {
+        const sid = briefBtn.dataset.copyBrief;
+        briefBtn.disabled = true;
+        try {
+          let brief = null;
+          if (state.offlineMode) {
+            const v = (state.overview?.sessions || []).find((x) => x.session_id === sid);
+            brief = v && buildOfflineHandoffBrief ? buildOfflineHandoffBrief(v, state.overview?.policy) : null;
+          } else {
+            brief = await api(`/api/handoff-brief/${encodeURIComponent(sid)}?format=json`);
+            if (brief?.offline) {
+              const v = (state.overview?.sessions || []).find((x) => x.session_id === sid);
+              brief = v && buildOfflineHandoffBrief ? buildOfflineHandoffBrief(v, state.overview?.policy) : brief;
+            }
+          }
+          if (brief && brief.ok && brief.markdown) {
+            const ok = await copyTextSafe(brief.markdown);
+            toast(ok
+              ? `Copied sanitized Context Handoff Brief (${brief.urgency || 'NOMINAL'} · ${Number(brief.fill_pct || 0).toFixed(0)}% fill)`
+              : 'Clipboard unavailable — run `zoth-autobot brief` in terminal');
+          } else {
+            toast(`Brief unavailable: ${brief?.message || brief?.error || 'session not found'}`);
+          }
+        } finally {
+          briefBtn.disabled = false;
+        }
         return;
       }
 
@@ -1785,6 +1864,7 @@
         if (state.replayOpenFor === sid) {
           state.replayOpenFor = null;
           renderInspector({ force: true });
+          $(`[data-replay-session="${CSS.escape(sid)}"]`)?.focus({ preventScroll: true });
           return;
         }
         const box = $('#replay-drawer');
@@ -1910,6 +1990,10 @@
     $('#fleet-hygiene-body')?.addEventListener('click', async (e) => {
       const mBtn = e.target.closest('[data-merge-keep]');
       if (!mBtn) return;
+      if (state.offlineMode) {
+        toast('Connect local daemon (127.0.0.1:8192) to consolidate fleet duplicates');
+        return;
+      }
       mBtn.disabled = true;
       try {
         const res = await api('/api/fleet/merge', {
@@ -2070,23 +2154,29 @@
       });
     });
 
-    $('#btn-backup-state')?.addEventListener('click', async () => {
-      const bundle = state.offlineMode
-        ? {
-            ok: true,
-            schema: 'zoth-autobot-state/v1',
-            exported_at: new Date().toISOString(),
-            policy: state.overview?.policy || {},
-            calibration: state.overview?.calibration || {},
-            snoozed_entities: state.overview?.snoozed_entities || {},
-            local_bots: {},
-          }
-        : await api('/api/state/export');
-      if (bundle && bundle.ok) {
-        triggerDownload('zoth-autobot-state-backup.json', JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
-        toast('Exported portable governor state backup (.json)');
-      } else {
-        toast('State backup unavailable');
+    $('#btn-backup-state')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const bundle = state.offlineMode
+          ? {
+              ok: true,
+              schema: 'zoth-autobot-state/v1',
+              exported_at: new Date().toISOString(),
+              policy: state.overview?.policy || {},
+              calibration: state.overview?.calibration || {},
+              snoozed_entities: state.overview?.snoozed_entities || {},
+              local_bots: {},
+            }
+          : await api('/api/state/export');
+        if (bundle && bundle.ok) {
+          triggerDownload('zoth-autobot-state-backup.json', JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
+          toast('Exported portable governor state backup (.json)');
+        } else {
+          toast(`State backup failed: ${bundle?.message || bundle?.error || 'unavailable'}`);
+        }
+      } finally {
+        btn.disabled = false;
       }
     });
 
@@ -2098,13 +2188,22 @@
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
+      const restoreBtn = $('#btn-restore-state');
+      if (restoreBtn) restoreBtn.disabled = true;
       try {
         const text = await file.text();
         const parsed = JSON.parse(text);
         if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON object');
         if (state.offlineMode) {
           if (parsed.policy && state.overview) {
-            state.overview.policy = { ...state.overview.policy, ...clampPolicyThresholds(parsed.policy) };
+            const p = parsed.policy;
+            state.overview.policy = {
+              ...state.overview.policy,
+              ...p,
+              ...clampPolicyThresholds(p),
+            };
+            state.policyDirty = false;
+            renderKpis();
             renderPolicyAndLedger({ force: true });
             toast('Applied backup policy in offline preview mode');
           } else {
@@ -2118,11 +2217,14 @@
           toast(`State restored (${Number(res.bots_restored || 0)} bots, ${Number(res.snoozed_count || 0)} snoozes)`);
           await refreshAll(true);
           renderPolicyAndLedger({ force: true });
+          await refreshCalibration();
         } else {
           toast(`Restore rejected: ${res?.message || res?.error || 'invalid bundle'}`);
         }
       } catch (err) {
         toast(`Invalid backup JSON: ${err?.message || 'parse error'}`);
+      } finally {
+        if (restoreBtn) restoreBtn.disabled = false;
       }
     });
 
@@ -2291,7 +2393,28 @@
 
     $('#btn-reset-calibration')?.addEventListener('click', async (e) => {
       if (state.offlineMode) {
-        toast('Preview mode already uses equilibrium defaults');
+        if (state.overview) {
+          state.overview.policy = {
+            mode: 'copilot',
+            spawn_threshold: 0.70,
+            incubate_threshold: 0.46,
+            release_threshold: 0.38,
+            pre_compaction_fill: 0.68,
+            min_dominant_share: 0.45,
+            min_dwell_ticks: 2,
+            max_spawns_per_hour: 4,
+            cooldown_sec: 180,
+            suppress_subagent_spawns: true,
+            sync_to_bot_os: true,
+            webhook_url: '',
+            webhook_min_severity: 'critical',
+            desktop_notifications: false,
+          };
+        }
+        state.policyDirty = false;
+        renderKpis();
+        renderPolicyAndLedger({ force: true });
+        toast('Preview thresholds reset to equilibrium defaults');
         return;
       }
       const btn = e.currentTarget;
@@ -2326,16 +2449,22 @@
         return;
       }
       const mins = Number(dur?.value || 120);
-      const res = await api('/api/feedback', {
-        method: 'POST',
-        body: { feedback_type: 'snooze', entity, snooze_minutes: mins },
-      });
-      if (res.ok) {
-        if (inp) inp.value = '';
-        toast(`Snoozed '${entity}' for ${Math.round(mins / 60)}h`);
-        await refreshAll(true);
-      } else {
-        toast(`Snooze failed: ${res.message || res.error}`);
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await api('/api/feedback', {
+          method: 'POST',
+          body: { feedback_type: 'snooze', entity, snooze_minutes: mins },
+        });
+        if (res.ok) {
+          if (inp) inp.value = '';
+          toast(`Snoozed '${entity}' for ${Math.round(mins / 60)}h`);
+          await refreshAll(true);
+        } else {
+          toast(`Snooze failed: ${res.message || res.error}`);
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -2367,8 +2496,8 @@
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        await runDoctorCheck();
-        if (state.doctor) toast(`Doctor: ${state.doctor.status} (${state.doctor.passed}/${state.doctor.total} passed)`);
+        const ok = await runDoctorCheck();
+        if (ok && state.doctor) toast(`Doctor: ${state.doctor.status} (${state.doctor.passed}/${state.doctor.total} passed)`);
       } finally {
         btn.disabled = false;
       }
@@ -2377,6 +2506,10 @@
     $('#snooze-block')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-unsnooze]');
       if (!btn) return;
+      if (state.offlineMode) {
+        toast('Connect local daemon (127.0.0.1:8192) to manage entity snoozes');
+        return;
+      }
       btn.disabled = true;
       try {
         const res = await api('/api/feedback', { method: 'POST', body: { feedback_type: 'unsnooze', entity: btn.dataset.unsnooze } });
@@ -2460,6 +2593,12 @@
       state.sse = es;
       es.addEventListener('ready', () => {
         sseRetryCount = 0;
+        if (ssePollingFallback) {
+          ssePollingFallback = false;
+          clearInterval(ssePollingTimer);
+          ssePollingTimer = null;
+          renderKpis();
+        }
       });
       es.addEventListener('scan', () => {
         clearTimeout(sseDebounceTimer);
@@ -2485,12 +2624,21 @@
         if (sseRetryCount <= 5) {
           const delay = Math.min(30000, 1500 * Math.pow(2, sseRetryCount - 1));
           setTimeout(connectSse, delay);
+        } else if (!ssePollingFallback) {
+          ssePollingFallback = true;
+          renderKpis();
+          clearInterval(ssePollingTimer);
+          ssePollingTimer = setInterval(() => {
+            if (!state.offlineMode) refreshAll(false);
+          }, 10000);
         }
       };
     } catch {}
   }
 
   window.addEventListener('pagehide', () => {
+    clearInterval(ssePollingTimer);
+    ssePollingTimer = null;
     if (state.sse) {
       try { state.sse.close(); } catch {}
       state.sse = null;
@@ -2509,7 +2657,7 @@
       }
       const qsTab = qs.get('tab');
       if (['radar', 'lab', 'fleet', 'policy'].includes(qsTab)) {
-        switchTab(qsTab, { updateUrl: false });
+        switchTab(qsTab, { updateUrl: false, fetchPeers: false });
       }
     } catch {}
 
@@ -2518,6 +2666,9 @@
     syncSimLabels();
 
     await Promise.all([refreshAll(false), refreshCalibration()]);
+    if (state.activeTab === 'fleet' && !state.offlineMode) {
+      await refreshPeers(false);
+    }
     await runSimulator();
     connectSse();
   }

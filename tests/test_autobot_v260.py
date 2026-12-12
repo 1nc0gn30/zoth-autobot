@@ -536,7 +536,7 @@ def test_cli_v260_replay_sweep_doctor_benchmark_and_error_paths(
 def test_mcp_v260_replay_trajectory_and_doctor_tools(isolated_env: Path):
     # Tool list exposes 13 tools including autobot_doctor, autobot_replay_trajectory & autobot_alerts
     names = {t["name"] for t in mcp_server.TOOLS}
-    assert len(mcp_server.TOOLS) == 14
+    assert len(mcp_server.TOOLS) == 15
     assert "autobot_doctor" in names
     assert "autobot_replay_trajectory" in names
     assert "autobot_alerts" in names

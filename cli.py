@@ -33,6 +33,7 @@ import mcp_server
 import notify
 import peers
 import server as autobot_server
+import synthesizer
 
 _VALUE_TAKING_OPTIONS = frozenset({
     "--runtime", "--project", "--limit", "--prompt", "--fill", "--turns",
@@ -186,7 +187,7 @@ def _format_table(cmd: str, payload: dict[str, Any]) -> str:
         for n in nodes:
             st_txt = "ONLINE" if n.get("online") else "OFFLINE"
             lat_txt = f"{float(n.get('latency_ms') or 0.0):.1f}ms" if not n.get("is_local") else "local"
-            det = n.get("error") or f"AGY:{(n.get('runtimes') or {}).get('agy',0)} HERMES:{(n.get('runtimes') or {}).get('hermes',0)} MUSE:{(n.get('runtimes') or {}).get('muse',0)}"
+            det = n.get("error") or f"AGY:{(n.get('runtimes') or {}).get('agy', 0)} HERMES:{(n.get('runtimes') or {}).get('hermes', 0)} MUSE:{(n.get('runtimes') or {}).get('muse', 0)}"
             lines.append(
                 f"{str(n.get('host') or '')[:27]:28s} {st_txt:8s} {str(n.get('version') or '-'):7s} {str(n.get('mode') or '-'):10s} "
                 f"{int(n.get('sessions') or 0):<4d} {int(n.get('active') or 0):<4d} {int(n.get('forge_ready') or 0):<5d} {lat_txt:9s} {det}"
@@ -363,6 +364,11 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_exp = sub.add_parser("export", help="Export blueprint for a session")
     p_exp.add_argument("session_id")
     p_exp.add_argument("format", nargs="?", choices=["md", "json"], default="md")
+
+    p_brief = sub.add_parser("brief", help="Generate a sanitized, secret-redacted Context Handoff Brief (Markdown or JSON)")
+    p_brief.add_argument("session_id", help="Session ID to compile a handoff brief for (e.g. agy:..., hermes:..., muse:...)")
+    p_brief.add_argument("--md", action="store_true", help="Emit ready-to-paste Markdown (default unless --json is set)")
+    p_brief.add_argument("--no-vault", action="store_true", help="Skip Chronicle Vault (:8161) continuity lookup")
 
     p_bak = sub.add_parser("backup", help="Export portable governor state snapshot (policy, calibration, snoozes, local bots)")
     p_bak.add_argument("--out", default="", help="Optional output file path (prints JSON to stdout when omitted)")
@@ -549,12 +555,40 @@ def run_cli(argv: list[str] | None = None) -> int:
             else:
                 print(json.dumps({"ok": True, "session_id": args.session_id, "blueprint": bp}, indent=2))
             return 0
+        if cmd == "brief":
+            eng = autobot_server.AutoBotEngine()
+            verdict, snap = eng.get_session_and_snapshot(args.session_id, persist_state=False)
+            if not verdict:
+                print(json.dumps({"ok": False, "error": "session_not_found", "session_id": args.session_id}))
+                return 1
+            vc = None
+            if not args.no_vault:
+                dom = str((verdict.get("focus") or {}).get("dominant_entity") or "").strip()
+                slug = synthesizer.strict_slugify(dom) if dom else ""
+                if dom:
+                    vc = bridge.fetch_vault_continuity(dom, project=slug, force=False)
+            brief = synthesizer.build_handoff_brief(
+                snap,
+                verdict,
+                vault_continuity=vc,
+                rescue_threshold_pct=round(pol.pre_compaction_fill * 100.0, 1),
+            )
+            if args.json and not args.md:
+                print(json.dumps(brief, indent=2))
+            else:
+                sys.stdout.write(brief["markdown"])
+            return 0
         if cmd == "backup":
             bundle = bridge.export_state_bundle(include_ledger=not args.no_ledger)
             raw = json.dumps(bundle, indent=2)
             if args.out:
-                Path(args.out).expanduser().write_text(raw + "\n", encoding="utf-8")
-                print(json.dumps({"ok": True, "written": str(Path(args.out).expanduser()), "bytes": len(raw)}))
+                out_p = Path(args.out).expanduser()
+                try:
+                    out_p.write_text(raw + "\n", encoding="utf-8")
+                except OSError as exc:
+                    print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                    return 1
+                print(json.dumps({"ok": True, "written": str(out_p), "bytes": len(raw)}))
             else:
                 print(raw)
             return 0
@@ -563,8 +597,12 @@ def run_cli(argv: list[str] | None = None) -> int:
             if not src.is_file():
                 print(json.dumps({"ok": False, "error": "file_not_found", "file": str(src)}))
                 return 1
-            bundle = json.loads(src.read_text(encoding="utf-8"))
-            res = bridge.import_state_bundle(bundle, merge_bots=not args.replace_bots)
+            try:
+                bundle = json.loads(src.read_text(encoding="utf-8"))
+                res = bridge.import_state_bundle(bundle, merge_bots=not args.replace_bots)
+            except (OSError, ValueError, TypeError) as exc:
+                print(json.dumps({"ok": False, "error": "restore_failed", "file": str(src), "message": str(exc)}))
+                return 1
             print(json.dumps(res, indent=2))
             return 0
         if cmd == "metrics":
@@ -632,7 +670,10 @@ def run_cli(argv: list[str] | None = None) -> int:
                     tick += 1
                     ov = eng.build_overview(force_refresh=True, persist_state=False)
                     sessions = ov["sessions"] if args.runtime == "all" else [s for s in ov["sessions"] if s.get("runtime") == args.runtime]
-                    print(_format_table("scan", {"ok": True, "sessions": sessions}))
+                    if args.json:
+                        print(json.dumps({"ok": True, "tick": tick, "count": len(sessions), "sessions": sessions}))
+                    else:
+                        print(_format_table("scan", {"ok": True, "sessions": sessions}))
                     if max_ticks == 0 or tick < max_ticks:
                         _time.sleep(interval)
             except KeyboardInterrupt:
@@ -696,19 +737,34 @@ def run_cli(argv: list[str] | None = None) -> int:
         code, text = _http_call(
             args.url, f"/api/export/blueprint/{urllib.parse.quote(args.session_id, safe='')}?format={eff_fmt}"
         )
+    elif cmd == "brief":
+        eff_fmt = "json" if (args.json and not args.md) else "md"
+        v_flag = "&vault=0" if args.no_vault else ""
+        code, text = _http_call(
+            args.url, f"/api/handoff-brief/{urllib.parse.quote(args.session_id, safe='')}?format={eff_fmt}{v_flag}"
+        )
     elif cmd == "backup":
         qs_l = "?ledger=0" if args.no_ledger else ""
         code, text = _http_call(args.url, f"/api/state/export{qs_l}")
         if 200 <= code < 300 and args.out:
-            Path(args.out).expanduser().write_text(text + ("\n" if not text.endswith("\n") else ""), encoding="utf-8")
-            print(json.dumps({"ok": True, "written": str(Path(args.out).expanduser()), "bytes": len(text)}))
+            out_p = Path(args.out).expanduser()
+            try:
+                out_p.write_text(text + ("\n" if not text.endswith("\n") else ""), encoding="utf-8")
+            except OSError as exc:
+                print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                return 1
+            print(json.dumps({"ok": True, "written": str(out_p), "bytes": len(text)}))
             return 0
     elif cmd == "restore":
         src = Path(args.file).expanduser()
         if not src.is_file():
             print(json.dumps({"ok": False, "error": "file_not_found", "file": str(src)}))
             return 1
-        bundle = json.loads(src.read_text(encoding="utf-8"))
+        try:
+            bundle = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": "invalid_json", "file": str(src), "message": str(exc)}))
+            return 1
         code, text = _http_call(
             args.url,
             "/api/state/import",
@@ -747,7 +803,7 @@ def run_cli(argv: list[str] | None = None) -> int:
                 if not (200 <= wcode < 300):
                     print(wtext)
                     return 1
-                _emit_output("scan", wtext, table=True)
+                _emit_output("scan", wtext, table=not args.json)
                 if max_ticks == 0 or tick < max_ticks:
                     _time.sleep(interval)
         except KeyboardInterrupt:

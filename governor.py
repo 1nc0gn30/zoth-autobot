@@ -432,9 +432,15 @@ def evaluate_session(
     else:
         dom_share = recomputed_share
 
-    clean_entities = [k for k, v in (snapshot.entity_counts or {}).items() if isinstance(v, (int, float)) and v > 0]
+    clean_entities = [
+        k for k, v in (snapshot.entity_counts or {}).items()
+        if str(k or "").strip() and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) > 0
+    ]
     entity_count_distinct = len(clean_entities)
-    total_entity_weight = sum(float(v) for v in (snapshot.entity_counts or {}).values() if isinstance(v, (int, float)) and v > 0)
+    total_entity_weight = sum(
+        float(v) for k, v in (snapshot.entity_counts or {}).items()
+        if str(k or "").strip() and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) > 0
+    )
     has_entity = bool((snapshot.dominant_entity or "").strip())
 
     is_high_entropy_sweep = bool(entity_count_distinct >= 3 and dom_share < pol.min_dominant_share)
@@ -832,6 +838,20 @@ def evaluate_session(
 
 
 _URGENCY_RANK = {"CRITICAL": 2, "WARNING": 1, "NOMINAL": 0}
+_SIBLING_REPO_SUFFIXES = ("-api", "-admin", "-web", "-ui", "-cli", "-android", "-vr", "-server", "-client")
+
+
+def canonical_group_slug(entity_or_slug: str, all_slugs: set[str] | None = None) -> str:
+    """Collapse sibling repo suffixes (e.g. acme + acme-api -> acme) when the stem exists in all_slugs."""
+    slug = strict_slugify(entity_or_slug)
+    if not slug:
+        return ""
+    for suf in _SIBLING_REPO_SUFFIXES:
+        if slug.endswith(suf) and len(slug) > len(suf) + 2:
+            stem = slug[: -len(suf)]
+            if all_slugs is None or stem in all_slugs:
+                return stem
+    return slug
 
 
 def compute_cross_agent_handoffs(
@@ -839,8 +859,10 @@ def compute_cross_agent_handoffs(
     *,
     min_dominant_share: float = 0.45,
     max_activity_gap_sec: float = 7200.0,
+    policy: GovernorPolicy | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate active multi-runtime project clusters (AGY <-> Hermes <-> Meta Muse Code)."""
+    pol = policy or GovernorPolicy()
     # Build canonical sibling stem map across verdicts so e.g. acme + acme-api unify across runtimes
     all_slugs: set[str] = set()
     for v in verdicts:
@@ -850,14 +872,6 @@ def compute_cross_agent_handoffs(
         slug = strict_slugify(ent)
         if slug:
             all_slugs.add(slug)
-
-    def _canonical_group_slug(slug: str) -> str:
-        for suf in ("-api", "-admin", "-web", "-ui", "-cli", "-android", "-vr", "-server", "-client"):
-            if slug.endswith(suf) and len(slug) > len(suf) + 2:
-                stem = slug[: -len(suf)]
-                if stem in all_slugs:
-                    return stem
-        return slug
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for v in verdicts:
@@ -870,7 +884,7 @@ def compute_cross_agent_handoffs(
         slug = strict_slugify(ent)
         if not slug:
             continue
-        groups.setdefault(_canonical_group_slug(slug), []).append(v)
+        groups.setdefault(canonical_group_slug(slug, all_slugs), []).append(v)
 
     handoffs: list[dict[str, Any]] = []
     for slug, members in groups.items():
@@ -920,7 +934,8 @@ def compute_cross_agent_handoffs(
         min_turns = round(min(turns_left), 1) if turns_left else None
         max_burn = round(max(float((m.get("context_window") or {}).get("velocity_per_min") or 0.0) for m in members), 1)
         any_rescue = any(bool(m.get("pre_compaction_rescue")) for m in members)
-        if any_rescue or max_fill >= 68.0 or (min_eta is not None and min_eta <= 10.0):
+        rescue_pct_gate = round(pol.pre_compaction_fill * 100.0, 1)
+        if any_rescue or max_fill >= rescue_pct_gate or (min_eta is not None and min_eta <= 10.0):
             urgency = "CRITICAL"
         elif max_fill >= 45.0 or (min_eta is not None and min_eta <= 30.0):
             urgency = "WARNING"

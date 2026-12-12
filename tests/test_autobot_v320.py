@@ -225,7 +225,7 @@ def test_multi_peer_aggregation_http_cli_metrics_and_mcp(
 
         # MCP 14th tool autobot_peer_fleet
         lst = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        assert lst is not None and len(lst["result"]["tools"]) == 14
+        assert lst is not None and len(lst["result"]["tools"]) == 15
         call_agg = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "autobot_peer_fleet", "arguments": {}}})
         assert call_agg is not None and call_agg["result"]["isError"] is False
         assert json.loads(call_agg["result"]["content"][0]["text"])["remote_online"] == 1

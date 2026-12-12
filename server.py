@@ -1,12 +1,13 @@
 #!/opt/zothos-ai-env/bin/python3
 """
-Zoth AutoBot v2.4.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
+Zoth AutoBot v3.3.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
 
 Zero-dependency Python 3 stdlib ThreadingHTTPServer with:
   - Single-flight serialized background AGY, Hermes & Meta Muse Code context-window watcher
   - 5-Axis Equilibrium Governor + Schmitt-Trigger hysteresis + Adaptive Calibration
+  - 1-Click Sanitized Context Handoff Briefs (/api/handoff-brief/<session_id>)
   - Hardened SSE event stream (/api/events) with subscriber cap, eviction sentinel & clean shutdown
-  - Strict Origin allowlist + CSRF protection (Content-Type + Sec-Fetch-Site + Origin)
+  - Strict Origin allowlist + CSRF protection (Content-Type + Sec-Fetch-Site + Origin) + Pinned-IP SSRF defense
   - Local Zoth Studio iframe support via CSP frame-ancestors
   - Graceful SIGTERM/SIGINT shutdown & direct two-way sync to Zoth Bot OS (:8190) & Chronicle Vault (:8161)
 """
@@ -32,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -255,9 +256,15 @@ class AutoBotEngine:
                     muse_limit=muse_limit,
                 )
 
-            # Cross-session recurrence & active multi-runtime handoff sets across top-level sessions
-            recurrence = Counter(
+            # Cross-session recurrence & active multi-runtime handoff sets (aligned with governor.canonical_group_slug)
+            all_slugs: set[str] = {
                 synthesizer.strict_slugify(s.dominant_entity)
+                for s in snapshots
+                if s.dominant_entity and not s.is_subagent
+            }
+            all_slugs.discard("")
+            recurrence = Counter(
+                governor.canonical_group_slug(s.dominant_entity, all_slugs)
                 for s in snapshots
                 if s.dominant_entity and s.dominant_share >= policy.min_dominant_share and not s.is_subagent
             )
@@ -265,7 +272,7 @@ class AutoBotEngine:
             entity_active_times: dict[str, list[tuple[bool, float, str]]] = {}
             for s in snapshots:
                 if s.dominant_entity and s.dominant_share >= policy.min_dominant_share and not s.is_subagent:
-                    slug = synthesizer.strict_slugify(s.dominant_entity)
+                    slug = governor.canonical_group_slug(s.dominant_entity, all_slugs)
                     if slug and s.runtime and s.runtime != "synthetic":
                         entity_active_times.setdefault(slug, []).append((s.is_active, s.last_activity_at, s.runtime))
             for slug, entries in entity_active_times.items():
@@ -288,7 +295,7 @@ class AutoBotEngine:
             autonomous_events: list[dict[str, Any]] = []
 
             for snap in snapshots:
-                dom_slug = synthesizer.strict_slugify(snap.dominant_entity) if snap.dominant_entity else ""
+                dom_slug = governor.canonical_group_slug(snap.dominant_entity, all_slugs) if snap.dominant_entity else ""
                 rec_count = max(1, recurrence.get(dom_slug, 1)) if dom_slug else 1
                 cross_rts = sorted(entity_runtimes.get(dom_slug, set())) if dom_slug else None
                 verdict = governor.evaluate_session(
@@ -610,7 +617,7 @@ class AutoBotEngine:
         state = bridge.load_state()
         pol = governor.GovernorPolicy.from_dict(state.get("policy"))
         rescue_pct = round(pol.pre_compaction_fill * 100.0, 1)
-        handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share)
+        handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share, policy=pol)
         rt_filter = (runtime or "all").strip().lower()
         cap = max(1, min(100, int(limit or 24)))
 
@@ -831,10 +838,19 @@ class AutoBotEngine:
             return list(self._verdicts)
 
     def get_snapshot(self, session_id: str, *, persist_state: bool = False) -> context_monitor.SessionSnapshot | None:
-        if not self._snapshots_by_id:
-            self.scan_and_evaluate(allow_autonomous=False, persist_state=persist_state)
+        _, snap = self.get_session_and_snapshot(session_id, persist_state=persist_state)
+        return snap
+
+    def get_session_and_snapshot(
+        self,
+        session_id: str,
+        *,
+        persist_state: bool = False,
+    ) -> tuple[dict[str, Any] | None, context_monitor.SessionSnapshot | None]:
+        """Atomically fetch (verdict, snapshot) from the same scan generation with 8s staleness check."""
+        self.get_sessions(force_refresh=False, persist_state=persist_state)
         with self._lock:
-            return self._snapshots_by_id.get(session_id)
+            return self._verdicts_by_id.get(session_id), self._snapshots_by_id.get(session_id)
 
     def get_session(self, session_id: str, *, persist_state: bool = True) -> dict[str, Any] | None:
         self.get_sessions(force_refresh=False, persist_state=persist_state)
@@ -852,7 +868,7 @@ class AutoBotEngine:
         active_count = sum(1 for v in verdicts if v.get("is_active"))
         subagent_count = sum(1 for v in verdicts if v.get("is_subagent"))
         rescue_count = sum(1 for v in verdicts if v.get("pre_compaction_rescue"))
-        handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share)
+        handoffs = governor.compute_cross_agent_handoffs(verdicts, min_dominant_share=pol.min_dominant_share, policy=pol)
         handoffs, vault_online = bridge.enrich_handoffs_with_vault(handoffs, force=False)
         hygiene = lifecycle.audit_fleet_hygiene(bots_info["bots"])
         primaries = [v for v in verdicts if not v.get("is_subagent")]
@@ -1254,7 +1270,7 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 state = bridge.load_state()
                 pol = governor.GovernorPolicy.from_dict(state.get("policy"))
                 sessions = ENGINE.get_sessions(force_refresh=refresh)
-                handoffs = governor.compute_cross_agent_handoffs(sessions, min_dominant_share=pol.min_dominant_share)
+                handoffs = governor.compute_cross_agent_handoffs(sessions, min_dominant_share=pol.min_dominant_share, policy=pol)
                 handoffs, vault_online = bridge.enrich_handoffs_with_vault(handoffs, force=refresh)
                 self._send_json(
                     {
@@ -1312,6 +1328,42 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             if path == "/api/fleet/audit":
                 bots = bridge.get_unified_bots()["bots"]
                 self._send_json(lifecycle.audit_fleet_hygiene(bots), head_only=head_only)
+                return
+
+            if path.startswith("/api/handoff-brief/"):
+                sid = urllib.parse.unquote(path[len("/api/handoff-brief/"):])
+                fmt = (qs.get("format", ["json"])[0] or "json").strip().lower()
+                include_vault = qs.get("vault", ["1"])[0] not in {"0", "false", "no"}
+                verdict, snap = ENGINE.get_session_and_snapshot(sid, persist_state=False)
+                if not verdict:
+                    self._send_json({"ok": False, "error": "session_not_found", "session_id": sid}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                vc = None
+                if include_vault:
+                    dom = str((verdict.get("focus") or {}).get("dominant_entity") or "").strip()
+                    slug = synthesizer.strict_slugify(dom) if dom else ""
+                    if dom:
+                        vc = bridge.fetch_vault_continuity(dom, project=slug, force=False)
+                pol = governor.GovernorPolicy.from_dict(bridge.load_state().get("policy"))
+                brief = synthesizer.build_handoff_brief(
+                    snap,
+                    verdict,
+                    vault_continuity=vc,
+                    rescue_threshold_pct=round(pol.pre_compaction_fill * 100.0, 1),
+                )
+                if fmt == "md":
+                    safe_fname = synthesizer.slugify(str(brief.get("entity_slug") or "session"))
+                    raw = brief["markdown"].encode("utf-8")
+                    self._send_headers(
+                        int(HTTPStatus.OK),
+                        "text/markdown; charset=utf-8",
+                        len(raw),
+                        extra={"Content-Disposition": f'attachment; filename="{safe_fname}-handoff-brief.md"'},
+                    )
+                    if not head_only:
+                        self.wfile.write(raw)
+                    return
+                self._send_json(brief, head_only=head_only)
                 return
 
             if path.startswith("/api/export/blueprint/"):
@@ -1426,14 +1478,13 @@ class AutoBotHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/replay/"):
                 sid = urllib.parse.unquote(path[len("/api/replay/"):])
-                snap = ENGINE.get_snapshot(sid, persist_state=False)
+                verdict, snap = ENGINE.get_session_and_snapshot(sid, persist_state=False)
                 if snap is None:
                     self._send_json({"ok": False, "error": "session_not_found", "session_id": sid}, HTTPStatus.NOT_FOUND, head_only=head_only)
                     return
                 state = bridge.load_state()
                 pol = governor.GovernorPolicy.from_dict(state.get("policy"))
                 existing_bots = bridge.get_unified_bots()["bots"]
-                verdict = ENGINE.get_session(sid, persist_state=False)
                 cross_rts = (verdict or {}).get("handoff", {}).get("runtimes")
                 rep = governor.replay_session_trajectory(
                     snap,
