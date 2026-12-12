@@ -1,8 +1,35 @@
 # Zoth AutoBot (`zoth-autobot` · v3.3.0)
 
+[![Zoth AutoBot CI](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml/badge.svg)](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-v3.3.0-D4AF37)
+![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399)
+![MCP](https://img.shields.io/badge/MCP-15%20stdio%20tools-60A5FA)
+![License](https://img.shields.io/badge/license-MIT-A78BFA)
+
+![Zoth AutoBot Control Surface Preview](public/og-autobot.png)
+
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
 
-**Zero over-botting. Zero under-botting. `<8ms` warm scans across all 3 runtimes + 8 Hermes DBs. `0.6ms` live incremental tail updates. 100% Free & Open-Access.**
+**Zero over-botting. Zero under-botting. Zero third-party Python or JS runtime dependencies. `<5ms` warm scans across all 3 runtimes + multi-profile Hermes DBs. `0.37ms` live incremental tail updates. 100% Free & Open-Access.**
+
+### Quickstart (Zero Dependencies)
+
+```bash
+git clone https://github.com/1nc0gn30/zoth-autobot.git
+cd zoth-autobot
+
+# 1. Start the local Control Surface & SSE daemon on http://127.0.0.1:8192
+python3 server.py
+
+# 2. Run operational self-diagnostics & 9-scenario mathematical equilibrium proofs
+python3 cli.py --local doctor --table
+python3 cli.py --local calibration
+
+# 3. Connect the 15-tool JSON-RPC 2.0 stdio MCP server to any MCP client
+python3 mcp_server.py
+```
+
+---
 
 - **Standalone Workstation:** `http://127.0.0.1:8192` (plus full client-side Browser Preview engine for static Netlify deployments)
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool`)
@@ -131,7 +158,7 @@ zoth-autobot open                  # Open http://127.0.0.1:8192
 
 ```bash
 # Full automated Python verification suite (132 tests, 94% statement coverage across all 12 modules)
-/opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer tests/
+pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer tests/
 
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
 python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py

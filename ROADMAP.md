@@ -50,5 +50,5 @@
 
 ---
 
-## Future Candidates (Post-Publish Backlog)
-- [ ] **GitHub Release & Tag (`v3.3.0`)**: Create `1nc0gn30/zoth-autobot` repository (once visibility—public vs. private—is confirmed), push `main`, and verify GitHub Actions CI green.
+## Release & Publishing
+- [x] **GitHub Public Release & Tag (`v3.3.0`)**: Published public `1nc0gn30/zoth-autobot` repository with MIT license, `CONTRIBUTING.md`, `SECURITY.md`, Python 3.11/3.12 + Node 22 CI workflow, `v3.3.0` tag, and GitHub Release.

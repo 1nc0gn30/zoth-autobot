@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """
 Zoth AutoBot v3.3.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
 

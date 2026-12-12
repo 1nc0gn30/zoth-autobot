@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """Comprehensive v2.4.0 regression, security, concurrency, Hermes SQLite, mock Bot OS & parser test suite."""
 
 from __future__ import annotations

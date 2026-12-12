@@ -3,26 +3,48 @@ name: Zoth AutoBot CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   python-tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Install test tooling
         run: python -m pip install --upgrade pytest pytest-cov flake8 bandit
-      - name: Byte-compile, static lint and Bandit security scan
+      - name: Byte-compile, static lint and strict Bandit security scan
         run: |
           python -m py_compile *.py tests/*.py
           flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
           bandit -ll *.py
       - name: Run Python test suite with coverage
         run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer --cov-report=term tests/
+      - name: Live daemon HTTP, CLI, Handoff Brief & 15-tool MCP smoke test
+        env:
+          ZOTH_AUTOBOT_TEST_MODE: "1"
+        run: |
+          python cli.py --local calibration | python -c "import json,sys; d=json.load(sys.stdin); assert d['passed']==9 and d['total']==9, d; print('CAL_OK 9/9')"
+          python server.py --host 127.0.0.1 --port 18192 &
+          SRV_PID=$!
+          trap "kill $SRV_PID 2>/dev/null || true" EXIT
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18192/health && break
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:18192/metrics | grep -q "zoth_autobot_sessions_total"
+          SID=$(curl -fsS http://127.0.0.1:18192/api/sessions | python -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['session_id'])")
+          curl -fsS "http://127.0.0.1:18192/api/handoff-brief/${SID}?format=md&vault=0" | grep -q "# Context Handoff Brief"
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | python mcp_server.py | python -c "import json,sys; d=json.loads(sys.stdin.readline()); assert len(d['result']['tools'])==15; print('MCP_OK 15 tools')"
 
   frontend-and-guardrails:
     runs-on: ubuntu-latest
@@ -51,7 +73,7 @@ jobs:
           assert "https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" in html
           assert "GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK" in html
           assert "filter: blur" not in Path("public/styles.css").read_text(encoding="utf-8").lower()
-          for req in ("public/robots.txt", "public/sitemap.xml", "public/og-autobot.png", "public/zoth-ui.css", "netlify.toml"):
+          for req in ("public/robots.txt", "public/sitemap.xml", "public/og-autobot.png", "public/zoth-ui.css", "netlify.toml", "LICENSE", "SECURITY.md", "CONTRIBUTING.md"):
               assert Path(req).is_file(), f"Missing required asset: {req}"
           print("GUARDRAILS_OK")
           PY

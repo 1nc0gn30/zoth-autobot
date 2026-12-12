@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """Adversarial Security, Parser Fuzzing, Symlink Confinement & Multi-Threaded Concurrency Suite."""
 
 from __future__ import annotations

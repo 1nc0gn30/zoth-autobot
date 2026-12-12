@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """
 Zoth AutoBot v3.3.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 

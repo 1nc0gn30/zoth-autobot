@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """Comprehensive v2.6.0 test suite: multi-profile Hermes, incremental JSONL edge cases,
 trajectory replay, tipping-curve sweep, HTTP/SSE/framing hardening, CLI/MCP parity,
 diagnostics, git enricher, lifecycle & policy invariants."""

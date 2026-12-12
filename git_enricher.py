@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """
 Zoth AutoBot v2.4.0 — Fast TTL-Cached, Workspace-Confined Git & Project Manifest Enricher.
 

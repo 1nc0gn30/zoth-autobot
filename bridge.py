@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """
 Zoth AutoBot v2.4.0 — Persistent Governor State, Decision Ledger,
 Zoth Bot OS (:8190) & Chronicle Vault (:8161) Bridge.

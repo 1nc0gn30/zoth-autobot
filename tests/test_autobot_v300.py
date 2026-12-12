@@ -1,4 +1,4 @@
-#!/opt/zothos-ai-env/bin/python3
+#!/usr/bin/env python3
 """v3.0.0 Verification Suite: CWE-22 CLI URL scheme guard, /api/analytics, /api/alerts/clear,
 CLI table/analytics parity, and deep branch coverage across cli, server, bridge & governor."""
 
