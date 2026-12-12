@@ -232,22 +232,27 @@ _XML_META_RE = re.compile(
 )
 _XML_TAG_RE = re.compile(r"</?(?:USER_REQUEST|ADDITIONAL_METADATA|CONTEXT_SUMMARY|SYSTEM_MESSAGE|USER_SETTINGS_CHANGE)>", re.I)
 
-# Fingerprint & directory caches (cuts warm scan latency >30x across 1,000+ brain dirs)
+# Fingerprint, incremental tail & directory caches (cuts warm scan latency >60x and live-append parse >50x)
 _CACHE_LOCK = threading.RLock()
 _TRANSCRIPT_CACHE: dict[str, tuple[tuple[int, int, int], "SessionSnapshot"]] = {}
+_AGY_INCR_CACHE: dict[str, dict[str, Any]] = {}
 _AGY_DIR_INDEX: dict[str, dict[str, Any]] = {}
 _MUSE_SESSION_CACHE: dict[str, tuple[tuple[Any, ...], "SessionSnapshot"]] = {}
+_MUSE_INCR_CACHE: dict[str, dict[str, Any]] = {}
 _MUSE_TUI_CACHE: dict[str, Any] = {"path": "", "sig": None, "prompts": {}, "projects": {}}
 _HOME_PROJECT_CACHE: dict[str, tuple[float, bool]] = {}
 _HERMES_CACHE: dict[tuple[str, int, float], dict[str, Any]] = {}
 AGY_FULL_SWEEP_INTERVAL_SEC = 60.0
 HOME_PROJECT_CACHE_MAX = 512
 HERMES_CACHE_MAX = 16
+INCR_CACHE_MAX = 64
+INCR_MAX_DELTA_BYTES = 512_000
 MUSE_TUI_MAX_BYTES = 4 * 1024 * 1024
 
 _MONITOR_METRICS: dict[str, Any] = {
     "cache_hits": 0,
     "cache_misses": 0,
+    "incremental_hits": 0,
     "last_scan_ms": 0.0,
     "total_scans": 0,
 }
@@ -269,15 +274,18 @@ def get_monitor_metrics() -> dict[str, Any]:
     with _CACHE_LOCK:
         hits = int(_MONITOR_METRICS["cache_hits"])
         misses = int(_MONITOR_METRICS["cache_misses"])
+        incr = int(_MONITOR_METRICS["incremental_hits"])
         total = hits + misses
         return {
             "cache_hits": hits,
             "cache_misses": misses,
+            "incremental_hits": incr,
             "cache_hit_ratio": round(hits / max(1, total), 3) if total else 0.0,
             "last_scan_ms": round(float(_MONITOR_METRICS["last_scan_ms"]), 2),
             "total_scans": int(_MONITOR_METRICS["total_scans"]),
             "cached_transcripts": len(_TRANSCRIPT_CACHE),
             "cached_muse_sessions": len(_MUSE_SESSION_CACHE),
+            "incremental_sessions": len(_AGY_INCR_CACHE) + len(_MUSE_INCR_CACHE),
             "muse_tui_cached": _MUSE_TUI_CACHE["sig"] is not None,
         }
 
@@ -285,8 +293,10 @@ def get_monitor_metrics() -> dict[str, Any]:
 def clear_monitor_caches() -> None:
     with _CACHE_LOCK:
         _TRANSCRIPT_CACHE.clear()
+        _AGY_INCR_CACHE.clear()
         _AGY_DIR_INDEX.clear()
         _MUSE_SESSION_CACHE.clear()
+        _MUSE_INCR_CACHE.clear()
         _MUSE_TUI_CACHE["path"] = ""
         _MUSE_TUI_CACHE["sig"] = None
         _MUSE_TUI_CACHE["prompts"] = {}
@@ -295,6 +305,7 @@ def clear_monitor_caches() -> None:
         _HERMES_CACHE.clear()
         _MONITOR_METRICS["cache_hits"] = 0
         _MONITOR_METRICS["cache_misses"] = 0
+        _MONITOR_METRICS["incremental_hits"] = 0
         _MONITOR_METRICS["last_scan_ms"] = 0.0
         _MONITOR_METRICS["total_scans"] = 0
 
@@ -559,251 +570,343 @@ def _anchor_workspace_hint(
         return
 
 
+class _SignalAccumulator:
+    """Incremental single-pass signal extractor supporting both full and append-only JSONL tail updates."""
+
+    def __init__(
+        self,
+        *,
+        workspace_root: Path = WORKSPACE_ROOT,
+        anchored_workspaces: list[str] | None = None,
+    ) -> None:
+        self.workspace_root = workspace_root
+        self.repo_re = _repo_path_re(workspace_root)
+        self.ws_root_hint = workspace_root.name or "NullAITech"
+        self.ws_root_str = str(workspace_root)
+        self.home_dir_str = str(Path.home())
+
+        self.raw_entity_counts: Counter[str] = Counter()
+        self.entity_types: dict[str, str] = {}
+        self.entity_paths: dict[str, str] = {}
+        self.domains: Counter[str] = Counter()
+        self.extensions: Counter[str] = Counter()
+        self.files: Counter[str] = Counter()
+        self.ports: Counter[str] = Counter()
+        self.verified_cmds: list[str] = []
+        self.pitfalls: list[str] = []
+        self.user_prompts: list[str] = []
+        self.stack_counts: Counter[str] = Counter()
+
+        self.mutation_count = 0
+        self.read_count = 0
+        self.error_count = 0
+        self.explicit_bot_request = False
+        self.summary_compactions = 0
+        self._anchored_set: set[str] = set()
+
+        for ws in (anchored_workspaces or []):
+            self.anchor_workspace(ws)
+
+    def anchor_workspace(self, ws: str, *, weight: int = 4) -> None:
+        clean = (ws or "").strip()
+        if not clean or clean in self._anchored_set:
+            return
+        self._anchored_set.add(clean)
+        _anchor_workspace_hint(clean, self.raw_entity_counts, self.entity_types, self.entity_paths, weight=weight)
+
+    def ingest(self, texts: list[tuple[str, str, str]]) -> None:
+        repo_re = self.repo_re
+        ws_root_hint = self.ws_root_hint
+        ws_root_str = self.ws_root_str
+        home_dir_str = self.home_dir_str
+
+        for role, kind, raw_text in texts:
+            text = (raw_text or "").strip()
+            if not text:
+                continue
+            weight = 3 if role == "user" else 1
+            is_file_read_dump = role == "tool" and ("Showing lines " in text[:80] or "Showing binary file" in text[:80])
+
+            if "<CONTEXT_SUMMARY>" in text:
+                self.summary_compactions += 1
+
+            if role == "user":
+                clean_prompt = _clean_user_text(text)
+                if clean_prompt and not text.lstrip().startswith("<SYSTEM_MESSAGE>"):
+                    self.user_prompts.append(clean_prompt[:320])
+                    if len(self.user_prompts) > 24:
+                        self.user_prompts = self.user_prompts[-12:]
+                if _EXPLICIT_BOT_ASK_RE.search(clean_prompt or text[:4000]):
+                    self.explicit_bot_request = True
+
+            # Only count real tool executions as mutations/reads/errors (never user prose or source file dumps)
+            if role == "tool" and not is_file_read_dump:
+                tool_slice = text if len(text) <= 8000 else (text[:5000] + "\n" + text[-3000:])
+                tool_low = tool_slice.lower()
+                if any(marker in tool_slice for marker in _MUTATION_MARKERS):
+                    self.mutation_count += 1
+                elif "Command exited with code 0" in tool_slice:
+                    self.read_count += 1
+                if _ERROR_LINE_RE.search(tool_low):
+                    self.error_count += 1
+                    for line in tool_slice.splitlines():
+                        if _ERROR_LINE_RE.search(line.lower()):
+                            clean_err = " ".join(line.strip().split())[:180]
+                            if clean_err and clean_err not in self.pitfalls and len(self.pitfalls) < 8:
+                                self.pitfalls.append(clean_err)
+                            break
+                if "Command exited with code 0" in tool_slice or "BUILD SUCCESSFUL" in tool_slice or "passed in" in tool_slice:
+                    for m in _VERIFY_CMD_RE.finditer(tool_slice):
+                        cmd = " ".join(m.group(0).strip().split())[:120]
+                        if cmd and cmd not in self.verified_cmds and len(self.verified_cmds) < 8:
+                            self.verified_cmds.append(cmd)
+            elif is_file_read_dump:
+                self.read_count += 1
+                header_slice = text[:1500]
+                if ws_root_hint in header_slice:
+                    for m in repo_re.finditer(header_slice):
+                        ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
+                        if not ent:
+                            continue
+                        self.raw_entity_counts[ent] += weight
+                        self.entity_types[ent] = "repo"
+                        self.entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
+                        if m.group(2):
+                            clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                            if clean_sub:
+                                self.files[f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"] += 1
+                continue
+
+            scan_text = text if len(text) <= _SIGNAL_SCAN_CHAR_CAP else (text[:9000] + "\n" + text[-3000:])
+            low = scan_text.lower()
+            is_mut_tool = role == "tool" and any(mk in scan_text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file"))
+
+            if ws_root_hint in scan_text:
+                for m in repo_re.finditer(scan_text):
+                    ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
+                    if not ent:
+                        continue
+                    ev_w = weight + (2 if is_mut_tool else 0)
+                    self.raw_entity_counts[ent] += ev_w
+                    self.entity_types[ent] = "repo"
+                    self.entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
+                    if m.group(2):
+                        clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                        if clean_sub:
+                            self.files[f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"] += 1
+
+            if "~/" in scan_text or "/home/" in scan_text:
+                for m in _HOME_PROJECT_RE.finditer(scan_text):
+                    top = (m.group(1) or "").strip().rstrip(".,;:)")
+                    low_top = top.lower()
+                    if not top or low_top in _HOME_NON_PROJECTS or low_top in _GENERIC_DIRS or top.startswith("."):
+                        continue
+                    cand_str = f"{home_dir_str}/{top}"
+                    if not _is_home_project_dir(Path(cand_str)):
+                        continue
+                    ev_w = weight + (2 if is_mut_tool else 0)
+                    self.raw_entity_counts[low_top] += ev_w
+                    self.entity_types[low_top] = "repo"
+                    self.entity_paths[low_top] = cand_str
+                    if m.group(2):
+                        clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                        if clean_sub:
+                            self.files[f"{top}/{clean_sub}"] += 1
+
+            if "." in low:
+                low_len = len(low)
+                for m in _DOMAIN_RE.finditer(low):
+                    start, end = m.start(1), m.end(1)
+                    if start > 0 and low[start - 1] in "._/-":
+                        continue
+                    if end < low_len and low[end] == "." and end + 1 < low_len and low[end + 1].isalpha():
+                        continue
+                    dom = m.group(1)
+                    if dom in _STOP_DOMAINS or dom.endswith(".ts.net"):
+                        continue
+                    line_start = low.rfind("\n", 0, start) + 1
+                    if _CODE_IMPORT_LINE_RE.match(low[line_start : start + 16]):
+                        continue
+                    parts = dom.split(".")
+                    if parts[0] in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
+                        continue
+                    self.domains[dom] += weight
+                    ent_key = parts[0]
+                    if ent_key not in self.raw_entity_counts:
+                        self.entity_types[ent_key] = "domain"
+                    self.raw_entity_counts[ent_key] += weight
+
+            if role == "user":
+                clean_u = _clean_user_text(scan_text)
+                for m in _NAMED_PROJECT_RE.finditer(clean_u):
+                    cand = " ".join(m.group(1).strip().split()).rstrip(".,;:?!")
+                    low_cand = cand.lower()
+                    first_word = low_cand.split(" ", 1)[0] if low_cand else ""
+                    if (
+                        2 <= len(cand) <= 36
+                        and first_word not in _NAMED_GERUND_STOP
+                        and low_cand not in {"new repo", "a bot", "dedicated bot"}
+                    ):
+                        slug = re.sub(r"[^a-z0-9]+", "-", low_cand).strip("-")
+                        if slug and len(slug) >= 3:
+                            self.raw_entity_counts[slug] += 4
+                            self.entity_types.setdefault(slug, "named")
+
+            if "." in scan_text:
+                for m in _FILE_EXT_RE.finditer(scan_text):
+                    self.extensions[m.group(1).lower()] += 1
+            if "127.0.0.1:" in low or "localhost:" in low or "0.0.0.0:" in low or "[::1]:" in low or "port " in low:
+                for m in _PORT_RE.finditer(low):
+                    self.ports[m.group(1)] += 1
+
+            tokens = set(_SIMPLE_TOKEN_RE.findall(low))
+            for kw in (tokens & _ALL_SINGLE_STACK_KWS):
+                for arch_key in _SINGLE_KW_TO_ARCHS[kw]:
+                    self.stack_counts[arch_key] += 1
+            for arch_key, phrase, pat in _PHRASE_KW_PATTERNS:
+                if phrase in low and pat.search(low):
+                    self.stack_counts[arch_key] += 1
+
+    def finalize(self) -> dict[str, Any]:
+        present_stems = {_SIBLING_SUFFIX_RE.sub("", k) for k in self.raw_entity_counts.keys()} | set(self.raw_entity_counts.keys())
+        clustered_counts: Counter[str] = Counter()
+        family_map: dict[str, list[str]] = {}
+        clustered_types: dict[str, str] = {}
+        clustered_paths: dict[str, str] = {}
+
+        for raw_ent, cnt in self.raw_entity_counts.items():
+            canon = canonicalize_entity_family(raw_ent, present_stems)
+            clustered_counts[canon] += cnt
+            family_map.setdefault(canon, [])
+            if raw_ent not in family_map[canon]:
+                family_map[canon].append(raw_ent)
+            if self.entity_types.get(raw_ent) == "repo" or canon not in clustered_types:
+                clustered_types[canon] = self.entity_types.get(raw_ent, "named")
+            if raw_ent in self.entity_paths and (canon not in clustered_paths or raw_ent == canon):
+                clustered_paths[canon] = self.entity_paths[raw_ent]
+
+        total_ent_weight = sum(clustered_counts.values())
+        dominant_entity = ""
+        dominant_share = 0.0
+        dominant_type = ""
+        workspace_path = ""
+        family_members: list[str] = []
+
+        if clustered_counts:
+            dominant_entity, top_w = clustered_counts.most_common(1)[0]
+            dominant_share = round(top_w / max(1, total_ent_weight), 4)
+            dominant_type = clustered_types.get(dominant_entity, "named")
+            workspace_path = clustered_paths.get(dominant_entity, "")
+            family_members = sorted(family_map.get(dominant_entity, [dominant_entity]))
+            if not workspace_path:
+                for cand_name in (dominant_entity, *family_members):
+                    cand_dir = self.workspace_root / cand_name
+                    if cand_dir.is_dir():
+                        workspace_path = str(cand_dir)
+                        dominant_type = "repo"
+                        break
+
+        top_domain = self.domains.most_common(1)[0][0] if self.domains else ""
+        return {
+            "entity_counts": dict(clustered_counts.most_common(10)),
+            "dominant_entity": dominant_entity,
+            "dominant_entity_type": dominant_type,
+            "dominant_share": dominant_share,
+            "family_members": family_members,
+            "workspace_path": workspace_path,
+            "domain": top_domain,
+            "ports": [p for p, _ in self.ports.most_common(5)],
+            "extensions": dict(self.extensions.most_common(12)),
+            "key_files": [f for f, _ in self.files.most_common(10)],
+            "verified_commands": list(self.verified_cmds),
+            "pitfalls": list(self.pitfalls),
+            "user_prompts": list(self.user_prompts[-6:]),
+            "stack_signals": dict(self.stack_counts),
+            "mutation_count": self.mutation_count,
+            "read_count": self.read_count,
+            "error_count": self.error_count,
+            "explicit_bot_request": self.explicit_bot_request,
+            "summary_compactions": self.summary_compactions,
+        }
+
+
 def _extract_signals_from_texts(
     texts: list[tuple[str, str, str]],
     *,
     workspace_root: Path = WORKSPACE_ROOT,
     anchored_workspaces: list[str] | None = None,
 ) -> dict[str, Any]:
-    raw_entity_counts: Counter[str] = Counter()
-    entity_types: dict[str, str] = {}
-    entity_paths: dict[str, str] = {}
-    domains: Counter[str] = Counter()
-    extensions: Counter[str] = Counter()
-    files: Counter[str] = Counter()
-    ports: Counter[str] = Counter()
-    verified_cmds: list[str] = []
-    pitfalls: list[str] = []
-    user_prompts: list[str] = []
-    stack_counts: Counter[str] = Counter()
+    acc = _SignalAccumulator(workspace_root=workspace_root, anchored_workspaces=anchored_workspaces)
+    acc.ingest(texts)
+    return acc.finalize()
 
-    mutation_count = 0
-    read_count = 0
-    error_count = 0
-    explicit_bot_request = False
-    summary_compactions = 0
 
-    repo_re = _repo_path_re(workspace_root)
-    ws_root_hint = workspace_root.name or "NullAITech"
-    ws_root_str = str(workspace_root)
-    home_dir_str = str(Path.home())
+def _read_file_head_and_tail_nl(path: Path, size: int) -> tuple[bytes, bool]:
+    """Read first 256 bytes as append-identity signature + whether file ends with newline."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(256)
+            if size <= 0:
+                return head, False
+            fh.seek(max(0, size - 1))
+            ends_nl = fh.read(1) == b"\n"
+            return head, ends_nl
+    except OSError:
+        return b"", False
 
-    for ws in (anchored_workspaces or []):
-        _anchor_workspace_hint(ws, raw_entity_counts, entity_types, entity_paths, weight=4)
 
-    for role, kind, raw_text in texts:
-        text = (raw_text or "").strip()
-        if not text:
+def _read_appended_jsonl(
+    path: Path,
+    offset: int,
+    *,
+    muse_filter: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """Read only newly appended JSONL lines starting at byte offset without losing partial writes."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(offset)
+            chunk = fh.read(INCR_MAX_DELTA_BYTES + 1)
+    except OSError:
+        return [], offset
+    if not chunk or len(chunk) > INCR_MAX_DELTA_BYTES:
+        return [], -1  # Signal fallback to full re-parse
+
+    last_nl = chunk.rfind(b"\n")
+    if last_nl != -1:
+        complete_bytes = chunk[: last_nl + 1]
+        new_offset = offset + last_nl + 1
+    else:
+        # Handle single trailing JSON line without newline if complete
+        stripped = chunk.strip()
+        if not stripped:
+            return [], offset
+        try:
+            obj = json.loads(stripped.decode("utf-8", errors="replace"))
+            if isinstance(obj, dict):
+                return ([obj], offset + len(chunk))
+        except Exception:
+            pass
+        return [], offset
+
+    parsed: list[dict[str, Any]] = []
+    for raw_ln in complete_bytes.decode("utf-8", errors="replace").splitlines():
+        s = raw_ln.lstrip()
+        if not s or s[0] != "{":
             continue
-        weight = 3 if role == "user" else 1
-        is_file_read_dump = role == "tool" and ("Showing lines " in text[:80] or "Showing binary file" in text[:80])
-
-        if "<CONTEXT_SUMMARY>" in text:
-            summary_compactions += 1
-
-        if role == "user":
-            clean_prompt = _clean_user_text(text)
-            if clean_prompt and not text.lstrip().startswith("<SYSTEM_MESSAGE>"):
-                user_prompts.append(clean_prompt[:320])
-            if _EXPLICIT_BOT_ASK_RE.search(clean_prompt or text[:4000]):
-                explicit_bot_request = True
-
-        # Only count real tool executions as mutations/reads/errors (never user prose or source file dumps)
-        if role == "tool" and not is_file_read_dump:
-            tool_slice = text if len(text) <= 8000 else (text[:5000] + "\n" + text[-3000:])
-            tool_low = tool_slice.lower()
-            if any(marker in tool_slice for marker in _MUTATION_MARKERS):
-                mutation_count += 1
-            elif "Command exited with code 0" in tool_slice:
-                read_count += 1
-            if _ERROR_LINE_RE.search(tool_low):
-                error_count += 1
-                for line in tool_slice.splitlines():
-                    if _ERROR_LINE_RE.search(line.lower()):
-                        clean_err = " ".join(line.strip().split())[:180]
-                        if clean_err and clean_err not in pitfalls and len(pitfalls) < 8:
-                            pitfalls.append(clean_err)
-                        break
-            if "Command exited with code 0" in tool_slice or "BUILD SUCCESSFUL" in tool_slice or "passed in" in tool_slice:
-                for m in _VERIFY_CMD_RE.finditer(tool_slice):
-                    cmd = " ".join(m.group(0).strip().split())[:120]
-                    if cmd and cmd not in verified_cmds and len(verified_cmds) < 8:
-                        verified_cmds.append(cmd)
-        elif is_file_read_dump:
-            read_count += 1
-            # Raw read_file source dumps should not pollute stack/domain signals or burn regex CPU
-            header_slice = text[:1500]
-            if ws_root_hint in header_slice:
-                for m in repo_re.finditer(header_slice):
-                    ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
-                    if not ent:
-                        continue
-                    raw_entity_counts[ent] += weight
-                    entity_types[ent] = "repo"
-                    entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
-                    if m.group(2):
-                        clean_sub = m.group(2).strip("/").rstrip(".,;:)")
-                        if clean_sub:
-                            files[f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"] += 1
+        if muse_filter:
+            if '"reasoning_summary_delta"' in s:
+                continue
+            if '"encrypted_content"' in s and '"model_completed"' not in s:
+                continue
+            if not any(tok in s for tok in _MUSE_HIGH_SIGNAL_TOKENS):
+                continue
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                parsed.append(obj)
+        except Exception:
             continue
-
-        scan_text = text if len(text) <= _SIGNAL_SCAN_CHAR_CAP else (text[:9000] + "\n" + text[-3000:])
-        low = scan_text.lower()
-        is_mut_tool = role == "tool" and any(mk in scan_text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file"))
-
-        if ws_root_hint in scan_text:
-            for m in repo_re.finditer(scan_text):
-                ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
-                if not ent:
-                    continue
-                ev_w = weight + (2 if is_mut_tool else 0)
-                raw_entity_counts[ent] += ev_w
-                entity_types[ent] = "repo"
-                entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
-                if m.group(2):
-                    clean_sub = m.group(2).strip("/").rstrip(".,;:)")
-                    if clean_sub:
-                        rel_file = f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"
-                        files[rel_file] += 1
-
-        # Catch standalone home-directory project repos verified on disk
-        if "~/" in scan_text or "/home/" in scan_text:
-            for m in _HOME_PROJECT_RE.finditer(scan_text):
-                top = (m.group(1) or "").strip().rstrip(".,;:)")
-                low_top = top.lower()
-                if not top or low_top in _HOME_NON_PROJECTS or low_top in _GENERIC_DIRS or top.startswith("."):
-                    continue
-                cand_str = f"{home_dir_str}/{top}"
-                if not _is_home_project_dir(Path(cand_str)):
-                    continue
-                ev_w = weight + (2 if is_mut_tool else 0)
-                raw_entity_counts[low_top] += ev_w
-                entity_types[low_top] = "repo"
-                entity_paths[low_top] = cand_str
-                if m.group(2):
-                    clean_sub = m.group(2).strip("/").rstrip(".,;:)")
-                    if clean_sub:
-                        rel_file = f"{top}/{clean_sub}"
-                        files[rel_file] += 1
-
-        # Extract real domains in a single pass, skipping code import lines & language namespaces
-        if "." in low:
-            low_len = len(low)
-            for m in _DOMAIN_RE.finditer(low):
-                start, end = m.start(1), m.end(1)
-                if start > 0 and low[start - 1] in "._/-":
-                    continue
-                if end < low_len and low[end] == "." and end + 1 < low_len and low[end + 1].isalpha():
-                    continue
-                dom = m.group(1)
-                if dom in _STOP_DOMAINS or dom.endswith(".ts.net"):
-                    continue
-                line_start = low.rfind("\n", 0, start) + 1
-                if _CODE_IMPORT_LINE_RE.match(low[line_start : start + 16]):
-                    continue
-                parts = dom.split(".")
-                if parts[0] in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
-                    continue
-                domains[dom] += weight
-                ent_key = parts[0]
-                if ent_key not in raw_entity_counts:
-                    entity_types[ent_key] = "domain"
-                raw_entity_counts[ent_key] += weight
-
-        if role == "user":
-            clean_u = _clean_user_text(scan_text)
-            for m in _NAMED_PROJECT_RE.finditer(clean_u):
-                cand = " ".join(m.group(1).strip().split()).rstrip(".,;:?!")
-                low_cand = cand.lower()
-                first_word = low_cand.split(" ", 1)[0] if low_cand else ""
-                if (
-                    2 <= len(cand) <= 36
-                    and first_word not in _NAMED_GERUND_STOP
-                    and low_cand not in {"new repo", "a bot", "dedicated bot"}
-                ):
-                    slug = re.sub(r"[^a-z0-9]+", "-", low_cand).strip("-")
-                    if slug and len(slug) >= 3:
-                        raw_entity_counts[slug] += 4
-                        entity_types.setdefault(slug, "named")
-
-        if "." in scan_text:
-            for m in _FILE_EXT_RE.finditer(scan_text):
-                extensions[m.group(1).lower()] += 1
-        if "127.0.0.1:" in low or "localhost:" in low or "0.0.0.0:" in low or "[::1]:" in low or "port " in low:
-            for m in _PORT_RE.finditer(low):
-                ports[m.group(1)] += 1
-
-        # Single-pass O(N) stack keyword scoring via token set intersection + C-guarded phrases
-        tokens = set(_SIMPLE_TOKEN_RE.findall(low))
-        for kw in (tokens & _ALL_SINGLE_STACK_KWS):
-            for arch_key in _SINGLE_KW_TO_ARCHS[kw]:
-                stack_counts[arch_key] += 1
-        for arch_key, phrase, pat in _PHRASE_KW_PATTERNS:
-            if phrase in low and pat.search(low):
-                stack_counts[arch_key] += 1
-
-    # Project-family clustering: unify sibling repos (e.g. hatchvb + hatchvb-api + hatch-admin)
-    present_stems = {_SIBLING_SUFFIX_RE.sub("", k) for k in raw_entity_counts.keys()} | set(raw_entity_counts.keys())
-    clustered_counts: Counter[str] = Counter()
-    family_map: dict[str, list[str]] = {}
-    clustered_types: dict[str, str] = {}
-    clustered_paths: dict[str, str] = {}
-
-    for raw_ent, cnt in raw_entity_counts.items():
-        canon = canonicalize_entity_family(raw_ent, present_stems)
-        clustered_counts[canon] += cnt
-        family_map.setdefault(canon, [])
-        if raw_ent not in family_map[canon]:
-            family_map[canon].append(raw_ent)
-        if entity_types.get(raw_ent) == "repo" or canon not in clustered_types:
-            clustered_types[canon] = entity_types.get(raw_ent, "named")
-        if raw_ent in entity_paths and (canon not in clustered_paths or raw_ent == canon):
-            clustered_paths[canon] = entity_paths[raw_ent]
-
-    total_ent_weight = sum(clustered_counts.values())
-    dominant_entity = ""
-    dominant_share = 0.0
-    dominant_type = ""
-    workspace_path = ""
-    family_members: list[str] = []
-
-    if clustered_counts:
-        dominant_entity, top_w = clustered_counts.most_common(1)[0]
-        dominant_share = round(top_w / max(1, total_ent_weight), 4)
-        dominant_type = clustered_types.get(dominant_entity, "named")
-        workspace_path = clustered_paths.get(dominant_entity, "")
-        family_members = sorted(family_map.get(dominant_entity, [dominant_entity]))
-        if not workspace_path:
-            for cand_name in (dominant_entity, *family_members):
-                cand_dir = workspace_root / cand_name
-                if cand_dir.is_dir():
-                    workspace_path = str(cand_dir)
-                    dominant_type = "repo"
-                    break
-
-    top_domain = domains.most_common(1)[0][0] if domains else ""
-
-    return {
-        "entity_counts": dict(clustered_counts.most_common(10)),
-        "dominant_entity": dominant_entity,
-        "dominant_entity_type": dominant_type,
-        "dominant_share": dominant_share,
-        "family_members": family_members,
-        "workspace_path": workspace_path,
-        "domain": top_domain,
-        "ports": [p for p, _ in ports.most_common(5)],
-        "extensions": dict(extensions.most_common(12)),
-        "key_files": [f for f, _ in files.most_common(10)],
-        "verified_commands": verified_cmds,
-        "pitfalls": pitfalls,
-        "user_prompts": user_prompts[-6:],
-        "stack_signals": dict(stack_counts),
-        "mutation_count": mutation_count,
-        "read_count": read_count,
-        "error_count": error_count,
-        "explicit_bot_request": explicit_bot_request,
-        "summary_compactions": summary_compactions,
-    }
+    return parsed, new_offset
 
 
 def _read_jsonl_window(path: Path, max_lines: int = 240) -> list[dict[str, Any]]:
@@ -847,19 +950,105 @@ def _read_jsonl_window(path: Path, max_lines: int = 240) -> list[dict[str, Any]]
     return parsed
 
 
+def _ingest_agy_steps(
+    acc: dict[str, Any],
+    steps: list[dict[str, Any]],
+    *,
+    conv_id: str,
+    check_step0: bool,
+) -> None:
+    """Ingest AGY transcript step objects into an incremental accumulator."""
+    texts: list[tuple[str, str, str]] = []
+    for idx, step in enumerate(steps):
+        acc["step_count"] += 1
+        ts = _parse_iso_ts(step.get("created_at"))
+        if ts > 0:
+            if acc["started_at"] == 0.0 or ts < acc["started_at"]:
+                acc["started_at"] = ts
+            if ts > acc["last_ts"]:
+                acc["last_ts"] = ts
+
+        src = str(step.get("source") or "").upper()
+        stype = str(step.get("type") or "").upper()
+        if step.get("model"):
+            acc["model"] = str(step["model"])
+
+        content = str(step.get("content") or "")
+        thinking = str(step.get("thinking") or "")
+
+        if check_step0 and idx == 0 and src == "SYSTEM" and "sender=" in content:
+            sm = _SUBAGENT_SENDER_RE.search(content)
+            if sm and sm.group(1).lower() != conv_id.lower():
+                acc["is_subagent"] = True
+                acc["parent_session_id"] = f"agy:{sm.group(1)}"
+
+        if src == "USER" or stype in {"USER_INPUT", "USER_MESSAGE"}:
+            acc["turn_count"] += 1
+            if not acc["title"] and content.strip():
+                clean_t = _truncate_title(content, 84)
+                if clean_t:
+                    acc["title"] = clean_t
+            texts.append(("user", stype, content[:2500]))
+        elif stype == "PLANNER_RESPONSE":
+            in_tok = int(step.get("input_tokens") or 0)
+            cache_tok = int(step.get("cache_read_tokens") or 0)
+            out_tok = int(step.get("output_tokens") or 0)
+            ctx_tok = in_tok + cache_tok
+            raw_sidx = step.get("step_index")
+            step_num = int(raw_sidx) if raw_sidx is not None else len(acc["token_series"])
+            if ctx_tok > 0:
+                if acc["prev_ctx_tokens"] >= 40_000 and ctx_tok < int(acc["prev_ctx_tokens"] * 0.60):
+                    acc["compaction_count"] += 1
+                    acc["compaction_steps"].append(step_num)
+                acc["prev_ctx_tokens"] = ctx_tok
+                acc["current_ctx_tokens"] = ctx_tok
+                if ctx_tok > acc["peak_ctx_tokens"]:
+                    acc["peak_ctx_tokens"] = ctx_tok
+                acc["token_series"].append({
+                    "step": step_num,
+                    "tokens": ctx_tok,
+                    "output": out_tok,
+                    "ts": round(ts or acc["last_ts"], 1),
+                    "compacted": step_num in acc["compaction_steps"],
+                })
+                if len(acc["token_series"]) > 120:
+                    acc["token_series"] = _downsample_token_series(acc["token_series"], max_points=80)
+            if isinstance(step.get("tool_calls"), list):
+                acc["explicit_tool_calls"] += len(step["tool_calls"])
+                for tc in step["tool_calls"]:
+                    texts.append(("tool", "TOOL_CALL", json.dumps(tc, ensure_ascii=False)[:1200]))
+            if thinking:
+                texts.append(("model", "THINKING", thinking[:1200]))
+            if content:
+                texts.append(("model", "RESPONSE", content[:1800]))
+        elif src == "SYSTEM":
+            if "USER_REQUEST" in content:
+                acc["turn_count"] += 1
+            texts.append(("system", stype, content[:1000]))
+        else:
+            acc["tool_result_steps"] += 1
+            texts.append(("tool", stype, content[:1600]))
+
+    if texts:
+        acc["sig_acc"].ingest(texts)
+
+
 def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use_cache: bool = True) -> SessionSnapshot | None:
-    """Parse an Antigravity (AGY) transcript.jsonl using (mtime_ns, size, ino) caching."""
+    """Parse an Antigravity (AGY) transcript.jsonl using fingerprint + offset-based incremental tail caching."""
     if not transcript_path.is_file():
         return None
     now_ts = now if now is not None else time.time()
     try:
         st = transcript_path.stat()
         mtime = st.st_mtime
-        fp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        st_size = st.st_size
+        st_ino = st.st_ino
+        fp = (st.st_mtime_ns, st_size, st_ino)
     except Exception:
         return None
 
     cache_key = str(transcript_path)
+    prev_incr: dict[str, Any] | None = None
     if use_cache:
         with _CACHE_LOCK:
             cached = _TRANSCRIPT_CACHE.get(cache_key)
@@ -871,127 +1060,90 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
                 updated = dataclasses.replace(cached[1], is_active=active_now)
                 _TRANSCRIPT_CACHE[cache_key] = (fp, updated)
                 return updated
+            prev_incr = _AGY_INCR_CACHE.get(cache_key)
             _MONITOR_METRICS["cache_misses"] += 1
 
     conv_id = transcript_path.parent.parent.parent.name or transcript_path.parent.name or "unknown"
-    steps = _read_jsonl_window(transcript_path)
-    if not steps:
-        return None
+    head_sig, ends_nl = _read_file_head_and_tail_nl(transcript_path, st_size)
+    acc: dict[str, Any] | None = None
+    new_offset = st_size if ends_nl else 0
 
-    model = ""
-    started_at = 0.0
-    last_ts = mtime
-    turn_count = 0
-    explicit_tool_calls = 0
-    tool_result_steps = 0
-    current_ctx_tokens = 0
-    peak_ctx_tokens = 0
-    prev_ctx_tokens = 0
-    compaction_count = 0
-    compaction_steps: list[int] = []
-    token_series: list[dict[str, Any]] = []
-    texts: list[tuple[str, str, str]] = []
-    title = ""
-    is_subagent = False
-    parent_session_id = ""
+    # Fast offset-based incremental tail update for live growing append-only JSONL
+    if (
+        use_cache
+        and prev_incr is not None
+        and prev_incr["ino"] == st_ino
+        and prev_incr["offset"] > 0
+        and st_size > prev_incr["offset"]
+        and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
+        and head_sig
+        and head_sig == prev_incr["head_sig"]
+    ):
+        delta_steps, next_off = _read_appended_jsonl(transcript_path, prev_incr["offset"], muse_filter=False)
+        if next_off >= prev_incr["offset"]:
+            acc = prev_incr["state"]
+            acc["last_ts"] = max(acc["last_ts"], mtime)
+            if delta_steps:
+                _ingest_agy_steps(acc, delta_steps, conv_id=conv_id, check_step0=False)
+            new_offset = next_off
+            with _CACHE_LOCK:
+                _MONITOR_METRICS["incremental_hits"] += 1
 
-    for idx, step in enumerate(steps):
-        ts = _parse_iso_ts(step.get("created_at"))
-        if ts > 0:
-            if started_at == 0.0 or ts < started_at:
-                started_at = ts
-            if ts > last_ts:
-                last_ts = ts
+    if acc is None:
+        steps = _read_jsonl_window(transcript_path)
+        if not steps:
+            return None
+        acc = {
+            "model": "",
+            "started_at": 0.0,
+            "last_ts": mtime,
+            "turn_count": 0,
+            "step_count": 0,
+            "explicit_tool_calls": 0,
+            "tool_result_steps": 0,
+            "current_ctx_tokens": 0,
+            "peak_ctx_tokens": 0,
+            "prev_ctx_tokens": 0,
+            "compaction_count": 0,
+            "compaction_steps": [],
+            "token_series": [],
+            "title": "",
+            "is_subagent": False,
+            "parent_session_id": "",
+            "sig_acc": _SignalAccumulator(),
+        }
+        _ingest_agy_steps(acc, steps, conv_id=conv_id, check_step0=True)
 
-        src = str(step.get("source") or "").upper()
-        stype = str(step.get("type") or "").upper()
-        if step.get("model"):
-            model = str(step["model"])
-
-        content = str(step.get("content") or "")
-        thinking = str(step.get("thinking") or "")
-
-        # Detect subagent worker invocations (step 0 system message from parent conv UUID)
-        if idx == 0 and src == "SYSTEM" and "sender=" in content:
-            sm = _SUBAGENT_SENDER_RE.search(content)
-            if sm and sm.group(1).lower() != conv_id.lower():
-                is_subagent = True
-                parent_session_id = f"agy:{sm.group(1)}"
-
-        if src == "USER" or stype in {"USER_INPUT", "USER_MESSAGE"}:
-            turn_count += 1
-            if not title and content.strip():
-                clean_t = _truncate_title(content, 84)
-                if clean_t:
-                    title = clean_t
-            texts.append(("user", stype, content[:2500]))
-        elif stype == "PLANNER_RESPONSE":
-            in_tok = int(step.get("input_tokens") or 0)
-            cache_tok = int(step.get("cache_read_tokens") or 0)
-            out_tok = int(step.get("output_tokens") or 0)
-            ctx_tok = in_tok + cache_tok
-            raw_sidx = step.get("step_index")
-            step_num = int(raw_sidx) if raw_sidx is not None else len(token_series)
-            if ctx_tok > 0:
-                # Detect context compaction reset (>40% drop after >=40k tokens)
-                if prev_ctx_tokens >= 40_000 and ctx_tok < int(prev_ctx_tokens * 0.60):
-                    compaction_count += 1
-                    compaction_steps.append(step_num)
-                prev_ctx_tokens = ctx_tok
-                current_ctx_tokens = ctx_tok
-                if ctx_tok > peak_ctx_tokens:
-                    peak_ctx_tokens = ctx_tok
-                token_series.append({
-                    "step": step_num,
-                    "tokens": ctx_tok,
-                    "output": out_tok,
-                    "ts": round(ts or last_ts, 1),
-                    "compacted": step_num in compaction_steps,
-                })
-            if isinstance(step.get("tool_calls"), list):
-                explicit_tool_calls += len(step["tool_calls"])
-                for tc in step["tool_calls"]:
-                    texts.append(("tool", "TOOL_CALL", json.dumps(tc, ensure_ascii=False)[:1200]))
-            if thinking:
-                texts.append(("model", "THINKING", thinking[:1200]))
-            if content:
-                texts.append(("model", "RESPONSE", content[:1800]))
-        elif src == "SYSTEM":
-            if "USER_REQUEST" in content:
-                turn_count += 1
-            texts.append(("system", stype, content[:1000]))
-        else:
-            tool_result_steps += 1
-            texts.append(("tool", stype, content[:1600]))
-
-    if started_at == 0.0:
-        started_at = mtime
+    started_at = acc["started_at"] or mtime
+    last_ts = max(acc["last_ts"], mtime)
     duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
-    # Resolve fallback model BEFORE window lookup so default gemini-4 gets 1M/360k, not 200k/170k
-    model_final = model or "gemini-4-neon-high"
+    model_final = acc["model"] or "gemini-4-neon-high"
     raw_limit, compaction_ceiling = resolve_model_windows(model_final)
+    current_ctx_tokens = acc["current_ctx_tokens"]
+    peak_ctx_tokens = acc["peak_ctx_tokens"]
     context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
     raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
 
     token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
-        token_series,
-        compaction_steps,
+        acc["token_series"],
+        acc["compaction_steps"],
         compaction_ceiling,
         current_ctx_tokens,
         duration_min,
     )
 
-    signals = _extract_signals_from_texts(texts)
-    compaction_count = max(compaction_count, int(signals.get("summary_compactions") or 0))
+    signals = acc["sig_acc"].finalize()
+    compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
+    title = acc["title"]
     if not title:
         if signals["dominant_entity"]:
-            prefix = "AGY Subagent" if is_subagent else "AGY"
+            prefix = "AGY Subagent" if acc["is_subagent"] else "AGY"
             title = f"{prefix} · {signals['dominant_entity']}"
         else:
             title = f"AGY Session {conv_id[:8]}"
 
-    token_series = _downsample_token_series(token_series, max_points=28)
-    tool_call_count = explicit_tool_calls if explicit_tool_calls > 0 else tool_result_steps
+    token_series_out = _downsample_token_series(list(acc["token_series"]), max_points=28)
+    tool_call_count = acc["explicit_tool_calls"] if acc["explicit_tool_calls"] > 0 else acc["tool_result_steps"]
 
     snap = SessionSnapshot(
         session_id=f"agy:{conv_id}",
@@ -1002,8 +1154,8 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
         started_at=round(started_at, 1),
         last_activity_at=round(mtime, 1),
         duration_min=duration_min,
-        turn_count=max(turn_count, 1 if len(token_series) >= 1 else 0),
-        step_count=len(steps),
+        turn_count=max(acc["turn_count"], 1 if len(token_series_out) >= 1 else 0),
+        step_count=acc["step_count"],
         tool_call_count=tool_call_count,
         mutation_count=signals["mutation_count"],
         read_count=signals["read_count"],
@@ -1018,11 +1170,10 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
         token_velocity_per_min=token_vel,
         est_minutes_to_compaction=est_min_to_compact,
         est_turns_to_compaction=est_turns_to_compact,
-        # Decouple failure streaks from completed compactions
         compression_streaks=0,
         explicit_bot_request=signals["explicit_bot_request"],
-        is_subagent=is_subagent,
-        parent_session_id=parent_session_id,
+        is_subagent=acc["is_subagent"],
+        parent_session_id=acc["parent_session_id"],
         dominant_entity=signals["dominant_entity"],
         dominant_entity_type=signals["dominant_entity_type"],
         dominant_share=signals["dominant_share"],
@@ -1036,8 +1187,8 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
         verified_commands=signals["verified_commands"],
         pitfalls=signals["pitfalls"],
         user_prompts=signals["user_prompts"],
-        token_series=token_series,
-        compaction_steps=compaction_steps,
+        token_series=token_series_out,
+        compaction_steps=list(acc["compaction_steps"]),
         stack_signals=signals["stack_signals"],
         source_path=str(transcript_path),
     )
@@ -1045,6 +1196,18 @@ def parse_agy_transcript(transcript_path: Path, *, now: float | None = None, use
     if use_cache:
         with _CACHE_LOCK:
             _TRANSCRIPT_CACHE[cache_key] = (fp, snap)
+            if head_sig and new_offset > 0:
+                _AGY_INCR_CACHE[cache_key] = {
+                    "ino": st_ino,
+                    "offset": new_offset,
+                    "head_sig": head_sig,
+                    "ts": now_ts,
+                    "state": acc,
+                }
+                if len(_AGY_INCR_CACHE) > INCR_CACHE_MAX:
+                    oldest_i = sorted(_AGY_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
+                    for k, _ in oldest_i:
+                        _AGY_INCR_CACHE.pop(k, None)
             if len(_TRANSCRIPT_CACHE) > 96:
                 oldest = sorted(_TRANSCRIPT_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
                 for k, _ in oldest:
@@ -1660,6 +1823,208 @@ def _is_muse_slash_cmd(prompt: str) -> bool:
     return s.startswith("/") and len(s.split()) <= 2
 
 
+def _ingest_muse_events(acc: dict[str, Any], events: list[dict[str, Any]]) -> None:
+    """Ingest Meta Muse Code JSONL event objects into an incremental accumulator."""
+    texts: list[tuple[str, str, str]] = []
+    home_str = str(Path.home())
+    for idx, rec in enumerate(events):
+        acc["event_count"] += 1
+        ts = _parse_muse_ts(rec.get("recorded_at") or rec.get("timestamp") or rec.get("created_at"))
+        if ts > 0:
+            if acc["started_at"] == 0.0 or ts < acc["started_at"]:
+                acc["started_at"] = ts
+            if ts > acc["last_ts"]:
+                acc["last_ts"] = ts
+
+        ptype = str(rec.get("payload_type") or "")
+        payload = rec.get("payload")
+        if not isinstance(payload, dict):
+            continue
+
+        if ptype == "runtime.session.metadata":
+            md = payload.get("record") or {}
+            if isinstance(md, dict):
+                if md.get("model_id"):
+                    acc["model"] = str(md["model_id"])
+                ws = str(md.get("workspace_root") or "").strip()
+                if ws and ws != home_str:
+                    acc["workspace_hint"] = ws
+                    acc["sig_acc"].anchor_workspace(ws)
+                    texts.append(("tool", "WORKSPACE", ws))
+            continue
+
+        if ptype == "runtime.session.route_facts":
+            rf = payload.get("record") or {}
+            if isinstance(rf, dict):
+                cwd = str(rf.get("cwd") or "").strip()
+                if cwd and cwd != home_str:
+                    acc["workspace_hint"] = acc["workspace_hint"] or cwd
+                    acc["sig_acc"].anchor_workspace(cwd)
+                    texts.append(("tool", "CWD", cwd))
+            continue
+
+        if ptype == "run.model.configured":
+            rm = payload.get("record") or {}
+            if isinstance(rm, dict) and rm.get("model_id"):
+                acc["model"] = str(rm["model_id"])
+            continue
+
+        if ptype == "runtime.model_reconfigure.completed":
+            mr = payload.get("record") or {}
+            eff = mr.get("effective") if isinstance(mr, dict) else None
+            if isinstance(eff, dict) and eff.get("model_id"):
+                acc["model"] = str(eff["model_id"])
+            continue
+
+        if ptype == "runtime.user_intent.accepted":
+            acc["turn_count"] += 1
+            blocks = payload.get("refill_blocks") or []
+            for blk in blocks:
+                if isinstance(blk, dict) and blk.get("text"):
+                    ptxt = str(blk["text"]).strip()
+                    if ptxt and not _is_muse_slash_cmd(ptxt):
+                        acc["event_prompts"].append(ptxt)
+                        if len(acc["event_prompts"]) > 24:
+                            acc["event_prompts"] = acc["event_prompts"][:2] + acc["event_prompts"][-10:]
+                        texts.append(("user", "USER_INTENT", ptxt[:2400]))
+            continue
+
+        if ptype in {"subagent.control.child_session_bound", "subagent.control.spawn_accepted"}:
+            srec = payload.get("record") or {}
+            if isinstance(srec, dict):
+                cid = str(srec.get("child_session_id") or srec.get("subagent_id") or f"sub-{acc['event_count']}-{idx}")
+                acc["observed_subagents"].add(cid)
+            continue
+
+        ev = payload.get("event")
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("kind") or "")
+        kind_low = kind.lower()
+
+        if kind_low in {"compaction_completed", "context_compacted", "context_truncated"} or (
+            "compact" in kind_low and "started" not in kind_low and "tool" not in kind_low
+        ):
+            if not acc["pending_compaction_marker"]:
+                acc["compaction_count"] += 1
+                acc["pending_compaction_marker"] = True
+
+        if kind == "started" and ev.get("prompt"):
+            ptxt = str(ev["prompt"]).strip()
+            if ptxt.startswith("Workflow child completion protocol:"):
+                acc["is_subagent"] = True
+            elif ptxt and not _is_muse_slash_cmd(ptxt):
+                if not acc["event_prompts"] or acc["event_prompts"][-1] != ptxt:
+                    acc["turn_count"] += 1
+                    acc["event_prompts"].append(ptxt)
+                    texts.append(("user", "STARTED_PROMPT", ptxt[:2400]))
+
+        elif kind == "model_completed":
+            if ev.get("model"):
+                acc["model"] = str(ev["model"])
+            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+            in_tok = int(usage.get("input_tokens") or 0)
+            est_tok = int(ev.get("estimated_prompt_tokens") or 0)
+            cache_tok = int(usage.get("cache_read_tokens") or usage.get("cached_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
+            ctx_tok = max(in_tok, est_tok, cache_tok)
+            raw_seq = rec.get("sequence")
+            step_num = int(raw_seq) if raw_seq is not None else len(acc["token_series"]) + 1
+            if ctx_tok > 0:
+                compacted_here = False
+                if acc["pending_compaction_marker"]:
+                    compacted_here = True
+                    acc["compaction_steps"].append(step_num)
+                    acc["pending_compaction_marker"] = False
+                elif acc["prev_ctx_tokens"] >= 40_000 and ctx_tok < int(acc["prev_ctx_tokens"] * 0.60):
+                    acc["compaction_count"] += 1
+                    acc["compaction_steps"].append(step_num)
+                    compacted_here = True
+                acc["prev_ctx_tokens"] = ctx_tok
+                acc["current_ctx_tokens"] = ctx_tok
+                if ctx_tok > acc["peak_ctx_tokens"]:
+                    acc["peak_ctx_tokens"] = ctx_tok
+                acc["token_series"].append({
+                    "step": step_num,
+                    "tokens": ctx_tok,
+                    "output": out_tok,
+                    "ts": round(ts or acc["last_ts"], 1),
+                    "compacted": compacted_here,
+                })
+                if len(acc["token_series"]) > 120:
+                    acc["token_series"] = _downsample_token_series(acc["token_series"], max_points=80)
+
+        elif kind == "goal_usage_attribution":
+            raw_grec = ev.get("record")
+            grec: dict[str, Any] = raw_grec if isinstance(raw_grec, dict) else {}
+            raw_owner = grec.get("owner")
+            owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
+            owner_type = str(owner.get("owner_type") or "")
+            if owner_type == "workflow_child":
+                acc["is_subagent"] = True
+            if owner_type == "main_root" or (acc["is_subagent"] and owner_type == "workflow_child"):
+                raw_qty = grec.get("quantity")
+                qty: dict[str, Any] = raw_qty if isinstance(raw_qty, dict) else {}
+                q_in = int(qty.get("input_tokens") or 0)
+                if q_in > acc["fallback_ctx_tokens"]:
+                    acc["fallback_ctx_tokens"] = q_in
+
+        elif kind == "assistant_tool_calls_committed":
+            tcalls = ev.get("tool_calls") or []
+            if isinstance(tcalls, list):
+                acc["tool_call_count"] += len(tcalls)
+                for tc in tcalls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "tool")
+                    tname_low = tname.lower()
+                    targs = str(tc.get("args") or "")
+                    if any(mk in tname_low for mk in _MUSE_MUTATION_TOOLS):
+                        acc["muse_mutations"] += 1
+                    elif any(rk in tname_low for rk in ("read", "list", "glob", "grep", "search", "view", "find")):
+                        acc["muse_reads"] += 1
+                    elif any(mk in targs.lower() for mk in _MUSE_BUILD_MUTATION_ARGS):
+                        acc["muse_mutations"] += 1
+                    texts.append(("tool", "TOOL_CALL", f"{tname}: {targs}"[:1400]))
+
+        elif kind == "tool_result_batch_committed":
+            results = ev.get("results") or []
+            if isinstance(results, list):
+                for res in results:
+                    if not isinstance(res, dict):
+                        continue
+                    est_p = int(res.get("estimated_prompt_tokens") or 0)
+                    if est_p > acc["fallback_ctx_tokens"]:
+                        acc["fallback_ctx_tokens"] = est_p
+                    rtxt = str(res.get("text") or "").strip()
+                    if rtxt:
+                        texts.append(("tool", "TOOL_RESULT", rtxt[:1600]))
+
+        elif kind == "assistant_message_committed":
+            atxt = str(ev.get("text") or "").strip()
+            if atxt:
+                texts.append(("model", "RESPONSE", atxt[:1800]))
+
+        elif kind == "reasoning_summary_committed":
+            rtxt = str(ev.get("text") or "").strip()
+            if rtxt:
+                texts.append(("model", "THINKING", rtxt[:800]))
+
+        elif kind == "todo_snapshot_updated":
+            items = ev.get("items") or []
+            if isinstance(items, list):
+                todo_txt = " | ".join(str(it.get("text") or "") for it in items[:8] if isinstance(it, dict) and it.get("text"))
+                if todo_txt:
+                    texts.append(("model", "TODOS", todo_txt[:1000]))
+
+        elif kind == "failed" or str(ev.get("terminal") or "").lower() in {"failed", "error"}:
+            reason = str(ev.get("reason") or "Muse execution error").strip()
+            texts.append(("tool", "ERROR", f"ERROR: {reason}"[:600]))
+
+    if texts:
+        acc["sig_acc"].ingest(texts)
+
+
 def parse_muse_session(
     session_path: Path,
     *,
@@ -1671,7 +2036,7 @@ def parse_muse_session(
     is_subagent: bool = False,
     parent_session_id: str = "",
 ) -> SessionSnapshot | None:
-    """Parse a Meta Muse Code session.jsonl with content-hashed fingerprint caching."""
+    """Parse a Meta Muse Code session.jsonl with fingerprint + offset-based incremental tail caching."""
     if not session_path.is_file():
         return None
     now_ts = now if now is not None else time.time()
@@ -1705,7 +2070,9 @@ def parse_muse_session(
     prompts_list = list(tui_prompts or [])
     prompts_hash = hashlib.blake2b("\x00".join(prompts_list).encode("utf-8", errors="ignore"), digest_size=8).hexdigest() if prompts_list else ""
     cache_key = str(session_path)
+    meta_sig = (prompts_hash, is_subagent, parent_session_id, tui_project)
     fp = (mtime_ns, st_size, st_ino, prompts_hash, subagent_dir_count, is_subagent, parent_session_id, tui_project)
+    prev_incr: dict[str, Any] | None = None
     if use_cache:
         with _CACHE_LOCK:
             cached = _MUSE_SESSION_CACHE.get(cache_key)
@@ -1716,271 +2083,117 @@ def parse_muse_session(
                 updated = dataclasses.replace(cached[1], is_active=active_now)
                 _MUSE_SESSION_CACHE[cache_key] = (fp, updated)
                 return updated
+            prev_incr = _MUSE_INCR_CACHE.get(cache_key)
             _MONITOR_METRICS["cache_misses"] += 1
 
-    events = _read_muse_jsonl_window(session_path)
-    if not events and not prompts_list:
-        return None
+    head_sig, ends_nl = _read_file_head_and_tail_nl(session_path, st_size)
+    acc: dict[str, Any] | None = None
+    new_offset = st_size if ends_nl else 0
 
-    model = ""
-    workspace_hint = (tui_project or "").strip()
-    started_at = 0.0
-    last_ts = mtime
-    turn_count = 0
-    tool_call_count = 0
-    muse_mutations = 0
-    muse_reads = 0
-    current_ctx_tokens = 0
-    peak_ctx_tokens = 0
-    prev_ctx_tokens = 0
-    compaction_count = 0
-    compaction_steps: list[int] = []
-    pending_compaction_marker = False
-    token_series: list[dict[str, Any]] = []
-    fallback_ctx_tokens = 0
-    texts: list[tuple[str, str, str]] = []
-    observed_subagents: set[str] = set()
-    event_prompts: list[str] = []
+    if (
+        use_cache
+        and prev_incr is not None
+        and prev_incr["ino"] == st_ino
+        and prev_incr["meta_sig"] == meta_sig
+        and prev_incr["offset"] > 0
+        and st_size > prev_incr["offset"]
+        and (st_size - prev_incr["offset"]) <= INCR_MAX_DELTA_BYTES
+        and head_sig
+        and head_sig == prev_incr["head_sig"]
+    ):
+        delta_events, next_off = _read_appended_jsonl(session_path, prev_incr["offset"], muse_filter=True)
+        if next_off >= prev_incr["offset"]:
+            acc = prev_incr["state"]
+            acc["last_ts"] = max(acc["last_ts"], mtime)
+            if delta_events:
+                _ingest_muse_events(acc, delta_events)
+            new_offset = next_off
+            with _CACHE_LOCK:
+                _MONITOR_METRICS["incremental_hits"] += 1
 
-    for p_txt in prompts_list:
-        if p_txt and not _is_muse_slash_cmd(p_txt):
-            texts.append(("user", "TUI_PROMPT", p_txt[:2200]))
+    if acc is None:
+        events = _read_muse_jsonl_window(session_path)
+        if not events and not prompts_list:
+            return None
+        ws_init = (tui_project or "").strip()
+        anchored_init = [ws_init] if (ws_init and ws_init != str(Path.home())) else []
+        sig_acc = _SignalAccumulator(anchored_workspaces=anchored_init)
+        tui_texts = [("user", "TUI_PROMPT", p_txt[:2200]) for p_txt in prompts_list if p_txt and not _is_muse_slash_cmd(p_txt)]
+        if tui_texts:
+            sig_acc.ingest(tui_texts)
+        acc = {
+            "model": "",
+            "workspace_hint": ws_init,
+            "started_at": 0.0,
+            "last_ts": mtime,
+            "turn_count": 0,
+            "event_count": 0,
+            "tool_call_count": 0,
+            "muse_mutations": 0,
+            "muse_reads": 0,
+            "current_ctx_tokens": 0,
+            "peak_ctx_tokens": 0,
+            "prev_ctx_tokens": 0,
+            "compaction_count": 0,
+            "compaction_steps": [],
+            "pending_compaction_marker": False,
+            "token_series": [],
+            "fallback_ctx_tokens": 0,
+            "observed_subagents": set(),
+            "event_prompts": [],
+            "is_subagent": is_subagent,
+            "sig_acc": sig_acc,
+        }
+        _ingest_muse_events(acc, events)
 
-    for idx, rec in enumerate(events):
-        ts = _parse_muse_ts(rec.get("recorded_at") or rec.get("timestamp") or rec.get("created_at"))
-        if ts > 0:
-            if started_at == 0.0 or ts < started_at:
-                started_at = ts
-            if ts > last_ts:
-                last_ts = ts
+    current_ctx_tokens = acc["current_ctx_tokens"]
+    peak_ctx_tokens = acc["peak_ctx_tokens"]
+    raw_series = list(acc["token_series"])
+    if current_ctx_tokens == 0 and acc["fallback_ctx_tokens"] > 0:
+        current_ctx_tokens = acc["fallback_ctx_tokens"]
+        peak_ctx_tokens = max(peak_ctx_tokens, acc["fallback_ctx_tokens"])
+        raw_series.append({"step": 1, "tokens": acc["fallback_ctx_tokens"], "output": 0, "ts": round(acc["last_ts"], 1), "compacted": False})
 
-        ptype = str(rec.get("payload_type") or "")
-        payload = rec.get("payload")
-        if not isinstance(payload, dict):
-            continue
-
-        if ptype == "runtime.session.metadata":
-            md = payload.get("record") or {}
-            if isinstance(md, dict):
-                if md.get("model_id"):
-                    model = str(md["model_id"])
-                ws = str(md.get("workspace_root") or "").strip()
-                if ws and ws != str(Path.home()):
-                    workspace_hint = ws
-                    texts.append(("tool", "WORKSPACE", ws))
-            continue
-
-        if ptype == "runtime.session.route_facts":
-            rf = payload.get("record") or {}
-            if isinstance(rf, dict):
-                cwd = str(rf.get("cwd") or "").strip()
-                if cwd and cwd != str(Path.home()):
-                    workspace_hint = workspace_hint or cwd
-                    texts.append(("tool", "CWD", cwd))
-            continue
-
-        if ptype == "run.model.configured":
-            rm = payload.get("record") or {}
-            if isinstance(rm, dict) and rm.get("model_id"):
-                model = str(rm["model_id"])
-            continue
-
-        if ptype == "runtime.model_reconfigure.completed":
-            mr = payload.get("record") or {}
-            eff = mr.get("effective") if isinstance(mr, dict) else None
-            if isinstance(eff, dict) and eff.get("model_id"):
-                model = str(eff["model_id"])
-            continue
-
-        if ptype == "runtime.user_intent.accepted":
-            turn_count += 1
-            blocks = payload.get("refill_blocks") or []
-            for blk in blocks:
-                if isinstance(blk, dict) and blk.get("text"):
-                    ptxt = str(blk["text"]).strip()
-                    if ptxt and not _is_muse_slash_cmd(ptxt):
-                        event_prompts.append(ptxt)
-                        texts.append(("user", "USER_INTENT", ptxt[:2400]))
-            continue
-
-        if ptype in {"subagent.control.child_session_bound", "subagent.control.spawn_accepted"}:
-            srec = payload.get("record") or {}
-            if isinstance(srec, dict):
-                cid = str(srec.get("child_session_id") or srec.get("subagent_id") or f"sub-{idx}")
-                observed_subagents.add(cid)
-            continue
-
-        ev = payload.get("event")
-        if not isinstance(ev, dict):
-            continue
-        kind = str(ev.get("kind") or "")
-        kind_low = kind.lower()
-
-        # Count explicit context compaction completion once (avoid double-counting started+completed or tool truncation)
-        if kind_low in {"compaction_completed", "context_compacted", "context_truncated"} or (
-            "compact" in kind_low and "started" not in kind_low and "tool" not in kind_low
-        ):
-            if not pending_compaction_marker:
-                compaction_count += 1
-                pending_compaction_marker = True
-
-        if kind == "started" and ev.get("prompt"):
-            ptxt = str(ev["prompt"]).strip()
-            if ptxt.startswith("Workflow child completion protocol:"):
-                is_subagent = True
-            elif ptxt and not _is_muse_slash_cmd(ptxt):
-                if not event_prompts or event_prompts[-1] != ptxt:
-                    turn_count += 1
-                    event_prompts.append(ptxt)
-                    texts.append(("user", "STARTED_PROMPT", ptxt[:2400]))
-
-        elif kind == "model_completed":
-            if ev.get("model"):
-                model = str(ev["model"])
-            usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
-            # Muse reports cache_read_tokens as a subset of input_tokens (never additive)
-            in_tok = int(usage.get("input_tokens") or 0)
-            est_tok = int(ev.get("estimated_prompt_tokens") or 0)
-            cache_tok = int(usage.get("cache_read_tokens") or usage.get("cached_tokens") or 0)
-            out_tok = int(usage.get("output_tokens") or 0)
-            ctx_tok = max(in_tok, est_tok, cache_tok)
-            raw_seq = rec.get("sequence")
-            step_num = int(raw_seq) if raw_seq is not None else len(token_series) + 1
-            if ctx_tok > 0:
-                compacted_here = False
-                if pending_compaction_marker:
-                    compacted_here = True
-                    compaction_steps.append(step_num)
-                    pending_compaction_marker = False
-                elif prev_ctx_tokens >= 40_000 and ctx_tok < int(prev_ctx_tokens * 0.60):
-                    compaction_count += 1
-                    compaction_steps.append(step_num)
-                    compacted_here = True
-                prev_ctx_tokens = ctx_tok
-                current_ctx_tokens = ctx_tok
-                if ctx_tok > peak_ctx_tokens:
-                    peak_ctx_tokens = ctx_tok
-                token_series.append({
-                    "step": step_num,
-                    "tokens": ctx_tok,
-                    "output": out_tok,
-                    "ts": round(ts or last_ts, 1),
-                    "compacted": compacted_here,
-                })
-
-        elif kind == "goal_usage_attribution":
-            raw_grec = ev.get("record")
-            grec: dict[str, Any] = raw_grec if isinstance(raw_grec, dict) else {}
-            raw_owner = grec.get("owner")
-            owner: dict[str, Any] = raw_owner if isinstance(raw_owner, dict) else {}
-            owner_type = str(owner.get("owner_type") or "")
-            if owner_type == "workflow_child":
-                is_subagent = True
-            if owner_type == "main_root" or (is_subagent and owner_type == "workflow_child"):
-                raw_qty = grec.get("quantity")
-                qty: dict[str, Any] = raw_qty if isinstance(raw_qty, dict) else {}
-                q_in = int(qty.get("input_tokens") or 0)
-                if q_in > fallback_ctx_tokens:
-                    fallback_ctx_tokens = q_in
-
-        elif kind == "assistant_tool_calls_committed":
-            tcalls = ev.get("tool_calls") or []
-            if isinstance(tcalls, list):
-                tool_call_count += len(tcalls)
-                for tc in tcalls:
-                    if not isinstance(tc, dict):
-                        continue
-                    tname = str(tc.get("name") or "tool")
-                    tname_low = tname.lower()
-                    targs = str(tc.get("args") or "")
-                    if any(mk in tname_low for mk in _MUSE_MUTATION_TOOLS):
-                        muse_mutations += 1
-                    elif any(rk in tname_low for rk in ("read", "list", "glob", "grep", "search", "view", "find")):
-                        muse_reads += 1
-                    elif any(mk in targs.lower() for mk in _MUSE_BUILD_MUTATION_ARGS):
-                        muse_mutations += 1
-                    texts.append(("tool", "TOOL_CALL", f"{tname}: {targs}"[:1400]))
-
-        elif kind == "tool_result_batch_committed":
-            results = ev.get("results") or []
-            if isinstance(results, list):
-                for res in results:
-                    if not isinstance(res, dict):
-                        continue
-                    est_p = int(res.get("estimated_prompt_tokens") or 0)
-                    if est_p > fallback_ctx_tokens:
-                        fallback_ctx_tokens = est_p
-                    rtxt = str(res.get("text") or "").strip()
-                    if rtxt:
-                        texts.append(("tool", "TOOL_RESULT", rtxt[:1600]))
-
-        elif kind == "assistant_message_committed":
-            atxt = str(ev.get("text") or "").strip()
-            if atxt:
-                texts.append(("model", "RESPONSE", atxt[:1800]))
-
-        elif kind == "reasoning_summary_committed":
-            rtxt = str(ev.get("text") or "").strip()
-            if rtxt:
-                texts.append(("model", "THINKING", rtxt[:800]))
-
-        elif kind == "todo_snapshot_updated":
-            items = ev.get("items") or []
-            if isinstance(items, list):
-                todo_txt = " | ".join(str(it.get("text") or "") for it in items[:8] if isinstance(it, dict) and it.get("text"))
-                if todo_txt:
-                    texts.append(("model", "TODOS", todo_txt[:1000]))
-
-        elif kind == "failed" or str(ev.get("terminal") or "").lower() in {"failed", "error"}:
-            reason = str(ev.get("reason") or "Muse execution error").strip()
-            texts.append(("tool", "ERROR", f"ERROR: {reason}"[:600]))
-
-    if current_ctx_tokens == 0 and fallback_ctx_tokens > 0:
-        current_ctx_tokens = fallback_ctx_tokens
-        peak_ctx_tokens = max(peak_ctx_tokens, fallback_ctx_tokens)
-        token_series.append({"step": 1, "tokens": fallback_ctx_tokens, "output": 0, "ts": round(last_ts, 1), "compacted": False})
-
-    if started_at == 0.0:
-        started_at = mtime
+    started_at = acc["started_at"] or mtime
+    last_ts = max(acc["last_ts"], mtime)
     duration_min = max(0.25, round((max(last_ts, started_at) - started_at) / 60.0, 2))
-    model_final = model or "muse-spark-1.3"
+    model_final = acc["model"] or "muse-spark-1.3"
     raw_limit, compaction_ceiling = resolve_model_windows(model_final)
     context_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, compaction_ceiling)), 4)
     raw_fill_ratio = round(min(1.0, current_ctx_tokens / max(1, raw_limit)), 4)
 
     token_vel, est_min_to_compact, est_turns_to_compact = _compute_sliding_velocity(
-        token_series,
-        compaction_steps,
+        raw_series,
+        acc["compaction_steps"],
         compaction_ceiling,
         current_ctx_tokens,
         duration_min,
     )
 
-    anchored_ws = [workspace_hint] if (workspace_hint and workspace_hint != str(Path.home())) else []
-    signals = _extract_signals_from_texts(texts, anchored_workspaces=anchored_ws)
-    compaction_count = max(compaction_count, int(signals.get("summary_compactions") or 0))
-    total_subagents = max(subagent_dir_count, len(observed_subagents))
+    signals = acc["sig_acc"].finalize()
+    compaction_count = max(acc["compaction_count"], int(signals.get("summary_compactions") or 0))
+    total_subagents = max(subagent_dir_count, len(acc["observed_subagents"]))
+    eff_is_sub = bool(acc["is_subagent"])
 
-    meaningful_prompts = [p for p in [*event_prompts, *prompts_list] if p and not _is_muse_slash_cmd(p) and not p.startswith("[WAR ROOM")]
-    title = ""
+    meaningful_prompts = [p for p in [*acc["event_prompts"], *prompts_list] if p and not _is_muse_slash_cmd(p) and not p.startswith("[WAR ROOM")]
     if meaningful_prompts:
         title = _truncate_title(meaningful_prompts[0], 84)
     elif signals["dominant_entity"]:
-        prefix = "Muse Subagent" if is_subagent else "Muse"
+        prefix = "Muse Subagent" if eff_is_sub else "Muse"
         title = f"{prefix} · {signals['dominant_entity']}"
     else:
-        title = f"Muse {'Subagent ' if is_subagent else 'Session '}{sid[:8]}"
+        title = f"Muse {'Subagent ' if eff_is_sub else 'Session '}{sid[:8]}"
 
     effective_turn_count = max(
-        turn_count,
+        acc["turn_count"],
         len([p for p in prompts_list if p and not _is_muse_slash_cmd(p)]),
-        1 if token_series else 0,
+        1 if raw_series else 0,
     )
     effective_workspace = signals["workspace_path"]
-    if not effective_workspace and workspace_hint and workspace_hint != str(Path.home()):
-        effective_workspace = workspace_hint
+    if not effective_workspace and acc["workspace_hint"] and acc["workspace_hint"] != str(Path.home()):
+        effective_workspace = acc["workspace_hint"]
 
-    token_series = _downsample_token_series(token_series, max_points=28)
+    token_series_out = _downsample_token_series(raw_series, max_points=28)
 
     snap = SessionSnapshot(
         session_id=f"muse:{sid}",
@@ -1992,10 +2205,10 @@ def parse_muse_session(
         last_activity_at=round(mtime, 1),
         duration_min=duration_min,
         turn_count=effective_turn_count,
-        step_count=len(events),
-        tool_call_count=tool_call_count,
-        mutation_count=max(signals["mutation_count"], muse_mutations),
-        read_count=max(signals["read_count"], muse_reads),
+        step_count=acc["event_count"],
+        tool_call_count=acc["tool_call_count"],
+        mutation_count=max(signals["mutation_count"], acc["muse_mutations"]),
+        read_count=max(signals["read_count"], acc["muse_reads"]),
         error_count=signals["error_count"],
         current_context_tokens=current_ctx_tokens,
         peak_context_tokens=max(peak_ctx_tokens, current_ctx_tokens),
@@ -2009,7 +2222,7 @@ def parse_muse_session(
         est_turns_to_compaction=est_turns_to_compact,
         compression_streaks=0,
         explicit_bot_request=signals["explicit_bot_request"],
-        is_subagent=is_subagent,
+        is_subagent=eff_is_sub,
         parent_session_id=parent_session_id,
         subagent_count=total_subagents,
         dominant_entity=signals["dominant_entity"],
@@ -2025,8 +2238,8 @@ def parse_muse_session(
         verified_commands=signals["verified_commands"],
         pitfalls=signals["pitfalls"],
         user_prompts=signals["user_prompts"],
-        token_series=token_series,
-        compaction_steps=compaction_steps,
+        token_series=token_series_out,
+        compaction_steps=list(acc["compaction_steps"]),
         stack_signals=signals["stack_signals"],
         source_path=str(session_path),
     )
@@ -2034,6 +2247,19 @@ def parse_muse_session(
     if use_cache:
         with _CACHE_LOCK:
             _MUSE_SESSION_CACHE[cache_key] = (fp, snap)
+            if head_sig and new_offset > 0:
+                _MUSE_INCR_CACHE[cache_key] = {
+                    "ino": st_ino,
+                    "offset": new_offset,
+                    "head_sig": head_sig,
+                    "meta_sig": meta_sig,
+                    "ts": now_ts,
+                    "state": acc,
+                }
+                if len(_MUSE_INCR_CACHE) > INCR_CACHE_MAX:
+                    oldest_i = sorted(_MUSE_INCR_CACHE.items(), key=lambda kv: kv[1]["ts"])[:16]
+                    for k, _ in oldest_i:
+                        _MUSE_INCR_CACHE.pop(k, None)
             if len(_MUSE_SESSION_CACHE) > 96:
                 oldest = sorted(_MUSE_SESSION_CACHE.items(), key=lambda kv: kv[1][0][0])[:32]
                 for k, _ in oldest:

@@ -72,7 +72,11 @@ def _raw_http(
 ) -> tuple[int, dict[str, str], bytes]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
     try:
-        conn.request(method, path, body=body, headers=headers or {})
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+        except (BrokenPipeError, ConnectionResetError):
+            # Server may immediately send 413/403 and close socket before full oversized body finishes sending
+            pass
         resp = conn.getresponse()
         raw = resp.read()
         hdrs = {k.lower(): v for k, v in resp.getheaders()}
@@ -1434,3 +1438,98 @@ def test_context_monitor_muse_encrypted_content_and_active_pid_detection(tmp_pat
     assert snaps[0].current_context_tokens == 128_500
     assert snaps[0].model == "muse-wonder-1.2"
     assert snaps[0].dominant_entity == "vr-lab"
+
+
+# ============================================================================
+# 10. v2.5.0 Offset-Based Incremental Tail Parsing (AGY & Muse)
+# ============================================================================
+def test_incremental_agy_tail_append_truncation_and_partial_line_safety(tmp_path: Path):
+    context_monitor.clear_monitor_caches()
+    conv_dir = tmp_path / "12345678-aaaa-bbbb-cccc-111122223333" / ".system_generated" / "logs"
+    conv_dir.mkdir(parents=True)
+    tp = conv_dir / "transcript.jsonl"
+
+    base_lines = [
+        {"step_index": 0, "source": "USER", "type": "USER_INPUT", "created_at": "2026-12-11T01:00:00Z", "content": "Harden daemon in ~/NullAITech/incr-svc"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-11T01:02:00Z", "model": "gemini-4-neon-xhigh", "input_tokens": 90_000, "cache_read_tokens": 10_000, "output_tokens": 400},
+    ]
+    tp.write_text("\n".join(json.dumps(x) for x in base_lines) + "\n", encoding="utf-8")
+
+    s1 = context_monitor.parse_agy_transcript(tp)
+    assert s1 is not None and s1.current_context_tokens == 100_000 and s1.mutation_count == 0
+    assert context_monitor.get_monitor_metrics()["incremental_hits"] == 0
+
+    # 1. Append live mutation + token jump -> hits fast incremental tail path (not full re-parse)
+    appended = [
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "created_at": "2026-12-11T01:03:00Z", "content": "Made 1 replacement in /home/zoth/NullAITech/incr-svc/server.py\nCommand exited with code 0\npytest passed in 0.5s"},
+        {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "created_at": "2026-12-11T01:04:00Z", "model": "gemini-4-neon-xhigh", "input_tokens": 165_000, "cache_read_tokens": 15_000, "output_tokens": 500},
+    ]
+    with tp.open("a", encoding="utf-8") as fh:
+        for obj in appended:
+            fh.write(json.dumps(obj) + "\n")
+    s2 = context_monitor.parse_agy_transcript(tp)
+    assert s2 is not None
+    assert s2.current_context_tokens == 180_000
+    assert s2.mutation_count == 1
+    assert s2.dominant_entity == "incr-svc"
+    assert context_monitor.get_monitor_metrics()["incremental_hits"] == 1
+
+    # 2. Partial mid-write JSON fragment does NOT advance offset or crash; completing line picks it up cleanly
+    partial = '{"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", '
+    rest = '"created_at": "2026-12-11T01:05:00Z", "model": "gemini-4-neon-xhigh", "input_tokens": 210000, "cache_read_tokens": 10000, "output_tokens": 300}\n'
+    with tp.open("a", encoding="utf-8") as fh:
+        fh.write(partial)
+    s_mid = context_monitor.parse_agy_transcript(tp)
+    assert s_mid is not None and s_mid.current_context_tokens == 180_000
+
+    with tp.open("a", encoding="utf-8") as fh:
+        fh.write(rest)
+    s_done = context_monitor.parse_agy_transcript(tp)
+    assert s_done is not None and s_done.current_context_tokens == 220_000
+    assert context_monitor.get_monitor_metrics()["incremental_hits"] >= 2
+
+    # 3. Truncation/rewrite automatically falls back to full re-parse without stale counts
+    tp.write_text(json.dumps({
+        "step_index": 0, "source": "USER", "type": "USER_INPUT",
+        "created_at": "2026-12-11T02:00:00Z",
+        "content": "Brand new session on ~/NullAITech/fresh-repo",
+    }) + "\n", encoding="utf-8")
+    s_trunc = context_monitor.parse_agy_transcript(tp)
+    assert s_trunc is not None
+    assert s_trunc.dominant_entity == "fresh-repo"
+    assert s_trunc.current_context_tokens == 0 and s_trunc.mutation_count == 0
+
+
+def test_incremental_muse_tail_append_tracks_compaction_and_mutations(tmp_path: Path):
+    context_monitor.clear_monitor_caches()
+    sess_id = "01a77777-020f-7ec0-aed8-61a46c6b2d77"
+    sess_dir = tmp_path / "sessions" / "2026" / "12" / "11" / sess_id
+    sess_dir.mkdir(parents=True)
+    sp = sess_dir / "session.jsonl"
+    base_us = int((time.time() - 300) * 1_000_000)
+
+    ev1 = [
+        {"sequence": 1, "recorded_at": base_us, "payload_type": "runtime.session.metadata", "payload": {"record": {"model_id": "muse-spark-1.3", "workspace_root": "/home/zoth/NullAITech/muse-incr-vr"}}},
+        {"sequence": 2, "recorded_at": base_us + 10_000_000, "payload_type": "runtime.user_intent.accepted", "payload": {"refill_blocks": [{"kind": "text", "text": "Build Quest shaders in ~/NullAITech/muse-incr-vr"}]}},
+        {"sequence": 3, "recorded_at": base_us + 20_000_000, "payload_type": "runtime.session", "payload": {"event": {"kind": "model_completed", "model": "muse-spark-1.3", "usage": {"input_tokens": 180_000, "cache_read_tokens": 140_000, "output_tokens": 400}}}},
+    ]
+    sp.write_text("\n".join(json.dumps(e) for e in ev1) + "\n", encoding="utf-8")
+    m1 = context_monitor.parse_muse_session(sp)
+    assert m1 is not None and m1.current_context_tokens == 180_000 and m1.compaction_count == 0
+
+    # Append tool edit + compaction drop -> hits incremental Muse tail parser
+    ev2 = [
+        {"sequence": 4, "recorded_at": base_us + 40_000_000, "payload_type": "runtime.session", "payload": {"event": {"kind": "assistant_tool_calls_committed", "tool_calls": [{"name": "edit_file", "args": '{"path":"/home/zoth/NullAITech/muse-incr-vr/Shader.glsl"}'}]}}},
+        {"sequence": 5, "recorded_at": base_us + 60_000_000, "payload_type": "runtime.session", "payload": {"event": {"kind": "model_completed", "model": "muse-spark-1.3", "usage": {"input_tokens": 38_000, "cache_read_tokens": 0, "output_tokens": 250}}}},
+    ]
+    with sp.open("a", encoding="utf-8") as fh:
+        for e in ev2:
+            fh.write(json.dumps(e) + "\n")
+    m2 = context_monitor.parse_muse_session(sp)
+    assert m2 is not None
+    assert m2.current_context_tokens == 38_000
+    assert m2.peak_context_tokens == 180_000
+    assert m2.compaction_count == 1
+    assert m2.mutation_count >= 1
+    assert context_monitor.get_monitor_metrics()["incremental_hits"] == 1
+
