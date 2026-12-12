@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "3.0.0",
+        "softwareVersion": "3.1.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -101,7 +101,7 @@
         <div class="brand-lockup">
           <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
           <div>
-            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.0.0</span></h1>
+            <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.1.0</span></h1>
             <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
           </div>
         </div>
@@ -482,6 +482,31 @@
                 <input type="checkbox" id="pol-sync" checked>
                 <span>Automatically sync forged &amp; evolved bots to Zoth Bot OS (<code>127.0.0.1:8190/api/bots</code>)</span>
               </label>
+
+              <div class="webhook-delivery-box">
+                <div class="eyebrow">OPT-IN SOVEREIGN ALERT DELIVERY · LOOPBACK / LAN / TAILSCALE ONLY</div>
+                <div class="webhook-row">
+                  <label class="field" style="flex:1 1 260px;">
+                    <span class="field-label">Signed Webhook URL (HMAC-SHA256 via ZOTH_AUTOBOT_WEBHOOK_SECRET)</span>
+                    <input type="url" id="pol-webhook-url" class="input-field" placeholder="http://127.0.0.1:9000/hook or https://host.ts.net/hook" autocomplete="off">
+                  </label>
+                  <label class="field" style="flex:0 1 190px;">
+                    <span class="field-label">Trigger Severity</span>
+                    <select id="pol-webhook-severity" class="input-field">
+                      <option value="critical">Critical Only (Rescue)</option>
+                      <option value="high">High + Critical (Rescue &amp; Forge)</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="webhook-foot">
+                  <label class="check-row" style="margin:0;">
+                    <input type="checkbox" id="pol-desktop-notify">
+                    <span>Desktop notifications via <code>notify-send</code></span>
+                  </label>
+                  <button type="button" class="btn-ghost btn-sm" id="btn-test-webhook">⚡ Test Webhook</button>
+                </div>
+              </div>
+
               <div class="policy-actions">
                 <button type="submit" class="btn-primary">Save Policy &amp; Re-Evaluate</button>
                 <button type="button" class="btn-ghost btn-sm" id="btn-backup-state">↓ Backup State (.json)</button>

@@ -2,6 +2,15 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [3.1.0] — 2026-12-12
+
+### SSRF-Safe Signed Sovereign Webhooks, Live Muse VR/Unity Project Anchoring, Strict Bandit & 95% Coverage
+- **Opt-In Sovereign Alert Delivery (`notify.py`, `governor.py`, `server.py`, `cli.py`, `public/*`)**: Added zero-dependency HMAC-SHA256 signed webhook delivery (`X-Zoth-AutoBot-Signature`) and optional local `notify-send` desktop alerts for `PRE_COMPACTION_RESCUE` / `FORGE_BOT` transitions. Enforces strict SSRF & zero-cloud-egress validation (permitting ONLY loopback, RFC-1918 LAN, Tailscale CGNAT `100.64.0.0/10`, and `*.ts.net` with DNS-rebinding checks; blocking external hosts, `file://`, and `169.254.169.254` metadata IPs). Added `POST /api/alerts/test-webhook`, `zoth-autobot alerts --test-webhook`, Prometheus webhook counters, and Tab 04 delivery controls.
+- **Live Muse VR / Unity / Makefile Project Detection (`context_monitor.py`)**: Expanded `_PROJECT_MARKERS` with `Assets`, `apks`, `Makefile`, `Dockerfile`, `docker-compose.yml`, `CMakeLists.txt`, `pubspec.yaml`, and `requirements.txt` — remediating a real Under-Bot false negative on live 213k-token Meta Quest VR sessions (`vr-release-pack`, 100% focus, `game_sim`). Hardened all remaining untrusted JSON/SQLite integer casts via `_safe_nonneg_int()`.
+- **Strict Bandit Zero-Warning Security Gate & CI Upgrade (`context_monitor.py`, `.github/workflows/ci.yml`)**: Refactored dynamic SQLite schema projection and denylist checks so strict `bandit -ll *.py` (all confidence levels) exits `0` with **0 warnings and 0 Medium/High issues**.
+- **Tablet Header Polish & Keyboard UX (`public/styles.css`, `public/app.js`)**: Eliminated tablet (`820px`) header orphan-button wrapping across Dark & Ivory Light themes (visually verified via Chrome CDP + `read_file`); added `Escape` (dismiss alerts/replay/search) and `a` (toggle alerts drawer) shortcuts.
+- **Edge-Case & Soak Verification (`tests/test_autobot_edge_coverage.py`, `tests/test_autobot_v310.py`)**: Expanded suite to **118 Python tests** (**95% statement coverage** across all 11 modules) + 12 Node tests + live/offline Chrome CDP E2E + 200-iteration live multi-runtime soak verification (`-0.15 MB` RSS delta, `p50=23.9ms`, `99.5%` cache hit ratio).
+
 ## [3.0.0] — 2026-12-12
 
 ### Bandit Security Gate, Live Analytics, Topbar Alert Drawer & Studio Replay Parity

@@ -408,7 +408,7 @@
     const passed = scenarios.filter((s) => s.passed).length;
     const overview = {
       ok: true,
-      version: '3.0.0',
+      version: '3.1.0',
       offline: true,
       monitor_metrics: { last_scan_ms: 1.2, cache_hit_ratio: 1.0, incremental_hits: 0 },
       fleet_hygiene: { fleet_count: 0, health_score: 100, grade: 'OPTIMAL', duplicate_pairs: [], dormant_bots: [] },

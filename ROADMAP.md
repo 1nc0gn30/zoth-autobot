@@ -1,10 +1,10 @@
 # Zoth AutoBot (`zoth-autobot`) — Engineering Audit & Remediation Roadmap
 
 > **Audit Baseline (`2026-12-11`, `ed43142`):** `v2.3.0` uncommitted tree (`26/26` baseline tests, live daemon stale on `v2.2.0`, `zoth-scaffold audit` `7/8`, cold AGY scan `6,327ms`, warm scan `118–242ms`, `governor_state.json` rewritten every 6s, Studio `:3000` iframe blocked by `X-Frame-Options`).
-> **Verified Release State (`v3.0.0`):** All 7 Waves (Phases 1–15) completed and verified:
-> - **Automated Tests & Security:** `104/104` Python tests (`92.5%` statement coverage across all 10 modules, `5,455` stmts), `12/12` Node.js shared engine unit tests, Live `:8192` + Static Offline Preview Chrome CDP interactive E2E (`0` console errors, `0` page errors, `0px` desktop/mobile overflow), `py_compile`, `flake8` = 0 warnings, and `bandit -ll -ii *.py` = **0 Medium/High findings**.
-> - **Performance (`zoth-autobot benchmark`):** Cold 3-runtime + 8-DB multi-profile scan **`988ms`** (down from `6,327ms`), warm all-runtimes scan **`7.45–8.23ms`** (`126×–298×` speedup), live 1.2 MB JSONL incremental tail append **`0.63ms`** (`48×–134×` speedup), 9/9 calibration proofs **`11.9–13.4ms`** (`100%` accuracy), daemon RSS **`~40–46 MB`**.
-> - **Guardrails & Operational Parity:** `zoth-scaffold audit` **`8/8 (100%)`**, `zoth-autobot doctor` **`HEALTHY 9/9 PASS`**, 13 stdio MCP tools, Prometheus `/metrics`, portable backup/restore, CLI `--table`/`watch`, identical wrappers across `~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot, Zoth Studio v2 `/tools/zoth-autobot` rebuilt & visually verified via `read_file`.
+> **Verified Release State (`v3.1.0`):** All 8 Waves (Phases 1–16) completed and verified:
+> - **Automated Tests & Security:** `118/118` Python tests (`95%` statement coverage across all 11 modules), `12/12` Node.js shared engine unit tests, Live `:8192` + Static Offline Preview Chrome CDP interactive E2E (`0` console errors, `0` page errors, `0px` desktop/tablet/mobile overflow), `py_compile`, `flake8` = 0 warnings, and strict `bandit -ll *.py` = **0 warnings & 0 Medium/High findings**.
+> - **Performance & Soak Stability:** Cold 3-runtime + 8-DB multi-profile scan **`988ms`** (down from `6,327ms`), warm all-runtimes scan **`4.5–8.4ms`**, live 1.2 MB JSONL incremental tail append **`0.63ms`** (`48×–134×` speedup), 200-iteration full multi-runtime soak test **`-0.15 MB` RSS delta** (`99.5%` cache hit ratio), 9/9 calibration proofs **`9–13ms`** (`100%` accuracy).
+> - **Guardrails & Operational Parity:** `zoth-scaffold audit` **`8/8 (100%)`**, `zoth-autobot doctor` **`HEALTHY 9/9 PASS`**, 13 stdio MCP tools, Prometheus `/metrics`, SSRF-locked signed webhooks (`notify.py`), portable backup/restore, CLI `--table`/`watch`, identical wrappers across `~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot, Zoth Studio v2 `/tools/zoth-autobot` rebuilt & visually verified via `read_file`.
 
 ---
 
@@ -39,9 +39,11 @@
 ### Wave 7 (`v3.0.0`) — Bandit CWE-22 Hardening, Live Analytics, Alert Drawer & Studio Replay (`DONE`)
 - [x] **Phase 15 — Bandit Security Gate, `/api/analytics`, Alert Drawer & Studio Replay**: Closed CWE-22 `file://` URL scheme vector in `cli._http_call()`, added `bandit -ll -ii *.py` to CI (0 Medium/High), added `GET /api/analytics` + `zoth-autobot analytics` + Tab 03 4-card Analytics Strip, added `POST /api/alerts/clear` + topbar `⚡ Alerts` drawer with `Inspect →`, upgraded Zoth Studio v2 `ZothAutoBotGodModeTool.jsx` with live `▶ Replay Trajectory` & `Transition Alerts`, expanded suite to `104/104` Python tests (`92.5%` coverage).
 
+### Wave 8 (`v3.1.0`) — SSRF-Safe Signed Webhooks, Live Muse VR Detection, Strict Bandit & 95% Coverage (`DONE`)
+- [x] **Phase 16 — Sovereign Alert Delivery, Live Telemetry Accuracy & 95% Coverage**: Built zero-dependency `notify.py` with strict loopback/RFC-1918/Tailscale SSRF & DNS-rebinding guards, HMAC-SHA256 payload signing, per-session dedupe cooldown, optional `notify-send` alerts, `POST /api/alerts/test-webhook`, `zoth-autobot alerts --test-webhook`, Prometheus webhook counters, and Tab 04 webhook controls. Expanded `_PROJECT_MARKERS` for Unity/Quest/Makefile/Dockerfile projects outside `~/NullAITech`, eliminated all Bandit warnings (`bandit -ll *.py` = 0 warnings, 0 issues), polished Tablet header layout + `Escape`/`a` shortcuts, verified 200-iteration soak test (`-0.15 MB` RSS delta), and reached **118/118 Python tests (`95%` coverage)**.
+
 ---
 
 ## Future Candidates (Post-Publish Backlog)
-- [ ] **GitHub Release & Tag (`v3.0.0`)**: Create `1nc0gn30/zoth-autobot` repository (once visibility—public vs. private—is confirmed), push `main`, and verify GitHub Actions CI green.
-- [ ] **Optional Webhook / Local Desktop Notification Hooks**: Opt-in signed loopback/Tailscale webhook delivery on `PRE_COMPACTION_RESCUE` transition alerts.
+- [ ] **GitHub Release & Tag (`v3.1.0`)**: Create `1nc0gn30/zoth-autobot` repository (once visibility—public vs. private—is confirmed), push `main`, and verify GitHub Actions CI green.
 - [ ] **Multi-Host Tailscale Fleet Aggregation**: Aggregate `GET /api/overview` snapshots across multiple ZothOS workstations over Tailscale HTTPS into one unified governor radar.

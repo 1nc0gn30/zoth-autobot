@@ -1,4 +1,4 @@
-# Zoth AutoBot (`zoth-autobot` · v3.0.0)
+# Zoth AutoBot (`zoth-autobot` · v3.1.0)
 
 Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
 
@@ -9,7 +9,7 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
 - **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, and `watch` live monitor
 - **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **13 tools** + `ping` + strict notification compliance)
-- **Observability & Portability:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), and portable state backup/restore (`zoth-autobot backup` / `restore`)
+- **Observability & Portability:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), SSRF-locked loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
 
 ---
@@ -36,8 +36,9 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
    - Sanitizes untrusted telemetry (redacting `sk-`, `ghp_`, `AKIA`, `Bearer`, URL creds, PEM keys; stripping ANSI/control chars and backticks; neutralizing override directives) and fences session evidence outside `Operating invariants:`.
    - Enriches local workspace repos (confined to `WORKSPACE_ROOT` with symlink escape blocking, bounded parent `.git` lookup, single `git status --porcelain=v1 -b` fork, hooks/fsmonitor disabled) across 8 archetypes: `Mobile Native Engineer`, `Systems & Daemon Architect`, `Full-Stack Web & Growth Operator`, `Game & Simulation Engineer`, `Security & Sentinel Auditor`, `AI Agent & Memory Orchestrator`, `Content & Distribution Engine`, and `Product & Client Operations Lead`.
 
-4. **Atomic State, Transition Alerts, Prometheus Metrics & Diagnostics (`bridge.py` + `lifecycle.py` + `diagnostics.py` + `server.py`)**:
+4. **Atomic State, Signed Sovereign Webhooks, Prometheus Metrics & Diagnostics (`bridge.py` + `notify.py` + `lifecycle.py` + `diagnostics.py` + `server.py`)**:
    - Cross-process `fcntl.flock` (`data/.state.lock`) + `fsync()` + key-scoped atomic commits eliminate lost-update TOCTOU races and idle 6-second SSD churn.
+   - Opt-in sovereign alert delivery (`notify.py`): HMAC-SHA256 signed webhooks (`X-Zoth-AutoBot-Signature: sha256=...`) strictly confined to loopback, RFC-1918 LAN, or Tailscale (`100.64.0.0/10`, `*.ts.net`) with DNS-rebinding defense (blocking public internet & `169.254.169.254` cloud metadata), per-session cooldown deduplication, and optional local `notify-send` desktop alerts.
    - Portable state snapshot backup/restore (`schema: "zoth-autobot-state/v1"`) with strict schema validation and atomic rollback on malformed input.
    - Hardened HTTP/SSE daemon with strict `urlparse` CORS allowlist, `POST` CSRF enforcement (`415`/`403`), 2 MB body cap (`413`), NUL-byte rejection (`400`), 64-subscriber SSE cap with transition `event: alert` broadcasts, `GET /metrics` Prometheus exposition, `SIGTERM` graceful shutdown, and `CSP frame-ancestors` for Studio embedding.
    - Operational `diagnostics.py` powers 9-point `doctor` self-checks and repeatable `benchmark` latency/RSS measurements.
@@ -55,8 +56,9 @@ Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)
 | `GET /api/sessions/<session_id>` | Detailed 5-axis verdict, focus cluster, reasoning & blueprint for one session |
 | `GET /api/replay/<session_id>` | Chronological Schmitt-Trigger step-by-step replay returning `first_incubating`, exact `tipping_point`, and checkpoint timeline |
 | `GET /api/timeline?runtime=...` | Rolling Compaction Horizon burn sparklines, burn velocity (`tok/min`), and compaction ETA |
-| `GET /api/alerts?limit=30&severity=...` | Bounded transition alert ring buffer (`PRE_COMPACTION_RESCUE` crossings & `FORGE_BOT`/`EVOLVE_BOT` promotions) |
+| `GET /api/alerts?limit=30&severity=...` | Bounded transition alert ring buffer (`PRE_COMPACTION_RESCUE` crossings & `FORGE_BOT`/`EVOLVE_BOT` promotions) + webhook delivery stats |
 | `POST /api/alerts/clear` | Acknowledge and clear buffered transition alerts |
+| `POST /api/alerts/test-webhook` | Send a signed `WEBHOOK_TEST` probe to the configured or supplied local/LAN/Tailscale webhook URL |
 | `GET /api/analytics` | Live equilibrium effectiveness (over-bot block rate, operator precision, runtime & archetype distribution) |
 | `GET /api/handoffs` | Active multi-runtime handoff clusters enriched with Chronicle Vault (`:8161`) continuity warnings |
 | `GET /api/continuity/project?q=...&project=...` | TTL-cached Chronicle Vault continuity recall with graceful offline fallback |
@@ -92,6 +94,7 @@ zoth-autobot benchmark --iterations 3
 zoth-autobot scan --table
 zoth-autobot timeline --table
 zoth-autobot alerts --table
+zoth-autobot alerts --test-webhook http://127.0.0.1:9000/hook
 zoth-autobot watch --interval 3
 zoth-autobot handoffs --table
 zoth-autobot continuity emberfall-vr --project emberfall-vr
@@ -121,11 +124,11 @@ zoth-autobot open                  # Open http://127.0.0.1:8192
 ## Verification & Test Suite
 
 ```bash
-# Full automated Python verification suite (104 tests, 92%+ statement coverage across all 10 modules)
-/opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=server --cov=synthesizer tests/
+# Full automated Python verification suite (118 tests, 95% statement coverage across all 11 modules)
+/opt/zothos-ai-env/bin/pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=server --cov=synthesizer tests/
 
-# Static byte-compile, flake8 & Bandit security check (0 warnings, 0 Medium/High)
-python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll -ii *.py
+# Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
+python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py
 
 # Zero-dependency Node.js shared browser engine unit tests (12 tests)
 node --test tests/test_frontend_engine.mjs

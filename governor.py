@@ -24,6 +24,7 @@ from dataclasses import dataclass, asdict
 from typing import Any
 
 from context_monitor import SessionSnapshot, build_synthetic_snapshot
+import notify
 from synthesizer import strict_slugify, synthesize_bot_blueprint
 
 _GENERIC_SIM_STOPWORDS = frozenset({
@@ -83,6 +84,9 @@ class GovernorPolicy:
     similarity_dedupe_threshold: float = 0.56
     suppress_subagent_spawns: bool = True
     sync_to_bot_os: bool = True
+    webhook_url: str = ""
+    webhook_min_severity: str = "critical"  # "critical" | "high"
+    desktop_notifications: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -106,13 +110,31 @@ class GovernorPolicy:
             "max_spawns_per_hour": (1, 20),
             "cooldown_sec": (15, 1800),
         }
-        bool_fields = {"suppress_subagent_spawns", "sync_to_bot_os"}
+        bool_fields = {"suppress_subagent_spawns", "sync_to_bot_os", "desktop_notifications"}
 
         if "mode" in patch:
             mode = str(patch["mode"] or "").strip().lower()
             if mode not in {"copilot", "autonomous", "observe"}:
                 raise ValueError("mode must be one of: copilot, autonomous, observe")
             cleaned["mode"] = mode
+
+        if "webhook_url" in patch:
+            if patch["webhook_url"] is None:
+                cleaned["webhook_url"] = ""
+            elif not isinstance(patch["webhook_url"], str):
+                raise ValueError("webhook_url must be a string")
+            else:
+                wurl = patch["webhook_url"].strip()
+                ok_url, err_url = notify.validate_webhook_url(wurl)
+                if not ok_url:
+                    raise ValueError(err_url)
+                cleaned["webhook_url"] = wurl
+
+        if "webhook_min_severity" in patch:
+            wsev = str(patch["webhook_min_severity"] or "").strip().lower()
+            if wsev not in {"critical", "high"}:
+                raise ValueError("webhook_min_severity must be one of: critical, high")
+            cleaned["webhook_min_severity"] = wsev
 
         for k, (lo, hi) in float_fields.items():
             if k in patch:
@@ -164,6 +186,15 @@ class GovernorPolicy:
         if release > round(incubate - 0.05, 3):
             release = round(max(0.20, incubate - 0.05), 3)
 
+        raw_wurl = str(raw.get("webhook_url") or "").strip() if isinstance(raw.get("webhook_url"), str) else ""
+        if raw_wurl:
+            ok_url, _ = notify.validate_webhook_url(raw_wurl)
+            if not ok_url:
+                raw_wurl = ""
+        wsev = str(raw.get("webhook_min_severity") or base.webhook_min_severity).strip().lower()
+        if wsev not in {"critical", "high"}:
+            wsev = base.webhook_min_severity
+
         return cls(
             mode=mode,
             spawn_threshold=spawn,
@@ -177,6 +208,9 @@ class GovernorPolicy:
             similarity_dedupe_threshold=_safe_float(raw, "similarity_dedupe_threshold", base.similarity_dedupe_threshold, 0.35, 0.85),
             suppress_subagent_spawns=bool(raw.get("suppress_subagent_spawns", base.suppress_subagent_spawns)),
             sync_to_bot_os=bool(raw.get("sync_to_bot_os", base.sync_to_bot_os)),
+            webhook_url=raw_wurl,
+            webhook_min_severity=wsev,
+            desktop_notifications=bool(raw.get("desktop_notifications", base.desktop_notifications)),
         )
 
 

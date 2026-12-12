@@ -30,6 +30,7 @@ import diagnostics
 import governor
 import lifecycle
 import mcp_server
+import notify
 import server as autobot_server
 
 _VALUE_TAKING_OPTIONS = frozenset({
@@ -358,6 +359,7 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_al = sub.add_parser("alerts", help="Show recent equilibrium state-transition alerts (rescue / forge promotions)")
     p_al.add_argument("--limit", type=int, default=20, help="Max alerts to display (default: 20)")
     p_al.add_argument("--severity", choices=["", "critical", "high"], default="", help="Optional severity filter")
+    p_al.add_argument("--test-webhook", nargs="?", const="__POLICY__", default=None, help="Send a signed test alert to the configured or supplied local/Tailscale webhook URL")
 
     p_w = sub.add_parser("watch", help="Live terminal monitor polling context windows and printing transition alerts")
     p_w.add_argument("--interval", type=float, default=3.0, help="Refresh interval in seconds (default: 3.0)")
@@ -551,10 +553,32 @@ def run_cli(argv: list[str] | None = None) -> int:
             print(json.dumps(eng.build_analytics(force_refresh=True, persist_state=False), indent=2))
             return 0
         if cmd == "alerts":
+            if args.test_webhook is not None:
+                st = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(st.get("policy"))
+                target_url = pol.webhook_url if args.test_webhook == "__POLICY__" else str(args.test_webhook).strip()
+                res = notify.send_webhook_sync(
+                    target_url,
+                    {
+                        "id": "al_cli_test",
+                        "severity": "critical",
+                        "kind": "WEBHOOK_TEST",
+                        "runtime": "agy",
+                        "entity": "zoth-autobot",
+                        "message": f"Zoth AutoBot v{autobot_server.VERSION} CLI webhook verification probe",
+                    },
+                    version=autobot_server.VERSION,
+                )
+                print(json.dumps({**res, "delivery": notify.get_delivery_stats()}, indent=2))
+                return 0 if res.get("ok") else 1
             eng = autobot_server.AutoBotEngine()
             eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
             al = eng.get_alerts(limit=args.limit, severity=args.severity)
-            _emit_output("alerts", {"ok": True, "count": len(al), "severity_filter": args.severity or "all", "alerts": al}, table=args.table and not args.json)
+            _emit_output(
+                "alerts",
+                {"ok": True, "count": len(al), "severity_filter": args.severity or "all", "alerts": al, "delivery": notify.get_delivery_stats()},
+                table=args.table and not args.json,
+            )
             return 0
         if cmd == "watch":
             import time as _time
@@ -655,10 +679,14 @@ def run_cli(argv: list[str] | None = None) -> int:
     elif cmd == "analytics":
         code, text = _http_call(args.url, "/api/analytics")
     elif cmd == "alerts":
-        params_a = [f"limit={int(args.limit)}"]
-        if args.severity:
-            params_a.append(f"severity={urllib.parse.quote(args.severity)}")
-        code, text = _http_call(args.url, f"/api/alerts?{'&'.join(params_a)}")
+        if args.test_webhook is not None:
+            payload_w = {} if args.test_webhook == "__POLICY__" else {"webhook_url": str(args.test_webhook).strip()}
+            code, text = _http_call(args.url, "/api/alerts/test-webhook", method="POST", body=payload_w)
+        else:
+            params_a = [f"limit={int(args.limit)}"]
+            if args.severity:
+                params_a.append(f"severity={urllib.parse.quote(args.severity)}")
+            code, text = _http_call(args.url, f"/api/alerts?{'&'.join(params_a)}")
     elif cmd == "watch":
         import time as _time
         interval = max(0.2, float(args.interval or 3.0))

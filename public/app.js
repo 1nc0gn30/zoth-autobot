@@ -896,6 +896,9 @@
       if ($('#pol-cooldown')) $('#pol-cooldown').value = String(pol.cooldown_sec ?? 180);
       if ($('#pol-subagents')) $('#pol-subagents').checked = Boolean(pol.suppress_subagent_spawns ?? true);
       if ($('#pol-sync')) $('#pol-sync').checked = Boolean(pol.sync_to_bot_os);
+      if ($('#pol-webhook-url')) $('#pol-webhook-url').value = String(pol.webhook_url || '');
+      if ($('#pol-webhook-severity')) $('#pol-webhook-severity').value = pol.webhook_min_severity === 'high' ? 'high' : 'critical';
+      if ($('#pol-desktop-notify')) $('#pol-desktop-notify').checked = Boolean(pol.desktop_notifications);
     }
 
     const dirtyPill = $('#policy-dirty-pill');
@@ -2039,6 +2042,9 @@
           cooldown_sec: Number($('#pol-cooldown').value),
           suppress_subagent_spawns: Boolean($('#pol-subagents').checked),
           sync_to_bot_os: Boolean($('#pol-sync').checked),
+          webhook_url: String($('#pol-webhook-url')?.value || '').trim(),
+          webhook_min_severity: String($('#pol-webhook-severity')?.value || 'critical'),
+          desktop_notifications: Boolean($('#pol-desktop-notify')?.checked),
         };
         const res = await api('/api/policy', { method: 'POST', body });
         if (res.ok) {
@@ -2052,6 +2058,31 @@
         }
       } finally {
         if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    $('#btn-test-webhook')?.addEventListener('click', async (e) => {
+      const urlVal = String($('#pol-webhook-url')?.value || '').trim();
+      if (state.offlineMode) {
+        toast('Webhook probes require the local :8192 daemon (blocked in static browser preview)');
+        return;
+      }
+      if (!urlVal) {
+        toast('Enter a loopback, RFC-1918 LAN, or *.ts.net webhook URL first');
+        $('#pol-webhook-url')?.focus();
+        return;
+      }
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await api('/api/alerts/test-webhook', { method: 'POST', body: { webhook_url: urlVal } });
+        if (res.ok) {
+          toast(`Webhook delivered (HTTP ${res.status}, ${res.latency_ms}ms${res.signed ? ', HMAC signed' : ''})`);
+        } else {
+          toast(`Webhook rejected/failed: ${res.message || res.error || `HTTP ${res.status}`}`);
+        }
+      } finally {
+        btn.disabled = false;
       }
     });
 
@@ -2165,10 +2196,32 @@
     document.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target?.tagName || '').toLowerCase();
+      if (e.key === 'Escape') {
+        if (e.target === $('#session-search') && state.searchQuery) {
+          state.searchQuery = '';
+          $('#session-search').value = '';
+          renderSessionList();
+          return;
+        }
+        if (state.alertsOpen) {
+          state.alertsOpen = false;
+          renderAlertsDrawer();
+          $('#btn-alerts-toggle')?.focus();
+          return;
+        }
+        if (state.replayOpenFor) {
+          state.replayOpenFor = null;
+          renderInspector({ force: true });
+          return;
+        }
+      }
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
       if (e.key === '/' && state.activeTab === 'radar') {
         e.preventDefault();
         $('#session-search')?.focus();
+      } else if (e.key === 'a') {
+        state.alertsOpen = !state.alertsOpen;
+        renderAlertsDrawer();
       } else if (e.key === '1') switchTab('radar');
       else if (e.key === '2') switchTab('lab');
       else if (e.key === '3') switchTab('fleet');

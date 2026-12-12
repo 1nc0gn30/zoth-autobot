@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -46,6 +46,7 @@ import context_monitor
 import diagnostics
 import governor
 import lifecycle
+import notify
 import synthesizer
 
 PUBLIC_DIR = BASE_DIR / "public"
@@ -439,6 +440,14 @@ class AutoBotEngine:
             if persist_state:
                 for al in new_alerts[:6]:
                     self._broadcast("alert", al)
+                    if policy.webhook_url or (policy.desktop_notifications and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1"):
+                        notify.dispatch_alert_async(
+                            al,
+                            webhook_url=policy.webhook_url,
+                            min_severity=policy.webhook_min_severity,
+                            desktop_notifications=bool(policy.desktop_notifications and os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1"),
+                            version=VERSION,
+                        )
                 self._broadcast("scan", {
                     "scan_count": scan_count_now,
                     "session_count": len(verdicts),
@@ -983,6 +992,12 @@ class AutoBotEngine:
             "# HELP zoth_autobot_alerts_buffered Buffered equilibrium state transition alerts.",
             "# TYPE zoth_autobot_alerts_buffered gauge",
             f"zoth_autobot_alerts_buffered {len(self._alerts)}",
+            "# HELP zoth_autobot_webhook_deliveries_total Successful sovereign webhook alert deliveries.",
+            "# TYPE zoth_autobot_webhook_deliveries_total counter",
+            f'zoth_autobot_webhook_deliveries_total {notify.get_delivery_stats()["delivered"]}',
+            "# HELP zoth_autobot_webhook_failures_total Failed sovereign webhook alert deliveries.",
+            "# TYPE zoth_autobot_webhook_failures_total counter",
+            f'zoth_autobot_webhook_failures_total {notify.get_delivery_stats()["failed"]}',
         ]
         return "\n".join(lines) + "\n"
 
@@ -1364,7 +1379,13 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     lim = 30
                 ENGINE.get_sessions(force_refresh=False, persist_state=False)
                 alerts = ENGINE.get_alerts(limit=lim, severity=sev_f)
-                self._send_json({"ok": True, "count": len(alerts), "severity_filter": sev_f or "all", "alerts": alerts}, head_only=head_only)
+                self._send_json({
+                    "ok": True,
+                    "count": len(alerts),
+                    "severity_filter": sev_f or "all",
+                    "alerts": alerts,
+                    "delivery": notify.get_delivery_stats(),
+                }, head_only=head_only)
                 return
 
             if path == "/api/doctor":
@@ -1583,6 +1604,45 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             if path == "/api/alerts/clear":
                 cleared = ENGINE.clear_alerts()
                 self._send_json({"ok": True, "cleared": cleared, "remaining": 0})
+                return
+
+            if path == "/api/alerts/test-webhook":
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                target_url = str(body.get("webhook_url") if "webhook_url" in body else pol.webhook_url).strip()
+                if not target_url:
+                    self._send_json(
+                        {"ok": False, "error": "webhook_url_empty", "message": "Configure a loopback/LAN/Tailscale webhook URL first"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                ok_url, err_url = notify.validate_webhook_url(target_url)
+                if not ok_url:
+                    self._send_json({"ok": False, "error": "invalid_webhook_url", "message": err_url}, HTTPStatus.BAD_REQUEST)
+                    return
+                test_alert = {
+                    "id": f"al_test_{int(time.time() * 1000)}",
+                    "ts": round(time.time(), 2),
+                    "severity": "critical",
+                    "kind": "WEBHOOK_TEST",
+                    "session_id": "zoth-autobot:self-test",
+                    "runtime": "agy",
+                    "entity": "zoth-autobot",
+                    "decision": "FORGE_BOT",
+                    "fill_pct": 72.0,
+                    "score": 0.85,
+                    "message": f"Zoth AutoBot v{VERSION} signed sovereign webhook verification probe",
+                }
+                secret_val = str(body.get("secret") or "").strip()
+                res = notify.send_webhook_sync(target_url, test_alert, secret=secret_val, version=VERSION)
+                bridge.append_ledger({
+                    "type": "webhook_test",
+                    "ok": bool(res.get("ok")),
+                    "status": res.get("status", 0),
+                    "signed": bool(res.get("signed")),
+                    "latency_ms": res.get("latency_ms", 0.0),
+                })
+                self._send_json({**res, "delivery": notify.get_delivery_stats()})
                 return
 
             if path == "/api/scan":

@@ -36,10 +36,11 @@ import context_monitor
 import diagnostics
 import governor
 import lifecycle
+import notify
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.0.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.1.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -408,7 +409,7 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
         eng = autobot_server.AutoBotEngine()
         eng.scan_and_evaluate(allow_autonomous=False, persist_state=False)
         alerts = eng.get_alerts(limit=lim, severity=sev)
-        return {"ok": True, "count": len(alerts), "severity_filter": sev or "all", "alerts": alerts}
+        return {"ok": True, "count": len(alerts), "severity_filter": sev or "all", "alerts": alerts, "delivery": notify.get_delivery_stats()}
 
     raise ValueError(f"Unknown tool: {name}")
 

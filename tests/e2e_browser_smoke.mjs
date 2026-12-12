@@ -183,8 +183,8 @@ async function main() {
     // 5. Switch to Tab 04 Policy, Audit Ledger & System Doctor
     await evalVal(`document.querySelector('[data-tab="policy"]')?.click()`);
     await sleep(300);
-    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv') && document.querySelector('#btn-backup-state') && document.querySelector('#btn-restore-state'))`);
-    assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger/Backup controls missing in Tab 04');
+    const policyHasForm = await evalVal(`Boolean(document.querySelector('#policy-form') && document.querySelector('#snooze-form') && document.querySelector('#btn-export-ledger-csv') && document.querySelector('#btn-backup-state') && document.querySelector('#btn-restore-state') && document.querySelector('#pol-webhook-url') && document.querySelector('#btn-test-webhook'))`);
+    assert.equal(policyHasForm, true, 'Policy/Snooze/Ledger/Backup/Webhook controls missing in Tab 04');
     await evalVal(`document.querySelector('[data-policy-preset="strict"]')?.click()`);
     await sleep(150);
     const presetSpawn = await evalVal(`document.querySelector('#pol-spawn-val')?.textContent?.trim()`);

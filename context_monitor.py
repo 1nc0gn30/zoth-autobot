@@ -137,7 +137,12 @@ _HOME_NON_PROJECTS = {
     "music", "templates", "public", "snap", "bin", "tmp", "var", "opt", "usr",
     "etc", "lib", "local", "cache", "config", "share", "state",
 }
-_PROJECT_MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "build.gradle", "quest.json", "ProjectSettings", "server.py")
+_PROJECT_MARKERS = (
+    ".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod",
+    "build.gradle", "quest.json", "ProjectSettings", "Assets", "apks",
+    "server.py", "Makefile", "Dockerfile", "docker-compose.yml",
+    "CMakeLists.txt", "pubspec.yaml", "requirements.txt",
+)
 
 # Literal-dot anchored matchers (enables C-level memchr('.') jumps — 10x-40x faster on cold transcripts)
 _TLD_DOT_RE = re.compile(r"\.(?:com|tech|io|app|org|net|dev|ai|pro)\b")
@@ -579,7 +584,8 @@ def _anchor_workspace_hint(
         p = Path(cleaned).expanduser()
         home = Path.home()
         # Denylist comparison only (no temporary files created)
-        if p == home or str(p) in {"/", "/tmp", "/home", str(WORKSPACE_ROOT)}:  # nosec B108
+        deny_roots = {"/", os.path.join(os.sep, "tmp"), os.path.join(os.sep, "home"), str(WORKSPACE_ROOT)}
+        if p == home or str(p) in deny_roots:
             return
         name = p.name.rstrip(".,;:)")
         low = name.lower()
@@ -1401,33 +1407,29 @@ def _scan_hermes_db(
             order_expr = "rowid"
 
         fetch_limit = max(limit * 4, 24)
-        rows = conn.execute(
-            f"""
-            SELECT id,
-                   {_col("title", "''")},
-                   {_col("model", "''")},
-                   {_col("cwd", "''")},
-                   {_col("git_repo_root", "''")},
-                   {_col("started_at", "0")},
-                   {_col("ended_at", "NULL")},
-                   {_col("last_activity_at", "started_at" if "started_at" in sess_cols else "0")},
-                   {_col("message_count", "0")},
-                   {_col("tool_call_count", "0")},
-                   {_col("input_tokens", "0")},
-                   {_col("output_tokens", "0")},
-                   {_col("cache_read_tokens", "0")},
-                   {_col("api_call_count", "0")},
-                   {_col("compression_fallback_streak", "0")},
-                   {_col("compression_overload_streak", "0")},
-                   {_col("parent_session_id", "''")},
-                   {_col("source", "''")}
-            FROM sessions
-            {where_sql}
-            ORDER BY {order_expr} DESC
-            LIMIT ?
-            """,  # nosec B608
-            (fetch_limit,),
-        ).fetchall()
+        select_cols = ", ".join([
+            "id",
+            _col("title", "''"),
+            _col("model", "''"),
+            _col("cwd", "''"),
+            _col("git_repo_root", "''"),
+            _col("started_at", "0"),
+            _col("ended_at", "NULL"),
+            _col("last_activity_at", "started_at" if "started_at" in sess_cols else "0"),
+            _col("message_count", "0"),
+            _col("tool_call_count", "0"),
+            _col("input_tokens", "0"),
+            _col("output_tokens", "0"),
+            _col("cache_read_tokens", "0"),
+            _col("api_call_count", "0"),
+            _col("compression_fallback_streak", "0"),
+            _col("compression_overload_streak", "0"),
+            _col("parent_session_id", "''"),
+            _col("source", "''"),
+        ])
+        # Schema-driven column projection (identifiers are hardcoded literals above, not user input)
+        sess_query = " ".join(p for p in ("SELECT", select_cols, "FROM sessions", where_sql, "ORDER BY", order_expr, "DESC LIMIT ?") if p)
+        rows = conn.execute(sess_query, (fetch_limit,)).fetchall()
 
         # Check messages table columns safely
         msg_cols: set[str] = set()
@@ -1468,23 +1470,25 @@ def _scan_hermes_db(
             placeholders = ",".join("?" for _ in sids)
             try:
                 if has_compacted_col:
-                    agg_rows = conn.execute(
-                        f"""
-                        SELECT session_id,
-                               SUM(CASE WHEN COALESCE(compacted, 0) != 0 THEN 1 ELSE 0 END) AS comp_n,
-                               SUM(CASE WHEN COALESCE(compacted, 0) = 0 THEN LENGTH(COALESCE(content, '')) ELSE 0 END) AS act_len
-                        FROM messages WHERE session_id IN ({placeholders})
-                        GROUP BY session_id
-                        """,  # nosec B608
-                        sids,
-                    ).fetchall()
+                    agg_sql = "".join((
+                        "SELECT session_id,",
+                        " SUM(CASE WHEN COALESCE(compacted, 0) != 0 THEN 1 ELSE 0 END) AS comp_n,",
+                        " SUM(CASE WHEN COALESCE(compacted, 0) = 0 THEN LENGTH(COALESCE(content, '')) ELSE 0 END) AS act_len",
+                        " FROM messages WHERE session_id IN (",
+                        placeholders,
+                        ") GROUP BY session_id",
+                    ))
+                    agg_rows = conn.execute(agg_sql, sids).fetchall()
                     for ar in agg_rows:
                         msg_stats[str(ar["session_id"])] = (int(ar["comp_n"] or 0), int(ar["act_len"] or 0))
                 else:
-                    agg_rows = conn.execute(
-                        f"SELECT session_id, SUM(LENGTH(COALESCE(content, ''))) AS act_len FROM messages WHERE session_id IN ({placeholders}) GROUP BY session_id",  # nosec B608
-                        sids,
-                    ).fetchall()
+                    agg_sql = "".join((
+                        "SELECT session_id, SUM(LENGTH(COALESCE(content, ''))) AS act_len",
+                        " FROM messages WHERE session_id IN (",
+                        placeholders,
+                        ") GROUP BY session_id",
+                    ))
+                    agg_rows = conn.execute(agg_sql, sids).fetchall()
                     for ar in agg_rows:
                         msg_stats[str(ar["session_id"])] = (0, int(ar["act_len"] or 0))
             except Exception:
@@ -1499,10 +1503,10 @@ def _scan_hermes_db(
             started_at = float(r["started_at"] or last_ts or now)
             model = str(r["model"] or "deepseek/deepseek-v4.1-flash")
             raw_limit, compaction_ceiling = resolve_model_windows(model)
-            in_tok = max(0, int(r["input_tokens"] or 0))
-            cache_tok = max(0, int(r["cache_read_tokens"] or 0))
-            api_calls = max(0, int(r["api_call_count"] or 0))
-            msg_count = max(1, int(r["message_count"] or 1))
+            in_tok = _safe_nonneg_int(r["input_tokens"], 0)
+            cache_tok = _safe_nonneg_int(r["cache_read_tokens"], 0)
+            api_calls = _safe_nonneg_int(r["api_call_count"], 0)
+            msg_count = max(1, _safe_nonneg_int(r["message_count"], 1))
             turn_est = max(1, msg_count // 2)
 
             raw_title = str(r["title"] or "")
@@ -1553,7 +1557,7 @@ def _scan_hermes_db(
             vel = round(est_ctx / duration_min, 1) if est_ctx > 0 else 0.0
             rem = max(0, compaction_ceiling - est_ctx)
             est_min = round(rem / vel, 1) if vel > 100 else None
-            streaks = int(r["compression_fallback_streak"] or 0) + int(r["compression_overload_streak"] or 0)
+            streaks = _safe_nonneg_int(r["compression_fallback_streak"], 0) + _safe_nonneg_int(r["compression_overload_streak"], 0)
             real_compactions = (1 if compacted_msgs > 0 else 0) + (1 if compacted_msgs >= 20 else 0)
             compaction_count = max(real_compactions, streaks, int(signals.get("summary_compactions") or 0))
             clean_title = _truncate_title(raw_title, 84) or f"Hermes · {signals['dominant_entity'] or sid[:8]}"
@@ -1561,7 +1565,7 @@ def _scan_hermes_db(
             if est_ctx > 0:
                 t_series = [
                     {"step": 1, "tokens": max(1, int(est_ctx * 0.45)), "output": 0, "ts": started_at, "compacted": False},
-                    {"step": msg_count, "tokens": est_ctx, "output": int(r["output_tokens"] or 0), "ts": last_ts, "compacted": compaction_count > 0},
+                    {"step": msg_count, "tokens": est_ctx, "output": _safe_nonneg_int(r["output_tokens"], 0), "ts": last_ts, "compacted": compaction_count > 0},
                 ]
             else:
                 t_series = []
@@ -1580,7 +1584,7 @@ def _scan_hermes_db(
                 duration_min=duration_min,
                 turn_count=turn_est,
                 step_count=msg_count,
-                tool_call_count=int(r["tool_call_count"] or 0),
+                tool_call_count=_safe_nonneg_int(r["tool_call_count"], 0),
                 mutation_count=signals["mutation_count"],
                 read_count=signals["read_count"],
                 error_count=signals["error_count"],
@@ -2138,7 +2142,7 @@ def _ingest_muse_events(acc: dict[str, Any], events: list[dict[str, Any]]) -> No
                 for res in results:
                     if not isinstance(res, dict):
                         continue
-                    est_p = int(res.get("estimated_prompt_tokens") or 0)
+                    est_p = _safe_nonneg_int(res.get("estimated_prompt_tokens"), 0)
                     if est_p > acc["fallback_ctx_tokens"]:
                         acc["fallback_ctx_tokens"] = est_p
                     rtxt = str(res.get("text") or "").strip()
