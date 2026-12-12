@@ -425,7 +425,7 @@ def test_http_health_overview_calibration_export_and_static_ui(live_server: str)
         html = resp.read().decode("utf-8")
         assert resp.status == 200
         assert "application/ld+json" in html
-        assert "v2.3.0" in html
+        assert f"v{server.VERSION}" in html
         assert "compaction-timeline-card" in html
         assert "sim-prev-state" in html
         assert "Muse" in html

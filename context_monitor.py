@@ -138,15 +138,14 @@ _HOME_NON_PROJECTS = {
 }
 _PROJECT_MARKERS = (".git", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "build.gradle", "quest.json", "ProjectSettings", "server.py")
 
-# Domain matcher: excludes code member access like .java.io or System.IO.File
+# Domain matcher: fast lowercase \b matcher + explicit Python boundary guard (excludes .java.io / System.IO.File)
 _DOMAIN_RE = re.compile(
-    r"(?<![A-Za-z0-9_./-])([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|tech|io|app|org|net|dev|ai|pro))(?![A-Za-z0-9_-]|\.[A-Za-z])",
-    re.I,
+    r"\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|tech|io|app|org|net|dev|ai|pro))\b"
 )
 _CODE_IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from|using|package|namespace)\b", re.I)
 _FILE_EXT_RE = re.compile(r"\b[A-Za-z0-9_.-]+\.(py|js|jsx|ts|tsx|mjs|vue|svelte|java|kt|kts|gradle|swift|xml|cs|unity|glsl|wgsl|rs|go|sh|sql|toml|yaml|yml|css|html|md|sol|yar|yara|c|cpp|h)\b")
-# Port matcher: requires URL/host or port-flag context (never matches JSON "tokens":8192 or file.py:3000)
-_PORT_RE = re.compile(r"(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):|(?:--port|port)\s+)(8[0-9]{3}|3000|5173|8768)\b", re.I)
+# Port matcher (run on lowercased text with C-level substring pre-guard)
+_PORT_RE = re.compile(r"(?:(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):|(?:--port|port)\s+)(8[0-9]{3}|3000|5173|8768)\b")
 _SUBAGENT_SENDER_RE = re.compile(r"sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", re.I)
 _NAMED_PROJECT_RE = re.compile(
     r"(?:new\s+(?:repo|project|bot)|working\s+on|build(?:ing)?\s+(?:a\s+)?(?:site|app|bot|repo)\s+(?:for|called|named)|dedicated\s+bot\s+for|focused\s+(?:strictly\s+)?on)\s+[\"']?([A-Za-z0-9][A-Za-z0-9&._-]{1,36}(?:\s+[A-Za-z0-9&._-]{1,24}){0,2})[\"']?",
@@ -168,8 +167,7 @@ _VERIFY_CMD_RE = re.compile(
     re.I,
 )
 _ERROR_LINE_RE = re.compile(
-    r"(?:Command exited with code [1-9]|AssertionError|Traceback \(most recent|SecurityError|SyntaxError|TypeError|ReferenceError|Permission denied|BUILD FAILED|FAILED tests/|ERROR:|Exception:)",
-    re.I,
+    r"(?:command exited with code [1-9]|assertionerror|traceback \(most recent|securityerror|syntaxerror|typeerror|referenceerror|permission denied|build failed|failed tests/|error:|exception:)"
 )
 
 _STOP_DOMAINS = {
@@ -201,23 +199,32 @@ _MUSE_BUILD_MUTATION_ARGS = (
     "cargo build", "netlify deploy", "edit_file", "write_file",
 )
 
-# Precompiled single-pass combined word-boundary regexes per archetype (10x faster than 92 separate regexes)
-_STACK_KEYWORD_PATTERNS: dict[str, re.Pattern[str]] = {
-    arch: re.compile(
-        r"(?<![a-z0-9_])(?:" + "|".join(re.escape(kw) for kw in sorted(kws, key=len, reverse=True)) + r")(?![a-z0-9_])",
-        re.I,
-    )
-    for arch, kws in {
-        "mobile_native": ("android", "gradle", "apk", "webview", "mainactivity", "androidmanifest", "adb", "kotlin", "swift", "ios"),
-        "systems_daemon": ("systemd", "systemctl", "server.py", "tailscale", "nginx", "chroot", "squashfs", "daemon", "linux", "socket", "httpserver", "port"),
-        "web_growth": ("react", "vite", "netlify", "seo", "schema.org", "tailwind", "stripe", "landing", "html", "css", "jsx", "tsx"),
-        "game_sim": ("unity", "three.js", "webgl", "shader", "physics", "war-of-zoth", "canvas", "raycast", "voxel", "mesh", "fps", "meta quest", "openxr", "vr", "quest"),
-        "security_audit": ("audit", "pentest", "firewall", "cors", "sandbox", "yara", "sigma", "vuln", "cve", "jwt", "auth", "allowlist", "redteam"),
-        "ai_memory": ("transcript", "context window", "autobot", "auto bot", "hermes", "agy", "muse", "muse-spark", "muse-wonder", "chronicle", "vault", "mcp", "swarm", "embedding", "llm", "prompt"),
-        "content_social": ("instagram", "youtube", "x.com", "tweet", "thread", "playbook", "social", "showreel", "video", "caption"),
-        "client_ops": ("client", "pricing", "invoice", "delivery", "pantry", "bin valet", "hatchvb", "coastalcurb", "hushvb", "business", "storefront"),
-    }.items()
+# Single-pass O(N) stack keyword index: single tokens use C set intersection; multi-token phrases use C substring guard
+_STACK_KEYWORDS_RAW: dict[str, tuple[str, ...]] = {
+    "mobile_native": ("android", "gradle", "apk", "webview", "mainactivity", "androidmanifest", "adb", "kotlin", "swift", "ios"),
+    "systems_daemon": ("systemd", "systemctl", "server.py", "tailscale", "nginx", "chroot", "squashfs", "daemon", "linux", "socket", "httpserver", "port"),
+    "web_growth": ("react", "vite", "netlify", "seo", "schema.org", "tailwind", "stripe", "landing", "html", "css", "jsx", "tsx"),
+    "game_sim": ("unity", "three.js", "webgl", "shader", "physics", "war-of-zoth", "canvas", "raycast", "voxel", "mesh", "fps", "meta quest", "openxr", "vr", "quest"),
+    "security_audit": ("audit", "pentest", "firewall", "cors", "sandbox", "yara", "sigma", "vuln", "cve", "jwt", "auth", "allowlist", "redteam"),
+    "ai_memory": ("transcript", "context window", "autobot", "auto bot", "hermes", "agy", "muse", "muse-spark", "muse-wonder", "chronicle", "vault", "mcp", "swarm", "embedding", "llm", "prompt"),
+    "content_social": ("instagram", "youtube", "x.com", "tweet", "thread", "playbook", "social", "showreel", "video", "caption"),
+    "client_ops": ("client", "pricing", "invoice", "delivery", "pantry", "bin valet", "hatchvb", "coastalcurb", "hushvb", "business", "storefront"),
 }
+_SIMPLE_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_SINGLE_KW_TO_ARCHS: dict[str, list[str]] = {}
+_PHRASE_KW_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = []
+for _arch, _kws in _STACK_KEYWORDS_RAW.items():
+    for _kw in _kws:
+        if re.fullmatch(r"[a-z0-9_]+", _kw):
+            _SINGLE_KW_TO_ARCHS.setdefault(_kw, []).append(_arch)
+        else:
+            _PHRASE_KW_PATTERNS.append((
+                _arch,
+                _kw,
+                re.compile(r"(?<![a-z0-9_])" + re.escape(_kw) + r"(?![a-z0-9_])"),
+            ))
+_ALL_SINGLE_STACK_KWS: frozenset[str] = frozenset(_SINGLE_KW_TO_ARCHS.keys())
+_SIGNAL_SCAN_CHAR_CAP = 12_000
 
 _XML_META_RE = re.compile(
     r"<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>|<CONTEXT_SUMMARY>[\s\S]*?</CONTEXT_SUMMARY>|<USER_SETTINGS_CHANGE>[\s\S]*?</USER_SETTINGS_CHANGE>|<USER_SETTINGS_CHANGE>[\s\S]*$",
@@ -577,6 +584,9 @@ def _extract_signals_from_texts(
     summary_compactions = 0
 
     repo_re = _repo_path_re(workspace_root)
+    ws_root_hint = workspace_root.name or "NullAITech"
+    ws_root_str = str(workspace_root)
+    home_dir_str = str(Path.home())
 
     for ws in (anchored_workspaces or []):
         _anchor_workspace_hint(ws, raw_entity_counts, entity_types, entity_paths, weight=4)
@@ -585,7 +595,6 @@ def _extract_signals_from_texts(
         text = (raw_text or "").strip()
         if not text:
             continue
-        low = text.lower()
         weight = 3 if role == "user" else 1
         is_file_read_dump = role == "tool" and ("Showing lines " in text[:80] or "Showing binary file" in text[:80])
 
@@ -596,83 +605,113 @@ def _extract_signals_from_texts(
             clean_prompt = _clean_user_text(text)
             if clean_prompt and not text.lstrip().startswith("<SYSTEM_MESSAGE>"):
                 user_prompts.append(clean_prompt[:320])
-            if _EXPLICIT_BOT_ASK_RE.search(clean_prompt or text):
+            if _EXPLICIT_BOT_ASK_RE.search(clean_prompt or text[:4000]):
                 explicit_bot_request = True
 
         # Only count real tool executions as mutations/reads/errors (never user prose or source file dumps)
         if role == "tool" and not is_file_read_dump:
-            if any(marker in text for marker in _MUTATION_MARKERS):
+            tool_slice = text if len(text) <= 8000 else (text[:5000] + "\n" + text[-3000:])
+            tool_low = tool_slice.lower()
+            if any(marker in tool_slice for marker in _MUTATION_MARKERS):
                 mutation_count += 1
-            elif "Command exited with code 0" in text:
+            elif "Command exited with code 0" in tool_slice:
                 read_count += 1
-            if _ERROR_LINE_RE.search(text):
+            if _ERROR_LINE_RE.search(tool_low):
                 error_count += 1
-                for line in text.splitlines():
-                    if _ERROR_LINE_RE.search(line):
+                for line in tool_slice.splitlines():
+                    if _ERROR_LINE_RE.search(line.lower()):
                         clean_err = " ".join(line.strip().split())[:180]
                         if clean_err and clean_err not in pitfalls and len(pitfalls) < 8:
                             pitfalls.append(clean_err)
                         break
-            if "Command exited with code 0" in text or "BUILD SUCCESSFUL" in text or "passed in" in text:
-                for m in _VERIFY_CMD_RE.finditer(text):
+            if "Command exited with code 0" in tool_slice or "BUILD SUCCESSFUL" in tool_slice or "passed in" in tool_slice:
+                for m in _VERIFY_CMD_RE.finditer(tool_slice):
                     cmd = " ".join(m.group(0).strip().split())[:120]
                     if cmd and cmd not in verified_cmds and len(verified_cmds) < 8:
                         verified_cmds.append(cmd)
         elif is_file_read_dump:
             read_count += 1
+            # Raw read_file source dumps should not pollute stack/domain signals or burn regex CPU
+            header_slice = text[:1500]
+            if ws_root_hint in header_slice:
+                for m in repo_re.finditer(header_slice):
+                    ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
+                    if not ent:
+                        continue
+                    raw_entity_counts[ent] += weight
+                    entity_types[ent] = "repo"
+                    entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
+                    if m.group(2):
+                        clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                        if clean_sub:
+                            files[f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"] += 1
+            continue
 
-        for m in repo_re.finditer(text):
-            ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
-            if not ent:
-                continue
-            ev_w = weight + (2 if role == "tool" and any(mk in text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file")) else 0)
-            raw_entity_counts[ent] += ev_w
-            entity_types[ent] = "repo"
-            entity_paths[ent] = str(workspace_root / rel_repo)
-            if m.group(2):
-                clean_sub = m.group(2).strip("/").rstrip(".,;:)")
-                if clean_sub:
-                    rel_file = f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"
-                    files[rel_file] += 1
+        scan_text = text if len(text) <= _SIGNAL_SCAN_CHAR_CAP else (text[:9000] + "\n" + text[-3000:])
+        low = scan_text.lower()
+        is_mut_tool = role == "tool" and any(mk in scan_text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file"))
+
+        if ws_root_hint in scan_text:
+            for m in repo_re.finditer(scan_text):
+                ent, rel_repo = _clean_repo_entity(m.group(1), m.group(2) or "")
+                if not ent:
+                    continue
+                ev_w = weight + (2 if is_mut_tool else 0)
+                raw_entity_counts[ent] += ev_w
+                entity_types[ent] = "repo"
+                entity_paths[ent] = f"{ws_root_str}/{rel_repo}"
+                if m.group(2):
+                    clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                    if clean_sub:
+                        rel_file = f"{m.group(1).rstrip('.,;:)')}/{clean_sub}"
+                        files[rel_file] += 1
 
         # Catch standalone home-directory project repos verified on disk
-        for m in _HOME_PROJECT_RE.finditer(text):
-            top = (m.group(1) or "").strip().rstrip(".,;:)")
-            low_top = top.lower()
-            if not top or low_top in _HOME_NON_PROJECTS or low_top in _GENERIC_DIRS or top.startswith("."):
-                continue
-            cand_dir = Path.home() / top
-            if not _is_home_project_dir(cand_dir):
-                continue
-            ev_w = weight + (2 if role == "tool" and any(mk in text for mk in ("Made 1 replacement", "Applied ", "Created file", "edit_file", "write_file")) else 0)
-            raw_entity_counts[low_top] += ev_w
-            entity_types[low_top] = "repo"
-            entity_paths[low_top] = str(cand_dir)
-            if m.group(2):
-                clean_sub = m.group(2).strip("/").rstrip(".,;:)")
-                if clean_sub:
-                    rel_file = f"{top}/{clean_sub}"
-                    files[rel_file] += 1
+        if "~/" in scan_text or "/home/" in scan_text:
+            for m in _HOME_PROJECT_RE.finditer(scan_text):
+                top = (m.group(1) or "").strip().rstrip(".,;:)")
+                low_top = top.lower()
+                if not top or low_top in _HOME_NON_PROJECTS or low_top in _GENERIC_DIRS or top.startswith("."):
+                    continue
+                cand_str = f"{home_dir_str}/{top}"
+                if not _is_home_project_dir(Path(cand_str)):
+                    continue
+                ev_w = weight + (2 if is_mut_tool else 0)
+                raw_entity_counts[low_top] += ev_w
+                entity_types[low_top] = "repo"
+                entity_paths[low_top] = cand_str
+                if m.group(2):
+                    clean_sub = m.group(2).strip("/").rstrip(".,;:)")
+                    if clean_sub:
+                        rel_file = f"{top}/{clean_sub}"
+                        files[rel_file] += 1
 
         # Extract real domains in a single pass, skipping code import lines & language namespaces
-        for m in _DOMAIN_RE.finditer(text):
-            dom = m.group(1).lower()
-            if dom in _STOP_DOMAINS or dom.endswith(".ts.net"):
-                continue
-            line_start = text.rfind("\n", 0, m.start()) + 1
-            if _CODE_IMPORT_LINE_RE.match(text[line_start : m.start() + 16]):
-                continue
-            parts = dom.split(".")
-            if parts[0] in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
-                continue
-            domains[dom] += weight
-            ent_key = parts[0]
-            if ent_key not in raw_entity_counts:
-                entity_types[ent_key] = "domain"
-            raw_entity_counts[ent_key] += weight
+        if "." in low:
+            low_len = len(low)
+            for m in _DOMAIN_RE.finditer(low):
+                start, end = m.start(1), m.end(1)
+                if start > 0 and low[start - 1] in "._/-":
+                    continue
+                if end < low_len and low[end] == "." and end + 1 < low_len and low[end + 1].isalpha():
+                    continue
+                dom = m.group(1)
+                if dom in _STOP_DOMAINS or dom.endswith(".ts.net"):
+                    continue
+                line_start = low.rfind("\n", 0, start) + 1
+                if _CODE_IMPORT_LINE_RE.match(low[line_start : start + 16]):
+                    continue
+                parts = dom.split(".")
+                if parts[0] in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
+                    continue
+                domains[dom] += weight
+                ent_key = parts[0]
+                if ent_key not in raw_entity_counts:
+                    entity_types[ent_key] = "domain"
+                raw_entity_counts[ent_key] += weight
 
         if role == "user":
-            clean_u = _clean_user_text(text)
+            clean_u = _clean_user_text(scan_text)
             for m in _NAMED_PROJECT_RE.finditer(clean_u):
                 cand = " ".join(m.group(1).strip().split()).rstrip(".,;:?!")
                 low_cand = cand.lower()
@@ -687,15 +726,21 @@ def _extract_signals_from_texts(
                         raw_entity_counts[slug] += 4
                         entity_types.setdefault(slug, "named")
 
-        for m in _FILE_EXT_RE.finditer(text):
-            extensions[m.group(1).lower()] += 1
-        for m in _PORT_RE.finditer(text):
-            ports[m.group(1)] += 1
+        if "." in scan_text:
+            for m in _FILE_EXT_RE.finditer(scan_text):
+                extensions[m.group(1).lower()] += 1
+        if "127.0.0.1:" in low or "localhost:" in low or "0.0.0.0:" in low or "[::1]:" in low or "port " in low:
+            for m in _PORT_RE.finditer(low):
+                ports[m.group(1)] += 1
 
-        for arch_key, pat in _STACK_KEYWORD_PATTERNS.items():
-            matched_kws = {m.lower() for m in pat.findall(low)}
-            if matched_kws:
-                stack_counts[arch_key] += len(matched_kws)
+        # Single-pass O(N) stack keyword scoring via token set intersection + C-guarded phrases
+        tokens = set(_SIMPLE_TOKEN_RE.findall(low))
+        for kw in (tokens & _ALL_SINGLE_STACK_KWS):
+            for arch_key in _SINGLE_KW_TO_ARCHS[kw]:
+                stack_counts[arch_key] += 1
+        for arch_key, phrase, pat in _PHRASE_KW_PATTERNS:
+            if phrase in low and pat.search(low):
+                stack_counts[arch_key] += 1
 
     # Project-family clustering: unify sibling repos (e.g. hatchvb + hatchvb-api + hatch-admin)
     present_stems = {_SIBLING_SUFFIX_RE.sub("", k) for k in raw_entity_counts.keys()} | set(raw_entity_counts.keys())
