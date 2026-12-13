@@ -1,0 +1,65 @@
+{
+  "title": "Zoth AutoBot v4.2.0 Launch Showreel",
+  "duration": 15.0,
+  "fps": 60,
+  "width": 1280,
+  "height": 720,
+  "scenes": {
+    "s1": {
+      "label": "Zero Over-Botting / Under-Botting",
+      "start": 0.0,
+      "surge": 0.35,
+      "cliff": 1.15,
+      "exit": 2.42,
+      "end": 2.80
+    },
+    "s2": {
+      "label": "5-Axis Equilibrium Governor",
+      "start": 2.70,
+      "proofBadge": 3.10,
+      "qaCard": 3.05,
+      "riserStart": 3.65,
+      "forgeSnap": 4.25,
+      "exit": 5.62,
+      "end": 6.00
+    },
+    "s3": {
+      "label": "Multi-Runtime Auto-Router",
+      "start": 5.88,
+      "nodes": [6.10, 6.26, 6.42],
+      "hubHit": 6.72,
+      "routeCard": 6.88,
+      "typeStart": 7.05,
+      "typeEnd": 8.25,
+      "exit": 9.02,
+      "end": 9.40
+    },
+    "s4": {
+      "label": "Bot Fleet Studio & Backfill",
+      "start": 9.28,
+      "counterStart": 9.50,
+      "counterLock": 10.20,
+      "bento": [10.12, 10.30, 10.48, 10.66],
+      "exit": 12.22,
+      "end": 12.58
+    },
+    "s5": {
+      "label": "Final Resolve Hold",
+      "start": 12.50,
+      "dockHit": 12.82,
+      "pills": [12.90, 12.98, 13.06],
+      "holdStart": 13.00,
+      "end": 15.00
+    }
+  },
+  "reviewBeats": [
+    { "t": 0.00, "label": "00 Frame 0 Hero (Thumbnail)" },
+    { "t": 1.55, "label": "01 S1 68% Rescue Cliff" },
+    { "t": 3.45, "label": "02 S2 1-Turn QA Blocked" },
+    { "t": 4.85, "label": "03 S2 Deep Sprint FORGE 0.91" },
+    { "t": 6.60, "label": "04 S3 Multi-Runtime Hub" },
+    { "t": 8.45, "label": "05 S3 USE_EXISTING_BOT 98%" },
+    { "t": 11.30, "label": "06 S4 Fleet Studio 76 Bots" },
+    { "t": 13.90, "label": "07 S5 Final Resolve Hold" }
+  ]
+}

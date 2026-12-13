@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.1.0 — Python CLI (HTTP daemon client + offline --local mode).
+Zoth AutoBot v4.2.0 — Python CLI (HTTP daemon client + offline --local mode).
 
 Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
 handoffs, Chronicle Vault continuity recall, rolling Compaction Horizon timelines,

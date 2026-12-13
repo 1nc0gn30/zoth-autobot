@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.1.0 — Bot Workspace Dossier, Touched Files, Git Activity, Media & Builder Inspector.
+Zoth AutoBot v4.2.0 — Bot Workspace Dossier, Touched Files, Git Activity, Media & Builder Inspector.
 
 Provides workspace-confined, zero-dependency introspection for every bot in the fleet:
   - Recent git commits, touched files (A/M/D status), and dirty working-tree state

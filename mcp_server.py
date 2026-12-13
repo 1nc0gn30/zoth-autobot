@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.1.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v4.2.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
 Exposes all 18 Zoth AutoBot context-window equilibrium governor, routing, bot studio,
 and corpus backfill tools directly to Antigravity (AGY), Hermes, Meta Muse Code, or any
@@ -50,7 +50,7 @@ import runtime_integrator
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.1.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.2.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {

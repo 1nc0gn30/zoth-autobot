@@ -1,12 +1,15 @@
-# Zoth AutoBot (`zoth-autobot` · v4.1.0)
+# Zoth AutoBot (`zoth-autobot` · v4.2.0)
 
 [![Zoth AutoBot CI](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml/badge.svg)](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-v4.1.0-D4AF37)
+![Version](https://img.shields.io/badge/version-v4.2.0-D4AF37)
 ![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399)
 ![MCP](https://img.shields.io/badge/MCP-18%20stdio%20tools-60A5FA)
 ![License](https://img.shields.io/badge/license-MIT-A78BFA)
 
-![Zoth AutoBot Control Surface Preview](public/og-autobot.png)
+![Zoth AutoBot v4.2.0 15-Second Launch Showreel](docs/media/zoth-autobot-showreel.gif)
+
+> **▶ Full-Resolution 60fps Launch Showreel (`-14.0 LUFS` Audio):** [`docs/media/zoth-autobot-showreel.mp4`](docs/media/zoth-autobot-showreel.mp4) (`1280×720`, `15.0s`, `2.05 MB`) · **Live Showcase:** [`https://zoth.nullai.tech/autobot`](https://zoth.nullai.tech/autobot) · **Local Showcase:** `http://127.0.0.1:8192/showcase`
+> **Live UI Walkthrough Videos:** [Bot Fleet Studio & Auto-Router (`demo-fleet-studio.mp4`)](docs/media/demo-fleet-studio.mp4) · [Live Agent Radar, Ivory Light & 9/9 Proof Lab (`demo-live-radar-lab.mp4`)](docs/media/demo-live-radar-lab.mp4)
 
 Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot Fleet Studio** for **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** — deciding **when** to use, evolve, forge, or withhold a dedicated project bot, wiring native MCP + skill auto-detection into all 3 runtimes, harvesting full conversation history, and managing every bot's git commits, touched files, media artifacts, activity timeline, Workspace Auto-Harvest, portable Bot Export/Import/Clone, Compact Table & Pagination, Trash/Restore/Empty Trash, and Custom Bot Builder.
 
@@ -20,7 +23,7 @@ Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot 
 git clone https://github.com/1nc0gn30/zoth-autobot.git
 cd zoth-autobot
 
-# 1. Start the local Control Surface & SSE daemon on http://127.0.0.1:8192
+# 1. Start the local Control Surface, /showcase page & SSE daemon on http://127.0.0.1:8192
 python3 server.py
 
 # 2. Run operational self-diagnostics & 9-scenario mathematical equilibrium proofs
@@ -39,13 +42,145 @@ python3 mcp_server.py
 
 ---
 
-- **Standalone Workstation:** `http://127.0.0.1:8192` (plus full client-side Browser Preview engine for static Netlify deployments)
+## Example Videos & Live UI Walkthroughs
+
+### 1. Bot Fleet Studio, Dossier, Media Gallery & Runtime Integration
+
+![Bot Fleet Studio, Work Dossier, Media Gallery & Runtime Integration Walkthrough](docs/media/demo-fleet-studio.gif)
+
+- **Full 60fps MP4:** [`docs/media/demo-fleet-studio.mp4`](docs/media/demo-fleet-studio.mp4) (`10.67s`, `1.27 MB`, H.264)
+- **What this walkthrough demonstrates:** Switching across `76` synced bots in Compact Table & paginated card view, opening a Bot Work Dossier (recent git commits, touched files, sandboxed workspace media gallery), verifying `3/3 READY` native runtime hooks, and running a live `POST /api/route` probe returning an injectable `<ZOTH_AUTOBOT_ACTIVE_BOT>` context block.
+
+### 2. Live Agent Radar, Ivory Light Mode & 9/9 Calibration Proof Lab
+
+![Live Agent Radar, Editorial Ivory Light Mode & 9/9 Calibration Proof Lab Walkthrough](docs/media/demo-live-radar-lab.gif)
+
+- **Full 60fps MP4:** [`docs/media/demo-live-radar-lab.mp4`](docs/media/demo-live-radar-lab.mp4) (`9.75s`, `0.78 MB`, H.264)
+- **What this walkthrough demonstrates:** Live AGY, Hermes, and Meta Muse Code Compaction Horizon burn sparklines (`68%` rescue gate), toggling between Obsidian Dark and Editorial Ivory Light themes, and executing the deterministic 9-scenario Equilibrium Proof Suite (`9/9`, `0% FP` / `0% FN`) alongside the interactive What-If Governor Simulator.
+
+### 3. Reproducible Media Pipeline
+
+Every showreel video, inline GitHub GIF, poster frame, and product screenshot in `docs/media/` and `public/media/` is deterministically reproducible with zero external Python/JS runtime dependencies:
+
+```bash
+bash scripts/media/build_all.sh
+```
+
+- **Stage 1 (`scripts/media/render_showreel.mjs`):** Drives system Chrome over CDP at 60fps to render the 15-second beat-synced showreel (`1280×720`) and mixes pure-Python procedural stereo SFX mastered to `-14.0 LUFS` AAC + palette-optimized GitHub GIF (`docs/media/zoth-autobot-showreel.{mp4,gif}` + poster).
+- **Stage 2 (`scripts/media/capture_demos.mjs`):** Captures real live UI walkthrough MP4/GIF clips and high-resolution screenshots directly against `http://127.0.0.1:8192`.
+- **Stage 3 (`scripts/media/build_review_sheet.py`):** Generates a beat-aligned visual self-review contact sheet to verify every keyframe before publishing.
+
+---
+
+## Visual Screenshot Gallery
+
+| Live Agent Radar (Obsidian Dark) | Calibration Proof Lab & What-If Simulator |
+|---|---|
+| ![Live Agent Radar in Obsidian Dark showing multi-runtime Compaction Horizon sparklines and 5-axis inspector](docs/media/shot-radar-dark.png) | ![Calibration Lab showing 9/9 mathematical equilibrium proofs and interactive What-If Governor simulator](docs/media/shot-lab-simulator.png) |
+| Real-time AGY, multi-profile Hermes & Meta Muse Code streams, burn velocity, and 5-axis Schmitt-Trigger inspector. | Deterministic 9/9 Over-Bot / Under-Bot / Handoff proof suite with live slider-driven sensitivity testing. |
+
+| Bot Fleet Studio (Obsidian Dark) | Bot Fleet Studio (Editorial Ivory Light) |
+|---|---|
+| ![Bot Fleet Studio in Obsidian Dark displaying synced bots, Compact Table controls and 3-runtime integration cards](docs/media/shot-fleet-studio-dark.png) | ![Bot Fleet Studio in Editorial Ivory Light mode with high-contrast ink typography and warm bronze tokens](docs/media/shot-fleet-studio-light.png) |
+| Active fleet pagination, Compact Table toggle, 3/3 Runtime Integration Hub, and inline Auto-Route Probe. | Editorial Ivory Light dual theme (`localStorage['zoth_autobot_theme']`) with high-contrast ink and bronze accents. |
+
+| Bot Work Dossier, Git Commits & Sandboxed Media Gallery |
+|---|
+| ![Bot Work Dossier showing git branch commits, touched files, pinned memories and workspace media artifacts](docs/media/shot-bot-dossier.png) |
+| Per-bot engineering dossier surfacing live workspace git commits, touched files, verified test commands, and SVG-sandboxed media previews. |
+
+---
+
+## Real CLI Example Outputs
+
+All outputs below were captured directly from `cli.py` against a live local workstation (`AGY` + 7-profile `Hermes` + `Meta Muse Code` + `Zoth Bot OS :8190` + `Chronicle Vault :8161`).
+
+### Auto-Route a Task (`zoth-autobot route`)
+
+```text
+$ zoth-autobot route "fix route_prompt_to_bot hysteresis" --cwd ~/NullAITech/zoth-autobot --runtime agy --table
+AUTO-ROUTE DECISION: USE_EXISTING_BOT (confidence 0.99)
+Runtime : AGY | Workspace: /home/zoth/NullAITech/zoth-autobot
+Reason  : exact workspace match (/home/zoth/NullAITech/zoth-autobot); workspace slug matches bot 'zoth-autobot'
+Bot     : Zoth AutoBot (zoth-autobot) · /home/zoth/NullAITech/zoth-autobot
+--------------------------------------------------------------------------------
+<ZOTH_AUTOBOT_ACTIVE_BOT id="zoth-autobot" name="Zoth AutoBot" archetype="Systems & Daemon Architect">
+Memory tag: bot:zoth-autobot
+Workspace: /home/zoth/NullAITech/zoth-autobot
+Domain: https://zoth.nullai.tech/
+System directives:
+You are the dedicated Systems & Daemon Architect + AI Agent & Memory Orchestrator bot for Zoth AutoBot (memory tag: bot:zoth-autobot).
+Primary workspace: /home/zoth/NullAITech/zoth-autobot (branch: main).
+Active local ports: :8192, :8190, :3000.
+Detected manifests: netlify.toml, python.
+Core active files: zoth-autobot/cli.py, zoth-autobot/bridge.py, zoth-autobot/server.py, zoth-autobot/backfill.py, zoth-autobot/governor.py.
+Verification gates: pytest | pytest -q tests/.
+Operating invariants:
+- Never replace live API daemons with static file servers; preserve /health and /api/* contracts.
+- Keep CLI wrappers synchronized across ~/.local/bin, /usr/local/bin, and ZothOS chroot.
+- [AI Agent & Memory Orchestrator] Measure real token pressure and decision accuracy; avoid brittle keyword-only heuristics.
+</ZOTH_AUTOBOT_ACTIVE_BOT>
+```
+
+### Native 3-Runtime Integration Status (`zoth-autobot integrate --table`)
+
+```text
+$ zoth-autobot integrate --table
+MULTI-RUNTIME INTEGRATION STATUS (3/3 READY · Binary: /usr/local/bin/zoth-autobot)
+RUNTIME          STATE    MCP   SKILL/RULE   DETAIL
+------------------------------------------------------------------------------------------------
+Antigravity (AG  READY    OK    OK           /home/zoth/.gemini/config/mcp_config.json
+Hermes Agent     READY    OK    OK           profiles 7/7
+Meta Muse Code   READY    OK    OK           /home/zoth/.config/muse/settings.json
+```
+
+### Full-History Corpus Backfill Dry Run (`zoth-autobot backfill --table`)
+
+```text
+$ zoth-autobot backfill --days 180 --require-workspace --table
+FULL-HISTORY CORPUS BACKFILL [DRY RUN] — scanned 469 sessions (AGY:200 HERMES:240 MUSE:29) -> 20 projects
+SLUG                     ACTION      SCORE  SESS  RUNTIMES         WORKSPACE
+----------------------------------------------------------------------------------------------------
+world-of-zoth            EVOLVE_BOT   1.00  5     AGY              /home/zoth/world-of-zoth
+zoth-autobot             EVOLVE_BOT   1.00  2     AGY              /home/zoth/NullAITech/zoth-autobot
+zoth-lattice             EVOLVE_BOT   1.00  2     AGY              .../zoth/NullAITech/zoth-lattice-bot
+hatchvb                  EVOLVE_BOT   1.00  1     AGY              /home/zoth/NullAITech/hatchvb-api
+zoth-vps-studio-stream   EVOLVE_BOT   0.98  1     AGY              ...NullAITech/zoth-vps-studio-stream
+coastalcurb              EVOLVE_BOT   0.96  1     AGY              /home/zoth/NullAITech/vb-bin-butler
+hermes-zoth              EVOLVE_BOT   0.91  1     AGY              /home/zoth/NullAITech/hermes-zoth
+zoth-stream-studio       ALREADY_CO   1.00  127   AGY+HERMES       ...oth/NullAITech/zoth-stream-studio
+```
+
+### 9-Point Operational Self-Diagnostics (`zoth-autobot doctor --table`)
+
+```text
+$ zoth-autobot doctor --table
+ZOTH AUTOBOT DOCTOR v4.2.0 — HEALTHY (9/9 PASS, 40.55 MB RSS)
+STATUS   CHECK                                DETAIL
+------------------------------------------------------------------------------------------------
+PASS     Python 3 & Stdlib Runtime            Python 3.12.13 (Linux x86_64)
+PASS     Atomic State & Lock Hygiene          /home/zoth/NullAITech/zoth-autobot/data writable & locked (mode=copilot, gate=0.70, local_bots=75)
+PASS     Antigravity (AGY) Transcripts        /home/zoth/.gemini/antigravity-cli/brain readable (1090 conversation dirs)
+PASS     Hermes SQLite State DB               /home/zoth/.hermes/state.db readable (3606 sessions, 67 cols, 7 profiles)
+PASS     Meta Muse Code Sessions              /home/zoth/.local/share/muse/sessions readable
+PASS     9-Scenario Equilibrium Proof Suite   9/9 passed (100.0%) in 13.15ms
+PASS     Zoth Bot OS Bridge (:8190)           Online (76 remote bots)
+PASS     Chronicle Vault Bridge (:8161)       Online (continuity guardrails active)
+PASS     ZothOS CLI Wrapper Parity            3/3 wrappers byte-identical & executable
+```
+
+---
+
+## Deployment Surfaces & Integrations
+
+- **Standalone Workstation:** `http://127.0.0.1:8192` (with built-in **`▶ Showreel`** 3-clip video modal + full client-side Browser Preview engine for static Netlify deployments)
+- **Standalone Showcase Landing Page:** `http://127.0.0.1:8192/showcase` (and Netlify `/showcase` with HTTP `206 Partial Content` Range streaming for all `/media/*.mp4` videos)
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool` with live 3-runtime Integration Readiness badges & inline Auto-Route Probe)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
 - **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, `bot-export`/`bot-import`/`bot-clone`, and `watch` live monitor
 - **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **18 tools** + `ping` + strict notification compliance)
 - **Multi-Runtime Integration & Auto-Router:** `runtime_integrator.py` + `POST /api/route` / `autobot_route_bot` wire MCP + skills/rules directly into **AGY**, **Hermes (main + all profiles)**, and **Meta Muse Code** so agents automatically detect `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED` — see [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md)
-- **Bot Fleet Studio & Full-History Backfill (`v4.1.0`):** Tab 03 (`/?tab=fleet`) exposes Compact Table & Pagination for large synced fleets, Bot Work Dossiers (recent git commits, touched files, inline workspace media gallery with SVG CSP sandbox), filterable Bot Activity Feed (`MADE/UPDATED/EVOLVED/ROUTED/DELETED/RESTORED/MERGED`), Trash with 1-click Restore & Empty Trash, portable Bot Export/Import/Clone, interactive Custom Bot Builder with Workspace Auto-Harvest, and full-history multi-runtime corpus backfill (`backfill.py`)
+- **Bot Fleet Studio & Full-History Backfill:** Tab 03 (`/?tab=fleet`) exposes Compact Table & Pagination for large synced fleets, Bot Work Dossiers (recent git commits, touched files, inline workspace media gallery with SVG CSP sandbox), filterable Bot Activity Feed (`MADE/UPDATED/EVOLVED/ROUTED/DELETED/RESTORED/MERGED`), Trash with 1-click Restore & Empty Trash, portable Bot Export/Import/Clone, interactive Custom Bot Builder with Workspace Auto-Harvest, and full-history multi-runtime corpus backfill (`backfill.py`)
 - **Context Handoff Briefs:** 1-click secret-redacted, prompt-injection-sanitized Markdown/JSON handoff briefs (`GET /api/handoff-brief/<id>`, `zoth-autobot brief`, `autobot_handoff_brief`, Tab 01 `📋 Brief` + offline fallback)
 - **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), TOCTOU-free pinned-IP loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
@@ -78,7 +213,7 @@ python3 mcp_server.py
    - Cross-process `fcntl.flock` (`data/.state.lock`) + `fsync()` + key-scoped atomic commits eliminate lost-update TOCTOU races and idle 6-second SSD churn.
    - Opt-in sovereign alert delivery (`notify.py`): HMAC-SHA256 signed webhooks (`X-Zoth-AutoBot-Signature: sha256=...`) strictly confined to loopback, RFC-1918 LAN, or Tailscale (`100.64.0.0/10`, `*.ts.net`) with socket-layer pinned-IP DNS-rebinding elimination (`resolve_sovereign_ip` + `build_pinned_opener`, blocking public internet, proxies, HTTP redirects & `169.254.169.254` cloud metadata), per-session cooldown deduplication, and optional local `notify-send` desktop alerts.
    - Portable state snapshot backup/restore (`schema: "zoth-autobot-state/v1"`) with strict schema validation and atomic rollback on malformed input.
-   - Hardened HTTP/SSE daemon with strict `urlparse` CORS allowlist, `POST` CSRF enforcement (`415`/`403`), 2 MB body cap (`413`), NUL-byte rejection (`400`), 64-subscriber SSE cap with transition `event: alert` broadcasts, `GET /metrics` Prometheus exposition, `SIGTERM` graceful shutdown, and `CSP frame-ancestors` for Studio embedding.
+   - Hardened HTTP/SSE daemon with strict `urlparse` CORS allowlist, `POST` CSRF enforcement (`415`/`403`), 2 MB body cap (`413`), NUL-byte rejection (`400`), 64-subscriber SSE cap with transition `event: alert` broadcasts, `GET /metrics` Prometheus exposition, RFC 9110 `Accept-Ranges: bytes` / `206 Partial Content` media streaming, `SIGTERM` graceful shutdown, and `CSP frame-ancestors` for Studio embedding.
    - Operational `diagnostics.py` powers 9-point `doctor` self-checks and repeatable `benchmark` latency/RSS measurements.
 
 ---
@@ -87,6 +222,8 @@ python3 mcp_server.py
 
 | Method & Route | Description |
 |---|---|
+| `GET /` & `GET /showcase` | Main multi-pane workstation (`index.html`) and standalone dual-theme video showcase landing page (`showcase.html`) |
+| `GET`/`HEAD /media/<file>` | Static showreel/walkthrough media with `Accept-Ranges: bytes`, `206 Partial Content` seeking, `416` range checks & strict `404` JSON on missing paths |
 | `GET`/`HEAD /health` | Daemon health, version, mode, thresholds, scan count, SSE subscribers, watcher error telemetry |
 | `GET`/`HEAD /metrics` | Prometheus / OpenMetrics `0.0.4` telemetry exposition (sessions, decisions, scan ms, cache ratio, RSS, bridges, alerts) |
 | `GET /api/overview` | Unified live snapshot: sessions, monitor metrics, Hermes profile breakdown, timeline summary, handoffs, fleet hygiene, bots, policy, ledger |
@@ -196,7 +333,7 @@ zoth-autobot open                  # Open http://127.0.0.1:8192
 pytest -v --cov=backfill --cov=bot_activity --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=runtime_integrator --cov=server --cov=synthesizer tests/
 
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
-python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py
+python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -q -ll *.py
 
 # Zero-dependency Node.js shared browser engine unit tests (14 tests)
 node --test tests/test_frontend_engine.mjs

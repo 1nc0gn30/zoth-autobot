@@ -61,6 +61,7 @@
     workspaces: [],
     backfillPreview: null,
     lightboxOpen: false,
+    showreelOpen: false,
     editingBlueprint: false,
     replayOpenFor: null,
     replayCache: {},
@@ -204,6 +205,62 @@
       btn.textContent = state.theme === 'light' ? 'Obsidian Dark' : 'Ivory Light';
       btn.setAttribute('aria-pressed', state.theme === 'light' ? 'true' : 'false');
     }
+  }
+
+  function selectShowreelClip(clipId, { autoplay = true } = {}) {
+    const tabs = $$('.showreel-clip-tab');
+    const target = tabs.find((t) => t.dataset.clipId === clipId) || tabs[0];
+    if (!target) return;
+    tabs.forEach((t) => {
+      const on = t === target;
+      t.classList.toggle('is-active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const video = $('#showreel-video');
+    const cap = $('#showreel-clip-caption');
+    const rawLink = $('#showreel-raw-link');
+    const nextSrc = target.dataset.clipSrc || '/media/zoth-autobot-showreel.mp4';
+    const nextPoster = target.dataset.clipPoster || '/media/zoth-autobot-showreel-poster.png';
+    if (cap) cap.textContent = target.dataset.clipCaption || '';
+    if (rawLink) rawLink.href = nextSrc;
+    if (video) {
+      try { video.pause(); } catch {}
+      if (video.getAttribute('src') !== nextSrc) {
+        video.setAttribute('src', nextSrc);
+        video.setAttribute('poster', nextPoster);
+        video.load();
+      } else {
+        try { video.currentTime = 0; } catch {}
+      }
+      video.muted = false;
+      if (autoplay) {
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {});
+        }
+      }
+    }
+  }
+
+  function openShowreelModal(clipId = 'showreel') {
+    const modal = $('#showreel-modal');
+    if (!modal) return;
+    modal.hidden = false;
+    state.showreelOpen = true;
+    selectShowreelClip(clipId, { autoplay: true });
+    $('#btn-close-showreel')?.focus();
+  }
+
+  function closeShowreelModal() {
+    const modal = $('#showreel-modal');
+    const video = $('#showreel-video');
+    if (video) {
+      try { video.pause(); } catch {}
+      try { video.currentTime = 0; } catch {}
+    }
+    if (modal) modal.hidden = true;
+    state.showreelOpen = false;
+    $('#btn-showreel-open')?.focus();
   }
 
   // Engine helpers (fmtTokens, fmtEta, offlineSimulate, buildOfflineBundle) imported from /autobot_engine.js
@@ -1669,7 +1726,7 @@
         host: 'local workstation',
         is_local: true,
         online: true,
-        version: ov.version || '4.1.0',
+        version: ov.version || '4.2.0',
         mode: ov.policy?.mode || 'copilot',
         sessions: Number(ov.summary?.total_sessions || 0),
         active: Number(ov.summary?.active_sessions || 0),
@@ -1691,7 +1748,7 @@
       <article class="fleet-card">
         <div class="session-top">
           <strong>${esc(n.host || n.peer_url)}</strong>
-          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.1.0')}` : 'OFFLINE'}</span>
+          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.2.0')}` : 'OFFLINE'}</span>
         </div>
         <div class="kpi-sub"><code>${esc(n.peer_url)}</code>${n.is_local ? ' · local' : ` · ${Number(n.latency_ms || 0).toFixed(1)}ms`}</div>
         ${n.online
@@ -3539,7 +3596,7 @@
             bundle = {
               ok: true,
               schema: 'zoth-autobot-bot/v1',
-              version: '4.1.0',
+              version: '4.2.0',
               exported_at: new Date().toISOString(),
               bot,
             };
@@ -4128,6 +4185,15 @@
       }
     });
 
+    $('#btn-showreel-open')?.addEventListener('click', () => openShowreelModal('showreel'));
+    $('#btn-close-showreel')?.addEventListener('click', closeShowreelModal);
+    $('#showreel-modal')?.addEventListener('click', (e) => {
+      if (e.target === $('#showreel-modal')) closeShowreelModal();
+    });
+    $$('.showreel-clip-tab').forEach((tab) => {
+      tab.addEventListener('click', () => selectShowreelClip(tab.dataset.clipId || 'showreel', { autoplay: true }));
+    });
+
     $('#btn-close-lightbox')?.addEventListener('click', closeMediaLightbox);
     $('#media-lightbox')?.addEventListener('click', (e) => {
       if (e.target === $('#media-lightbox')) closeMediaLightbox();
@@ -4137,6 +4203,10 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target?.tagName || '').toLowerCase();
       if (e.key === 'Escape') {
+        if (state.showreelOpen) {
+          closeShowreelModal();
+          return;
+        }
         if (state.lightboxOpen) {
           closeMediaLightbox();
           return;

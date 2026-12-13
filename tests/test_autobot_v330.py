@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import sqlite3
 import threading
@@ -274,7 +275,7 @@ def test_build_handoff_brief_sanitizes_secrets_injections_and_fences():
     }
     brief = synthesizer.build_handoff_brief(snap, verdict, vault_continuity=vc, rescue_threshold_pct=68.0)
     assert brief["ok"] is True
-    assert brief["version"] == "4.1.0"
+    assert brief["version"] == "4.2.0"
     assert brief["urgency"] == "CRITICAL"
     md = brief["markdown"]
     assert "# Context Handoff Brief" in md
@@ -385,3 +386,73 @@ def test_bridge_epoch_guards_prevent_stale_in_flight_cache_overwrite(isolated_en
         vc = bridge.fetch_vault_continuity("zoth-autobot", project="zoth-autobot", force=True)
     assert vc["vault_online"] is True
     assert len(bridge._VAULT_CACHE) == 0
+
+
+def test_showcase_page_and_http_range_media_streaming(isolated_env: Path):
+    """Verify /showcase HTML, full/partial 206 MP4 Range streaming, 416 invalid Range, and 404 missing media."""
+    mp4_path = server.PUBLIC_DIR / "media" / "zoth-autobot-showreel.mp4"
+    assert mp4_path.is_file(), f"Expected showreel MP4 at {mp4_path}"
+    mp4_size = mp4_path.stat().st_size
+    with mp4_path.open("rb") as fh:
+        first_1024 = fh.read(1024)
+    assert len(first_1024) == 1024
+
+    httpd = server.create_server("127.0.0.1", 0)
+    port = httpd.server_address[1]
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        # 1. GET /showcase -> 200 text/html with showreel video & zero filter: blur
+        with urllib.request.urlopen(f"{base}/showcase", timeout=5) as resp:
+            assert resp.status == 200
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            assert "text/html" in ctype
+            html = resp.read().decode("utf-8")
+            assert "zoth-autobot-showreel.mp4" in html
+            assert re.search(r"filter\s*:\s*blur", html, re.IGNORECASE) is None
+
+        # 2. GET /media/zoth-autobot-showreel.mp4 -> 200 video/mp4 + Accept-Ranges: bytes
+        with urllib.request.urlopen(f"{base}/media/zoth-autobot-showreel.mp4", timeout=8) as resp:
+            assert resp.status == 200
+            assert (resp.headers.get("Content-Type") or "").lower().startswith("video/mp4")
+            assert (resp.headers.get("Accept-Ranges") or "").lower() == "bytes"
+            full_bytes = resp.read()
+            assert len(full_bytes) == mp4_size
+
+        # 3. Range: bytes=0-1023 -> 206 Partial Content + exact Content-Range & 1024 bytes
+        req_range = urllib.request.Request(
+            f"{base}/media/zoth-autobot-showreel.mp4",
+            headers={"Range": "bytes=0-1023"},
+        )
+        with urllib.request.urlopen(req_range, timeout=5) as resp:
+            assert resp.status == 206
+            assert (resp.headers.get("Accept-Ranges") or "").lower() == "bytes"
+            assert resp.headers.get("Content-Range") == f"bytes 0-1023/{mp4_size}"
+            chunk = resp.read()
+            assert len(chunk) == 1024
+            assert chunk == first_1024
+
+        # 4. Invalid ranges -> 416 Requested Range Not Satisfiable
+        for bad_range in (f"bytes={mp4_size + 500}-{mp4_size + 999}", "bytes=500-100"):
+            req_bad = urllib.request.Request(
+                f"{base}/media/zoth-autobot-showreel.mp4",
+                headers={"Range": bad_range},
+            )
+            with pytest.raises(urllib.error.HTTPError) as excinfo:
+                urllib.request.urlopen(req_bad, timeout=5)
+            assert excinfo.value.code == 416
+            assert excinfo.value.headers.get("Content-Range") == f"bytes */{mp4_size}"
+
+        # 5. Missing media -> 404 JSON (not index.html)
+        with pytest.raises(urllib.error.HTTPError) as exc_miss:
+            urllib.request.urlopen(f"{base}/media/does-not-exist.mp4", timeout=5)
+        assert exc_miss.value.code == 404
+        assert "application/json" in (exc_miss.value.headers.get("Content-Type") or "").lower()
+        err_payload = json.loads(exc_miss.value.read().decode("utf-8"))
+        assert err_payload.get("ok") is False
+        assert err_payload.get("error") == "not_found"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

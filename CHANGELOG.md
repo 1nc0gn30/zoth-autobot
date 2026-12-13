@@ -2,6 +2,21 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [4.2.0] — 2026-12-13
+
+### 60fps Launch Showreel, Live UI Walkthrough Videos, Standalone `/showcase` Landing Page, Workstation Showreel Modal & HTTP Range Media Streaming
+- **Reproducible 60fps Video & Procedural Audio Pipeline (`scripts/media/*`, `docs/media/*`, `public/media/*`)**:
+  - Shipped 15.0s 1280×720 60fps H.264 Launch Showreel (`zoth-autobot-showreel.mp4` + inline GitHub autoplay `zoth-autobot-showreel.gif` + `zoth-autobot-showreel-poster.png`) mastered with pure-Python `-14.0 LUFS` procedural stereo audio.
+  - Shipped live Chrome CDP UI walkthrough captures for Tab 03 Bot Fleet Studio & Auto-Route Probe (`demo-fleet-studio.mp4`/`.gif`) and Tab 01–02 Live Agent Radar, Ivory Light Mode & 9/9 Proof Lab (`demo-live-radar-lab.mp4`/`.gif`), plus 5 high-resolution UI screenshots (`shot-*.png`).
+- **Standalone Product Showcase Page (`public/showcase.html`, `/showcase`)**:
+  - Added self-contained Obsidian Dark & Editorial Ivory Light showcase landing page with autoplaying muted hero showreel + 1-click unmute/restart (`-14 LUFS`), verified telemetry strip (`76` synced bots, `100/100` fleet health, `18` MCP tools, `3/3` runtimes ready, `0` external deps, `~45ms` overview), 2-column live UI walkthrough video cards, interactive AGY/Hermes/Muse/CLI quickstart tabs with 1-click Copy, 5-axis architecture breakdown, full JSON-LD `@graph` (`SoftwareApplication` + `FAQPage`), and OpenGraph/Twitter meta tags.
+- **Workstation Showreel Modal & HTTP `Range` Streaming (`public/index.html`, `public/app.js`, `public/styles.css`, `server.py`, `netlify.toml`)**:
+  - Added `▶ Showreel` trigger button, `Showcase ↗` link, and accessible `#showreel-modal` dialog with 3 clip tabs (`15s Launch Showreel`, `Bot Fleet Studio Walkthrough`, `Radar & Calibration Lab`), unmuted playback on click, and Escape/backdrop/close reset.
+  - Upgraded `server.py` with `/showcase` routing, strict `404` JSON responses on missing `/media/*` assets, and RFC 9110 `Accept-Ranges: bytes` / `206 Partial Content` / `416` media seeking, mirrored in `netlify.toml` redirects and media caching headers.
+- **Flagship Video-Powered `README.md` & Release Parity**:
+  - Upgraded `README.md` with inline hero GIF + full MP4/showcase links, walkthrough video embeds, 5-panel visual screenshot gallery, and live observed CLI outputs (`route`, `integrate`, `backfill`, `doctor`).
+  - Added pytest coverage for `/showcase`, `/media/*.mp4` full/partial `206` byte ranges, `416` invalid ranges, and `404` missing media handling.
+
 ## [4.1.0] — 2026-12-13
 
 ### Workspace Auto-Harvest, Bot Export/Import/Clone, Compact Table & Pagination, Empty Trash, Architecture Docs & Studio Live Auto-Route

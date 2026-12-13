@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.1.0 — Full-History AGY, Multi-Profile Hermes & Meta Muse Code Corpus Backfill Engine.
+Zoth AutoBot v4.2.0 — Full-History AGY, Multi-Profile Hermes & Meta Muse Code Corpus Backfill Engine.
 
 Scans historical conversations across all 3 AI runtimes, clusters sessions by canonical project
 family, aggregates multi-session telemetry (turns, writes, commands, pitfalls, files), runs each

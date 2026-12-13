@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.1.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
+Zoth AutoBot v4.2.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
 
 Zero-dependency Python 3 stdlib ThreadingHTTPServer with:
   - Single-flight serialized background AGY, Hermes & Meta Muse Code context-window watcher
@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "4.1.0"
+VERSION = "4.2.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -1186,6 +1186,8 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         if clean == "api" or clean.startswith("api/"):
             self._send_json({"ok": False, "error": "not_found", "path": "/" + clean}, HTTPStatus.NOT_FOUND, head_only=head_only)
             return
+        if clean == "showcase":
+            clean = "showcase.html"
         try:
             target = (PUBLIC_DIR / clean).resolve()
             target.relative_to(PUBLIC_DIR.resolve())
@@ -1193,6 +1195,9 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "forbidden"}, HTTPStatus.FORBIDDEN, head_only=head_only)
             return
         if not target.is_file():
+            if clean.startswith("media/") or clean.endswith((".mp4", ".webm", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".svg")):
+                self._send_json({"ok": False, "error": "not_found", "path": "/" + clean}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                return
             target = PUBLIC_DIR / "index.html"
             if not target.is_file():
                 self._send_json({"ok": False, "error": "not_found"}, HTTPStatus.NOT_FOUND, head_only=head_only)
@@ -1201,10 +1206,64 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         content_type = ctype or "application/octet-stream"
         if content_type.startswith("text/") or content_type in {"application/javascript", "application/json", "image/svg+xml"}:
             content_type += "; charset=utf-8"
-        data = target.read_bytes()
-        self._send_headers(int(HTTPStatus.OK), content_type, len(data))
+
+        file_size = target.stat().st_size
+        is_media = content_type.startswith(("video/", "audio/", "image/"))
+        extra_headers: dict[str, str] = {"Accept-Ranges": "bytes"}
+        if is_media:
+            extra_headers["Cache-Control"] = "public, max-age=3600"
+
+        range_hdr = (self.headers.get("Range") or "").strip()
+        if range_hdr.startswith("bytes=") and file_size > 0:
+            spec = range_hdr[len("bytes="):].split(",", 1)[0].strip()
+            parts = spec.split("-", 1)
+            start = 0
+            end = file_size - 1
+            valid_range = False
+            if len(parts) == 2:
+                s_raw, e_raw = parts[0].strip(), parts[1].strip()
+                try:
+                    if s_raw == "" and e_raw != "":
+                        suffix = int(e_raw)
+                        if suffix > 0:
+                            start = max(0, file_size - suffix)
+                            end = file_size - 1
+                            valid_range = True
+                    elif s_raw != "":
+                        start = int(s_raw)
+                        end = int(e_raw) if e_raw != "" else (file_size - 1)
+                        if 0 <= start <= end and start < file_size:
+                            end = min(end, file_size - 1)
+                            valid_range = True
+                except ValueError:
+                    valid_range = False
+            if not valid_range:
+                extra_headers["Content-Range"] = f"bytes */{file_size}"
+                self._send_headers(int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE), "text/plain; charset=utf-8", 0, extra=extra_headers)
+                return
+            chunk_len = (end - start) + 1
+            extra_headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            self._send_headers(int(HTTPStatus.PARTIAL_CONTENT), content_type, chunk_len, extra=extra_headers)
+            if not head_only:
+                with target.open("rb") as fh:
+                    fh.seek(start)
+                    remaining = chunk_len
+                    while remaining > 0:
+                        buf = fh.read(min(65536, remaining))
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
+                        remaining -= len(buf)
+            return
+
+        self._send_headers(int(HTTPStatus.OK), content_type, file_size, extra=extra_headers)
         if not head_only:
-            self.wfile.write(data)
+            with target.open("rb") as fh:
+                while True:
+                    buf = fh.read(65536)
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
 
     def _handle_sse(self) -> None:
         q = ENGINE.subscribe()

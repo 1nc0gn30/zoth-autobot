@@ -1,0 +1,1440 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zoth AutoBot v4.2.0 · Showcase &amp; Live Video Walkthroughs</title>
+  <meta name="description" content="15-second 60fps launch showreel, live Bot Fleet Studio and Agent Radar walkthrough clips, multi-runtime AGY/Hermes/Muse quickstart, and 5-axis Schmitt-Trigger equilibrium architecture for Zoth AutoBot v4.2.0.">
+  <link rel="canonical" href="https://zoth.nullai.tech/tools/zoth-autobot/showcase">
+  <meta property="og:title" content="Zoth AutoBot v4.2.0 · Showcase &amp; Live Video Walkthroughs">
+  <meta property="og:description" content="Local-first 5-axis context-window equilibrium governor, 18-tool stdio MCP server, and Bot Fleet Studio for Antigravity (AGY), Hermes Agent, and Meta Muse Code.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot/showcase">
+  <meta property="og:image" content="https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png">
+  <meta property="og:image:alt" content="Zoth AutoBot v4.2.0 Launch Showreel poster displaying live AGY, Hermes, and Meta Muse Code context telemetry">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@1nc0gn30">
+  <meta name="twitter:creator" content="@1nc0gn30">
+  <meta name="twitter:title" content="Zoth AutoBot v4.2.0 · Context-Window Autonomous Bot Governor">
+  <meta name="twitter:description" content="Zero external deps, 76 synced bots, 18 MCP tools, 3/3 runtimes ready. Watch the 60fps showreel and live UI walkthroughs.">
+  <meta name="twitter:image" content="https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      try {
+        var qs = new URLSearchParams(window.location.search);
+        var t = qs.get('theme');
+        if (t !== 'light' && t !== 'dark') {
+          t = localStorage.getItem('zoth_autobot_theme') || 'dark';
+        }
+        document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark');
+      } catch (e) {}
+    })();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": ["SoftwareApplication", "WebApplication"],
+        "name": "Zoth AutoBot",
+        "softwareVersion": "4.2.0",
+        "description": "Zero-dependency local-first 5-axis context-window equilibrium governor, multi-runtime auto-router, 18-tool stdio MCP server, and Bot Fleet Studio for Antigravity (AGY), multi-profile Hermes Agent, and Meta Muse Code.",
+        "url": "https://zoth.nullai.tech/tools/zoth-autobot/showcase",
+        "image": "https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, Web",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "creator": {
+          "@type": "Person",
+          "name": "Neal Frazier",
+          "affiliation": {
+            "@type": "Organization",
+            "name": "Neal Frazier Tech"
+          }
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does Zoth AutoBot prevent over-botting and under-botting?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Every live agent context window is scored across 5 quantitative axes — Entity Gravity, Commitment Depth, Context Compaction Horizon, Specialization ROI, and Anti-Bloat Novelty — gated by a Schmitt-Trigger hysteresis dwell loop (0.46 incubate / 0.70 forge), hourly spawn budget, subagent suppression, and a 68% pre-compaction rescue trigger."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Zoth AutoBot send transcripts or code to external servers?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Zoth AutoBot runs strictly on loopback port 8192 with zero third-party Python or JS runtime dependencies and zero cloud egress, reading AGY transcripts, multi-profile Hermes SQLite databases, and Meta Muse Code session JSONL files locally."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Zoth AutoBot free and open-access?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. All workstation features, CLI commands, 18 MCP tools, and media exports are 100% free and unlocked with optional Buy Us a Coffee support via Stripe or Solana tip."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root,
+    [data-theme="dark"] {
+      --bg-canvas: #0b0c10;
+      --bg-surface: #12141b;
+      --bg-elevated: #171a23;
+      --bg-well: #0e1016;
+      --bg-code: #090b10;
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(212, 175, 55, 0.38);
+      --text-primary: #f4f4f6;
+      --text-secondary: #b8c0cf;
+      --text-muted: #9aa3b5;
+      --accent: #d4af37;
+      --accent-dim: rgba(212, 175, 55, 0.14);
+      --accent-ink: #0b0c10;
+      --ok: #34d399;
+      --ok-dim: rgba(52, 211, 153, 0.14);
+      --info: #60a5fa;
+      --info-dim: rgba(96, 165, 250, 0.14);
+      --muse: #a78bfa;
+      --muse-dim: rgba(167, 139, 250, 0.14);
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+      --grid-line: rgba(212, 175, 55, 0.055);
+    }
+
+    [data-theme="light"] {
+      --bg-canvas: #fbf9f4;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f6f2e8;
+      --bg-well: #f1ece0;
+      --bg-code: #f3efe6;
+      --border-subtle: rgba(21, 23, 30, 0.12);
+      --border-strong: rgba(122, 88, 8, 0.38);
+      --text-primary: #15171e;
+      --text-secondary: #3f4654;
+      --text-muted: #525968;
+      --accent: #7a5808;
+      --accent-dim: rgba(122, 88, 8, 0.11);
+      --accent-ink: #ffffff;
+      --ok: #047857;
+      --ok-dim: rgba(4, 120, 87, 0.11);
+      --info: #1d4ed8;
+      --info-dim: rgba(29, 78, 216, 0.1);
+      --muse: #6d28d9;
+      --muse-dim: rgba(109, 40, 217, 0.1);
+      --shadow: 0 10px 28px rgba(21, 23, 30, 0.07);
+      --grid-line: rgba(122, 88, 8, 0.06);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-canvas);
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 56px 56px;
+      color: var(--text-primary);
+      font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+      overflow-x: clip;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+
+    code, pre {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    :is(button, a, [tabindex]):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 8px;
+      z-index: 200;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      left: 12px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      flex: 0 0 auto;
+      border-radius: 8px;
+      display: block;
+    }
+
+    .brand-name {
+      font-family: 'Space Grotesk', sans-serif;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: 0.08em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ver-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-dim);
+      color: var(--accent);
+      border: 1px solid var(--border-strong);
+      letter-spacing: 0.04em;
+    }
+
+    .brand-sub {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      letter-spacing: 0.1em;
+      color: var(--text-muted);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .btn-ghost,
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 38px;
+      padding: 7px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border-subtle);
+      white-space: nowrap;
+      transition: border-color 140ms ease, background 140ms ease, color 140ms ease, opacity 140ms ease;
+    }
+
+    .btn-ghost {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--border-strong);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+    }
+
+    .btn-sm {
+      min-height: 34px;
+      padding: 5px 11px;
+      font-size: 12px;
+    }
+
+    /* Container & Sections */
+    .page-wrap {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 28px 20px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 36px;
+    }
+
+    .eyebrow {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .section-title {
+      margin: 4px 0 0;
+      font-family: 'Syne', 'Space Grotesk', sans-serif;
+      font-size: clamp(20px, 2.5vw, 26px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+    }
+
+    .section-desc {
+      margin: 6px 0 0;
+      color: var(--text-secondary);
+      font-size: 14px;
+      max-width: 68ch;
+    }
+
+    /* Hero Split */
+    .hero-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      padding: 28px;
+      box-shadow: var(--shadow);
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.18fr);
+      gap: 28px;
+      align-items: center;
+    }
+
+    .hero-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .hero-title {
+      margin: 0;
+      font-family: 'Syne', 'Space Grotesk', sans-serif;
+      font-size: clamp(28px, 3.8vw, 44px);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+      color: var(--text-primary);
+    }
+
+    .hero-title-accent {
+      color: var(--accent);
+    }
+
+    .hero-sub {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 15px;
+      line-height: 1.6;
+      max-width: 56ch;
+    }
+
+    .hero-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .spec-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-well);
+      border: 1px solid var(--border-subtle);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .spec-pill--ok {
+      color: var(--ok);
+      background: var(--ok-dim);
+      border-color: rgba(52, 211, 153, 0.34);
+    }
+
+    .hero-ctas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 4px;
+    }
+
+    .hero-media {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .video-frame {
+      background: #07080c;
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    .video-frame video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #07080c;
+      object-fit: cover;
+    }
+
+    .video-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .video-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* Telemetry Strip */
+    .telemetry-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .telemetry-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 15px 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+
+    .telemetry-val {
+      font-family: 'Space Grotesk', system-ui, sans-serif;
+      font-size: clamp(21px, 2vw, 26px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      margin: 4px 0 3px;
+    }
+
+    .telemetry-val--gold { color: var(--accent); }
+    .telemetry-val--ok { color: var(--ok); }
+
+    .telemetry-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .telemetry-sub {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    /* Walkthrough Clips */
+    .clips-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .clip-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .clip-video-wrap {
+      background: #07080c;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .clip-video-wrap video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #07080c;
+      object-fit: cover;
+    }
+
+    .clip-body {
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1 1 auto;
+    }
+
+    .clip-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .clip-title {
+      margin: 0;
+      font-family: 'Space Grotesk', sans-serif;
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .clip-timestamps {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .clip-timestamps li {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .ts-code {
+      flex: 0 0 auto;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--accent-dim);
+      color: var(--accent);
+      border: 1px solid var(--border-strong);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    /* Quickstart Tabs */
+    .quickstart-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+
+    .tab-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .qs-tab {
+      min-height: 38px;
+      padding: 7px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-well);
+      color: var(--text-secondary);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .qs-tab:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+
+    .qs-tab.is-active {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .qs-panel[hidden] {
+      display: none;
+    }
+
+    .qs-panel-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .code-box {
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .code-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      background: var(--bg-well);
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .code-box pre {
+      margin: 0;
+      padding: 14px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text-primary);
+    }
+
+    .qs-notes {
+      background: var(--bg-well);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .qs-notes h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .qs-notes ul {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* 5-Axis Governor Grid */
+    .axes-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .axis-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .axis-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .axis-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 30px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 7px;
+      background: var(--accent-dim);
+      border: 1px solid var(--border-strong);
+      color: var(--accent);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .axis-metric {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .axis-card h3 {
+      margin: 2px 0 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .axis-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+    }
+
+    /* Footer */
+    .site-footer {
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+    }
+
+    .footer-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .footer-links,
+    .footer-support {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .footer-brand a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .footer-brand a:hover {
+      text-decoration: underline;
+    }
+
+    .support-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--accent-dim);
+      color: var(--accent);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .support-link:hover {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .toast-region {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 200;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(360px, calc(100vw - 32px));
+    }
+
+    .toast {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      box-shadow: var(--shadow);
+    }
+
+    /* Responsive Breakpoints */
+    @media (max-width: 1080px) {
+      .hero-card {
+        grid-template-columns: 1fr;
+        padding: 22px;
+      }
+      .telemetry-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .axes-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .qs-panel-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .clips-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .topbar-inner {
+        padding: 10px 14px;
+      }
+      .page-wrap {
+        padding: 18px 14px 36px;
+        gap: 24px;
+      }
+      .hero-card {
+        padding: 16px;
+        gap: 18px;
+      }
+      .telemetry-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .axes-grid {
+        grid-template-columns: 1fr;
+      }
+      .quickstart-card {
+        padding: 16px;
+      }
+      .btn-ghost,
+      .btn-primary,
+      .qs-tab,
+      .support-link {
+        min-height: 44px;
+      }
+      .topbar-actions {
+        width: 100%;
+      }
+      .topbar-actions .btn-primary,
+      .topbar-actions .btn-ghost {
+        flex: 1 1 auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#showcase-main">Skip to showcase</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand-lockup" href="/">
+        <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
+        <div>
+          <div class="brand-name">ZOTH AUTOBOT <span class="ver-badge">v4.2.0</span></div>
+          <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
+        </div>
+      </a>
+
+      <nav class="topbar-actions" aria-label="Showcase navigation">
+        <button type="button" class="btn-ghost" id="btn-theme-toggle" aria-label="Toggle Obsidian Dark and Editorial Ivory Light theme" aria-pressed="false">Ivory Light</button>
+        <a class="btn-ghost" href="https://github.com/1nc0gn30/zoth-autobot" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a class="btn-ghost" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer">☕ Buy Us a Coffee</a>
+        <a class="btn-primary" href="/">Open Live Workstation →</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="page-wrap" id="showcase-main" tabindex="-1">
+    <!-- HERO SPLIT -->
+    <section class="hero-card" aria-label="Zoth AutoBot Launch Showreel">
+      <div class="hero-copy">
+        <div class="eyebrow">CONTEXT-WINDOW AUTONOMOUS BOT GOVERNOR · LOCAL LOOPBACK :8192</div>
+        <h1 class="hero-title">
+          Decide Exactly When to <span class="hero-title-accent">Use, Evolve, or Forge</span> a Project Bot
+        </h1>
+        <p class="hero-sub">
+          Zoth AutoBot monitors live <strong>Antigravity (AGY)</strong>, <strong>multi-profile Hermes Agent</strong>, and <strong>Meta Muse Code</strong> context windows locally on <code>127.0.0.1:8192</code>. A 5-axis Schmitt-Trigger equilibrium governor blocks ephemeral Q&amp;A noise, deduplicates against your active fleet, rescues focused sessions before 68% context compaction, and auto-routes incoming tasks across all 3 runtimes.
+        </p>
+        <div class="hero-pills" aria-label="Key architectural guarantees">
+          <span class="spec-pill spec-pill--ok">100% Free &amp; Open-Access</span>
+          <span class="spec-pill">Zero Cloud Egress</span>
+          <span class="spec-pill">Python 3.10+ Stdlib Only</span>
+          <span class="spec-pill">9/9 Equilibrium Proofs (0% FP / 0% FN)</span>
+        </div>
+        <div class="hero-ctas">
+          <a class="btn-primary" href="/">Open Workstation →</a>
+          <a class="btn-ghost" href="#quickstart">Clone &amp; Install</a>
+          <a class="btn-ghost" href="https://zoth.nullai.tech/autobot" target="_blank" rel="noopener noreferrer">Zoth Studio /autobot ↗</a>
+        </div>
+      </div>
+
+      <div class="hero-media">
+        <div class="video-frame">
+          <video
+            id="hero-showreel"
+            src="/media/zoth-autobot-showreel.mp4"
+            poster="/media/zoth-autobot-showreel-poster.png"
+            autoplay
+            muted
+            loop
+            controls
+            playsinline
+            preload="metadata"
+            aria-label="Zoth AutoBot v4.2.0 15-second launch showreel"
+          ></video>
+        </div>
+        <div class="video-bar">
+          <button type="button" class="btn-primary btn-sm" id="btn-unmute-restart" aria-pressed="false">🔊 Unmute &amp; Restart (-14 LUFS Audio)</button>
+          <span class="video-meta">1280×720 · 60fps H.264 · -14.0 LUFS AAC</span>
+          <a class="btn-ghost btn-sm" href="/media/zoth-autobot-showreel.mp4" target="_blank" rel="noopener noreferrer">Open MP4 ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- VERIFIED TELEMETRY STRIP -->
+    <section aria-label="Verified Production Telemetry">
+      <div class="telemetry-grid">
+        <article class="telemetry-card">
+          <div class="eyebrow">ACTIVE FLEET</div>
+          <div class="telemetry-val telemetry-val--gold">76</div>
+          <div class="telemetry-label">Synced Bots</div>
+          <div class="telemetry-sub">Zoth Bot OS :8190 + local</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">ANTI-SPRAWL AUDIT</div>
+          <div class="telemetry-val telemetry-val--ok">100/100</div>
+          <div class="telemetry-label">Fleet Health</div>
+          <div class="telemetry-sub">0 duplicates · 9/9 proofs</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">JSON-RPC 2.0 STDIO</div>
+          <div class="telemetry-val">18</div>
+          <div class="telemetry-label">MCP Tools</div>
+          <div class="telemetry-sub">Route · Studio · Backfill · Brief</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">NATIVE HOOKS</div>
+          <div class="telemetry-val telemetry-val--ok">3/3</div>
+          <div class="telemetry-label">Runtimes Ready</div>
+          <div class="telemetry-sub">AGY · Hermes (7 profiles) · Muse</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">ZERO BLOAT</div>
+          <div class="telemetry-val">0</div>
+          <div class="telemetry-label">External Deps</div>
+          <div class="telemetry-sub">Python stdlib &amp; vanilla JS</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">SNAPSHOT LATENCY</div>
+          <div class="telemetry-val telemetry-val--gold">~45ms</div>
+          <div class="telemetry-label">Overview</div>
+          <div class="telemetry-sub">&lt;8ms warm scan · 0.37ms tail</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- LIVE UI WALKTHROUGH CLIPS -->
+    <section id="walkthroughs" aria-label="Live UI Walkthrough Clips">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">REAL CHROME CDP CAPTURES · LIVE :8192 DAEMON</div>
+          <h2 class="section-title">Live UI Walkthrough Clips</h2>
+          <p class="section-desc">Recorded directly against the running loopback workstation with real synced bots, real git dossiers, and live HTTP Range streaming.</p>
+        </div>
+        <a class="btn-ghost btn-sm" href="/?tab=fleet">Launch Bot Fleet Studio →</a>
+      </div>
+
+      <div class="clips-grid">
+        <article class="clip-card">
+          <div class="clip-video-wrap">
+            <video
+              src="/media/demo-fleet-studio.mp4"
+              poster="/media/zoth-autobot-showreel-poster.png"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Bot Fleet Studio, Work Dossier and Auto-Route Probe walkthrough video"
+            ></video>
+          </div>
+          <div class="clip-body">
+            <div class="clip-head">
+              <div>
+                <div class="eyebrow">TAB 03 · BOT FLEET STUDIO &amp; ROUTER</div>
+                <h3 class="clip-title">Bot Fleet Studio, Dossier &amp; Auto-Route Probe</h3>
+              </div>
+              <span class="spec-pill">10.7s · 1.27 MB</span>
+            </div>
+            <ul class="clip-timestamps">
+              <li><code class="ts-code">00:00–00:03</code><span>Compact Table &amp; pagination browsing across 76 live synced specialist bots.</span></li>
+              <li><code class="ts-code">00:03–00:06</code><span>Bot Work Dossier inspecting git commits, touched files, and sandboxed workspace media.</span></li>
+              <li><code class="ts-code">00:06–00:10</code><span>3/3 Runtime Integration Hub &amp; live <code>POST /api/route</code> returning injectable context.</span></li>
+            </ul>
+            <div>
+              <a class="btn-ghost btn-sm" href="/media/demo-fleet-studio.mp4" target="_blank" rel="noopener noreferrer">Open Full MP4 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="clip-card">
+          <div class="clip-video-wrap">
+            <video
+              src="/media/demo-live-radar-lab.mp4"
+              poster="/media/zoth-autobot-showreel-poster.png"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Live Agent Radar, Editorial Ivory Light Mode and 9/9 Calibration Proof Lab walkthrough video"
+            ></video>
+          </div>
+          <div class="clip-body">
+            <div class="clip-head">
+              <div>
+                <div class="eyebrow">TAB 01 &amp; TAB 02 · RADAR &amp; PROOF LAB</div>
+                <h3 class="clip-title">Live Agent Radar, Ivory Light &amp; 9/9 Proof Lab</h3>
+              </div>
+              <span class="spec-pill">9.8s · 0.78 MB</span>
+            </div>
+            <ul class="clip-timestamps">
+              <li><code class="ts-code">00:00–00:03</code><span>Compaction Horizon sparklines, burn velocity (<code>tok/min</code>), and 68% rescue cliff.</span></li>
+              <li><code class="ts-code">00:03–00:06</code><span>Instant Obsidian Dark ↔ Editorial Ivory Light dual-theme switch synced across routes.</span></li>
+              <li><code class="ts-code">00:06–00:09</code><span>Deterministic 9/9 Calibration Proof Suite (100% accuracy) &amp; interactive What-If Simulator.</span></li>
+            </ul>
+            <div>
+              <a class="btn-ghost btn-sm" href="/media/demo-live-radar-lab.mp4" target="_blank" rel="noopener noreferrer">Open Full MP4 ↗</a>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE QUICKSTART & MULTI-RUNTIME INTEGRATION TABS -->
+    <section id="quickstart" class="quickstart-card" aria-label="Quickstart and Multi-Runtime Integration">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">ZERO-DEPENDENCY INSTALL · AGY · HERMES · META MUSE CODE</div>
+          <h2 class="section-title">Quickstart &amp; Multi-Runtime Integration</h2>
+          <p class="section-desc">Clone once, wire all three AI coding runtimes with automatic <code>.bak</code> safety backups, and run the local control surface on port <code>8192</code>.</p>
+        </div>
+      </div>
+
+      <div class="tab-bar" role="tablist" aria-label="Runtime integration guides">
+        <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" aria-controls="qs-panel-agy" id="qs-tab-agy" data-qs-tab="agy">Antigravity (AGY)</button>
+        <button type="button" class="qs-tab" role="tab" aria-selected="false" aria-controls="qs-panel-hermes" id="qs-tab-hermes" data-qs-tab="hermes">Hermes Agent</button>
+        <button type="button" class="qs-tab" role="tab" aria-selected="false" aria-controls="qs-panel-muse" id="qs-tab-muse" data-qs-tab="muse">Meta Muse Code</button>
+        <button type="button" class="qs-tab" role="tab" aria-selected="false" aria-controls="qs-panel-cli" id="qs-tab-cli" data-qs-tab="cli">CLI One-Liners</button>
+      </div>
+
+      <!-- AGY -->
+      <div class="qs-panel" id="qs-panel-agy" role="tabpanel" aria-labelledby="qs-tab-agy">
+        <div class="qs-panel-grid">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>bash · Antigravity (AGY) Setup &amp; Verification</span>
+              <button type="button" class="btn-ghost btn-sm" data-copy-target="code-agy">📋 Copy</button>
+            </div>
+            <pre id="code-agy">git clone https://github.com/1nc0gn30/zoth-autobot.git
+cd zoth-autobot
+
+# 1. Start the local Control Surface &amp; SSE daemon on :8192
+python3 server.py &amp;
+
+# 2. Wire native MCP server + auto-route skill into ~/.gemini/config/
+python3 cli.py --local integrate --runtime agy --apply --table
+
+# 3. Verify live routing for a local repository
+python3 cli.py --local route "fix route_prompt_to_bot hysteresis" \
+  --cwd ~/NullAITech/zoth-autobot --runtime agy --table</pre>
+          </div>
+          <div class="qs-notes">
+            <h3>What AGY Integration Writes</h3>
+            <ul>
+              <li>Registers <code>zoth-autobot</code> (18 stdio MCP tools) inside <code>~/.gemini/config/mcp_config.json</code>.</li>
+              <li>Installs the <code>zoth-autobot</code> skill and standing auto-route rule with timestamped <code>.bak</code> snapshots.</li>
+              <li>Monitors <code>~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl</code> incrementally in <code>&lt;1ms</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- HERMES -->
+      <div class="qs-panel" id="qs-panel-hermes" role="tabpanel" aria-labelledby="qs-tab-hermes" hidden>
+        <div class="qs-panel-grid">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>bash · Multi-Profile Hermes Agent Setup (Main + All Profiles)</span>
+              <button type="button" class="btn-ghost btn-sm" data-copy-target="code-hermes">📋 Copy</button>
+            </div>
+            <pre id="code-hermes"># Wire main ~/.hermes/config.yaml + every ~/.hermes/profiles/*/config.yaml
+python3 cli.py --local integrate --runtime hermes --apply --table
+
+# Inspect multi-profile Hermes DB health &amp; active context normalization
+python3 cli.py --local doctor --table
+
+# Scan Hermes + AGY + Muse history to discover missing project bots
+python3 cli.py --local backfill --days 180 --require-workspace --table</pre>
+          </div>
+          <div class="qs-notes">
+            <h3>Multi-Profile Hermes Support</h3>
+            <ul>
+              <li>Auto-discovers <code>~/.hermes/state.db</code> plus all <code>~/.hermes/profiles/*/state.db</code> SQLite databases read-only with WAL awareness.</li>
+              <li>Normalizes active context fill using <code>api_call_count</code> and tracks <code>messages.compacted</code> resets.</li>
+              <li>Syncs MCP entries across main and profile configs with zero PyYAML dependency.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- MUSE -->
+      <div class="qs-panel" id="qs-panel-muse" role="tabpanel" aria-labelledby="qs-tab-muse" hidden>
+        <div class="qs-panel-grid">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>bash · Meta Muse Code Setup &amp; Live VR/Systems Tracking</span>
+              <button type="button" class="btn-ghost btn-sm" data-copy-target="code-muse">📋 Copy</button>
+            </div>
+            <pre id="code-muse"># Wire ~/.config/muse/settings.json &amp; ~/.config/muse/skills/zoth-autobot/SKILL.md
+python3 cli.py --local integrate --runtime muse --apply --table
+
+# Verify all 3 runtimes report READY
+python3 cli.py --local integrate --table
+
+# Simulate a Meta Muse Code cross-agent handoff cliff
+python3 cli.py --local simulate \
+  --prompt "Compile Quest VR shaders in ~/NullAITech/emberfall-vr" \
+  --runtime muse --fill 62 --turns 5 --mutations 5 --handoff</pre>
+          </div>
+          <div class="qs-notes">
+            <h3>Meta Muse Code Integration</h3>
+            <ul>
+              <li>Indexes <code>~/.local/share/muse/sessions/*/*/*/*/session.jsonl</code> via 4-level <code>os.scandir()</code> caching and PID checks.</li>
+              <li>Detects active <code>AGY ↔ Muse</code> cross-agent handoffs sharing a repo within 2 hours and enriches them with Chronicle Vault guardrails.</li>
+              <li>Exposes <code>autobot_route_bot</code> and <code>autobot_handoff_brief</code> directly inside Muse MCP sessions.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <!-- CLI ONE-LINERS -->
+      <div class="qs-panel" id="qs-panel-cli" role="tabpanel" aria-labelledby="qs-tab-cli" hidden>
+        <div class="qs-panel-grid">
+          <div class="code-box">
+            <div class="code-box-head">
+              <span>bash · Essential Daily CLI Commands (JSON Default · --table Terminal UI)</span>
+              <button type="button" class="btn-ghost btn-sm" data-copy-target="code-cli">📋 Copy</button>
+            </div>
+            <pre id="code-cli"># 9-point self-diagnostic &amp; 9/9 mathematical equilibrium proofs
+zoth-autobot doctor --table
+zoth-autobot calibration
+
+# Live compaction horizon watch &amp; 1-click sanitized handoff brief
+zoth-autobot timeline --table
+zoth-autobot brief &lt;session_id&gt; --md
+
+# Portable per-bot JSON export, import &amp; 1-click clone
+zoth-autobot bot-export zoth-autobot --out zoth-autobot.bot.json
+zoth-autobot bot-clone zoth-autobot --name "Zoth AutoBot Staging"
+
+# Launch the 18-tool JSON-RPC 2.0 stdio MCP server
+zoth-autobot mcp</pre>
+          </div>
+          <div class="qs-notes">
+            <h3>CLI &amp; MCP Parity</h3>
+            <ul>
+              <li>Identical binary wrapper synchronized across <code>~/.local/bin/zoth-autobot</code>, <code>/usr/local/bin/zoth-autobot</code>, and ZothOS chroot.</li>
+              <li>Pass <code>--local</code> on any command to execute deterministically offline without a running daemon.</li>
+              <li>Prometheus <code>0.0.4</code> telemetry exposed at <code>GET /metrics</code> and <code>zoth-autobot metrics</code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5-AXIS GOVERNOR & ARCHITECTURE BREAKDOWN -->
+    <section id="architecture" aria-label="5-Axis Equilibrium Governor Architecture">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">MATHEMATICAL EQUILIBRIUM · ZERO OVER-BOTTING / ZERO UNDER-BOTTING</div>
+          <h2 class="section-title">5-Axis Governor &amp; Local Architecture</h2>
+          <p class="section-desc">Each context window is scored continuously on five orthogonal signals and gated through Schmitt-Trigger hysteresis before a bot can be forged or evolved.</p>
+        </div>
+        <a class="btn-ghost btn-sm" href="https://github.com/1nc0gn30/zoth-autobot/blob/main/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Read ARCHITECTURE.md ↗</a>
+      </div>
+
+      <div class="axes-grid">
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">G</span>
+            <span class="axis-metric">Share &ge; 45%</span>
+          </div>
+          <h3>Entity Gravity &amp; Shannon Focus</h3>
+          <p>Measures repository and product-family concentration. Automatically refuses 1-turn Q&amp;A chatter, exact 50/50 two-repo ties, and broad multi-repo entropy sweeps.</p>
+        </article>
+
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">D</span>
+            <span class="axis-metric">3× Write Weight</span>
+          </div>
+          <h3>Sustained Commitment Depth</h3>
+          <p>Weights file writes, builds, and deploys 3× higher than passive reads and tracks cross-session recurrence so transient lookups never spawn persistent bots.</p>
+        </article>
+
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">W</span>
+            <span class="axis-metric">68% Rescue Cliff</span>
+          </div>
+          <h3>Context Compaction Horizon</h3>
+          <p>Dampens early <code>&lt;4%</code> fill windows, peaks across active <code>15%–68%</code> engineering sprints, and fires Pre-Compaction Rescue before memory loss at <code>&ge;68%</code> fill.</p>
+        </article>
+
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">F</span>
+            <span class="axis-metric">8 Archetypes</span>
+          </div>
+          <h3>Friction &amp; Specialization ROI</h3>
+          <p>Detects stack depth and resolved tool errors where distilling verified commands and guardrails into one of 8 specialist archetypes eliminates repeat debugging loops.</p>
+        </article>
+
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">N</span>
+            <span class="axis-metric">Dedupe Shield</span>
+          </div>
+          <h3>Anti-Bloat Novelty &amp; Subagent Cap</h3>
+          <p>Deduplicates against all synced Zoth Bot OS bots (<code>ROUTE_EXISTING</code> / <code>EVOLVE_BOT</code>), enforces post-forge idempotency, and rolls parallel worker subagents into the parent project.</p>
+        </article>
+
+        <article class="axis-card">
+          <div class="axis-card-top">
+            <span class="axis-badge">H</span>
+            <span class="axis-metric">0.46 / 0.70 Gate</span>
+          </div>
+          <h3>Schmitt-Trigger &amp; Local Security</h3>
+          <p>Strict <code>release &lt; incubate &lt; spawn</code> dwell loop, <code>fcntl.flock</code> atomic state, prompt-injection fencing, secret redaction, pinned-IP webhooks, and sandboxed SVG media previews.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        Engineered by <strong>Neal Frazier Tech</strong> (<a href="https://github.com/1nc0gn30/zoth-autobot" target="_blank" rel="noopener noreferrer">@1nc0gn30</a>) • <a href="https://nullai.tech" target="_blank" rel="noopener noreferrer">NullAI Platform</a>
+      </div>
+      <div class="footer-links">
+        <a class="btn-ghost btn-sm" href="/">Live Workstation</a>
+        <a class="btn-ghost btn-sm" href="https://github.com/1nc0gn30/zoth-autobot" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
+        <a class="btn-ghost btn-sm" href="https://zoth.nullai.tech/autobot" target="_blank" rel="noopener noreferrer">Zoth Studio /autobot ↗</a>
+      </div>
+      <div class="footer-support">
+        <a class="support-link" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer">☕ Buy Us a Coffee</a>
+        <button type="button" class="support-link" id="btn-copy-sol" data-sol-address="GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK" title="Copy Solana Tip Address: GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK">◎ SOL Tip</button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      'use strict';
+      const SOL_TIP = 'GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK';
+      const $ = (s) => document.querySelector(s);
+      const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+      function toast(msg) {
+        const host = $('#toast-region');
+        if (!host) return;
+        const el = document.createElement('div');
+        el.className = 'toast';
+        el.textContent = String(msg);
+        host.appendChild(el);
+        setTimeout(() => el.remove(), 3200);
+      }
+
+      async function copyText(text) {
+        const str = String(text || '');
+        if (navigator.clipboard && window.isSecureContext) {
+          try {
+            await navigator.clipboard.writeText(str);
+            return true;
+          } catch {}
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = str;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      }
+
+      function applyTheme(theme) {
+        const next = theme === 'light' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('zoth_autobot_theme', next); } catch {}
+        const btn = $('#btn-theme-toggle');
+        if (btn) {
+          btn.textContent = next === 'light' ? 'Obsidian Dark' : 'Ivory Light';
+          btn.setAttribute('aria-pressed', next === 'light' ? 'true' : 'false');
+        }
+      }
+
+      applyTheme(document.documentElement.getAttribute('data-theme') || 'dark');
+
+      $('#btn-theme-toggle')?.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+        applyTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+
+      const heroVid = $('#hero-showreel');
+      const unmuteBtn = $('#btn-unmute-restart');
+      unmuteBtn?.addEventListener('click', () => {
+        if (!heroVid) return;
+        try {
+          heroVid.muted = false;
+          heroVid.volume = 1.0;
+          heroVid.currentTime = 0;
+          const p = heroVid.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+          unmuteBtn.setAttribute('aria-pressed', 'true');
+          unmuteBtn.textContent = '🔊 Playing Unmuted (-14 LUFS) · Restart';
+        } catch {}
+      });
+
+      $$('[data-qs-tab]').forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const target = tab.dataset.qsTab;
+          $$('[data-qs-tab]').forEach((t) => {
+            const on = t.dataset.qsTab === target;
+            t.classList.toggle('is-active', on);
+            t.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          $$('.qs-panel').forEach((panel) => {
+            panel.hidden = panel.id !== `qs-panel-${target}`;
+          });
+        });
+      });
+
+      $$('[data-copy-target]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const pre = document.getElementById(btn.dataset.copyTarget);
+          if (!pre) return;
+          const ok = await copyText(pre.textContent || '');
+          const orig = btn.textContent;
+          btn.textContent = ok ? '✓ Copied' : 'Copy Failed';
+          toast(ok ? 'Copied quickstart commands to clipboard' : 'Clipboard unavailable — copy block manually');
+          setTimeout(() => { btn.textContent = orig; }, 1800);
+        });
+      });
+
+      $('#btn-copy-sol')?.addEventListener('click', async () => {
+        const ok = await copyText(SOL_TIP);
+        toast(ok ? `Copied Solana tip address: ${SOL_TIP.slice(0, 10)}…` : SOL_TIP);
+      });
+    })();
+  </script>
+</body>
+</html>

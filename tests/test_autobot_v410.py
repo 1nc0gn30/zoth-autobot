@@ -782,7 +782,7 @@ def test_v410_http_mcp_and_cli_full_matrix(
     studio_tool = next(t for t in mcp_server.TOOLS if t["name"] == "autobot_bot_studio")
     modes = set(studio_tool["inputSchema"]["properties"]["mode"]["enum"])
     assert {"inspect_workspace", "export", "clone", "empty_trash"}.issubset(modes)
-    assert mcp_server.SERVER_INFO["version"] == "4.1.0"
+    assert mcp_server.SERVER_INFO["version"] == "4.2.0"
 
     # Exercise MCP autobot_bot_studio full CRUD + v4.1.0 modes + error paths
     mcp_insp = mcp_server.execute_tool("autobot_bot_studio", {"mode": "inspect_workspace", "workspace_path": str(repo)})
@@ -856,9 +856,9 @@ def test_v410_http_mcp_and_cli_full_matrix(
             return exc.code, exc.read(), {k.lower(): v for k, v in exc.headers.items()}
 
     try:
-        # Health version is 4.1.0
+        # Health version is 4.2.0
         st, raw, _ = _req("/health")
-        assert st == 200 and json.loads(raw)["version"] == "4.1.0"
+        assert st == 200 and json.loads(raw)["version"] == "4.2.0"
 
         # GET /api/workspaces/inspect (200, 400 missing param, 400 missing dir, 403 outside root)
         st, raw, _ = _req(f"/api/workspaces/inspect?path={urllib.parse.quote(str(repo))}")

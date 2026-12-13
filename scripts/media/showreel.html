@@ -1,0 +1,1492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zoth AutoBot v4.2.0 — Deterministic 60fps Launch Showreel</title>
+<style>
+  @font-face {
+    font-family: 'InterLocal';
+    src: url('/fonts/Inter-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-SemiBold.woff2') format('woff2');
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-Bold.woff2') format('woff2');
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-ExtraBold.woff2') format('woff2');
+    font-weight: 800;
+    font-style: normal;
+    font-display: swap;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: #08090B;
+  }
+  canvas {
+    display: block;
+    width: 1280px;
+    height: 720px;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="720"></canvas>
+<script>
+(() => {
+  const W = 1280, H = 720;
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const SANS = "'InterLocal', 'Space Grotesk', 'Inter', 'Cantarell', 'Liberation Sans', sans-serif";
+  const MONO = "'JetBrainsLocal', 'JetBrains Mono', 'Fira Code', monospace";
+
+  const C = {
+    bg: '#08090B',
+    card: '#11141B',
+    cardHi: '#171C26',
+    well: '#0A0C12',
+    border: 'rgba(255, 255, 255, 0.11)',
+    borderSoft: 'rgba(255, 255, 255, 0.06)',
+    gold: '#D4AF37',
+    goldBright: '#F3D778',
+    goldDim: 'rgba(212, 175, 55, 0.15)',
+    goldStroke: 'rgba(212, 175, 55, 0.42)',
+    emerald: '#34D399',
+    emeraldDim: 'rgba(52, 211, 153, 0.15)',
+    emeraldStroke: 'rgba(52, 211, 153, 0.48)',
+    violet: '#A78BFA',
+    violetDim: 'rgba(167, 139, 250, 0.16)',
+    violetStroke: 'rgba(167, 139, 250, 0.48)',
+    coral: '#F87171',
+    coralDim: 'rgba(248, 113, 113, 0.17)',
+    coralStroke: 'rgba(248, 113, 113, 0.50)',
+    ink: '#F3F4F6',
+    muted: '#AEB8CA',
+    dim: '#6E7A91',
+  };
+
+  // ── Exact Claude-Motion Math Primitives (100% Deterministic, Zero Math.random) ──
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const prog = (t, t0, t1) => clamp01((t - t0) / Math.max(1e-6, t1 - t0));
+
+  function cubicBezier(p1x, p1y, p2x, p2y) {
+    return (x) => {
+      x = clamp01(x);
+      let lo = 0, hi = 1, u = x;
+      for (let i = 0; i < 14; i++) {
+        const inv = 1 - u;
+        const bx = 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+        if (bx < x) lo = u; else hi = u;
+        u = 0.5 * (lo + hi);
+      }
+      const inv = 1 - u;
+      return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+    };
+  }
+  const easeOut   = cubicBezier(0.16, 1.0, 0.30, 1.0);
+  const easeIn    = cubicBezier(0.60, 0.0, 0.90, 0.35);
+  const easeInOut = cubicBezier(0.65, 0.0, 0.35, 1.0);
+  const overshoot = cubicBezier(0.55, 0.0, 0.20, 1.12);
+
+  // Analytical damped harmonic spring (exact physics, pure function of dt)
+  function spring(dt, damping = 14, stiffness = 140, mass = 0.8) {
+    if (dt <= 0) return 0;
+    const w0 = Math.sqrt(stiffness / mass);
+    const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+    if (zeta < 1) {
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      const env = Math.exp(-zeta * w0 * dt);
+      return 1 - env * (Math.cos(wd * dt) + (zeta * w0 / wd) * Math.sin(wd * dt));
+    }
+    const env = Math.exp(-w0 * dt);
+    return 1 - env * (1 + w0 * dt);
+  }
+
+  // Deterministic PRNG for precomputed film grain frames
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Precompute 8 small grain tiles (reseeded on twos for living texture without cost)
+  const grainTiles = [];
+  for (let g = 0; g < 8; g++) {
+    const oc = document.createElement('canvas');
+    oc.width = 160; oc.height = 160;
+    const gctx = oc.getContext('2d');
+    const img = gctx.createImageData(160, 160);
+    const rng = mulberry32(9001 + g * 97);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = Math.floor(rng() * 255);
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    gctx.putImageData(img, 0, 0);
+    grainTiles.push(oc);
+  }
+
+  // ── Canvas Drawing Helpers ──
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function fillCard(x, y, w, h, r, opts = {}) {
+    ctx.save();
+    if (opts.shadow) {
+      ctx.shadowColor = opts.shadowColor || 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = opts.shadowBlur || 28;
+      ctx.shadowOffsetY = opts.shadowY || 10;
+    }
+    roundRect(x, y, w, h, r);
+    ctx.fillStyle = opts.fill || C.card;
+    ctx.fill();
+    ctx.restore();
+
+    if (opts.stroke !== false) {
+      ctx.save();
+      roundRect(x, y, w, h, r);
+      ctx.strokeStyle = opts.stroke || C.border;
+      ctx.lineWidth = opts.lineWidth || 1.25;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawPill(x, y, text, opts = {}) {
+    const font = opts.font || `700 13px ${MONO}`;
+    const px = opts.px ?? 14;
+    const h = opts.h ?? 30;
+    ctx.save();
+    ctx.font = font;
+    const tw = ctx.measureText(text).width;
+    const dotSpace = opts.dot ? 14 : 0;
+    const w = tw + px * 2 + dotSpace;
+    const bx = opts.align === 'right' ? x - w : (opts.align === 'center' ? x - w / 2 : x);
+    const by = y - h / 2;
+
+    if (opts.glow) {
+      ctx.shadowColor = opts.glow;
+      ctx.shadowBlur = 18;
+    }
+    roundRect(bx, by, w, h, h / 2);
+    ctx.fillStyle = opts.bg || C.goldDim;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = opts.border || C.goldStroke;
+    ctx.lineWidth = opts.lineWidth || 1.25;
+    ctx.stroke();
+
+    if (opts.dot) {
+      ctx.beginPath();
+      ctx.arc(bx + px + 3, y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = opts.dot;
+      ctx.fill();
+    }
+
+    ctx.fillStyle = opts.color || C.goldBright;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, bx + px + dotSpace, y + 0.5);
+    ctx.restore();
+    return w;
+  }
+
+  // Persistent Hero Anchor Shape: Zoth AutoBot Equilibrium Dial (matches public/icon.svg)
+  function drawEquilibriumDial(cx, cy, r, needleAngleRad, glowAlpha = 0.35, spinRad = 0) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // Outer ambient gold halo
+    if (glowAlpha > 0.01) {
+      const halo = ctx.createRadialGradient(0, 0, r * 0.25, 0, 0, r * 2.15);
+      halo.addColorStop(0, `rgba(212, 175, 55, ${0.30 * glowAlpha})`);
+      halo.addColorStop(0.5, `rgba(52, 211, 153, ${0.10 * glowAlpha})`);
+      halo.addColorStop(1, 'rgba(8, 9, 11, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 2.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Obsidian circular / rounded-square emblem housing
+    const box = r * 1.15;
+    roundRect(-box, -box, box * 2, box * 2, r * 0.46);
+    ctx.fillStyle = '#0B0C10';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(212, 175, 55, 0.52)';
+    ctx.lineWidth = Math.max(1.6, r * 0.055);
+    ctx.stroke();
+
+    ctx.rotate(spinRad);
+
+    // Dark dial track
+    const ringR = r * 0.72;
+    const lw = Math.max(3, r * 0.13);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = '#252B3B';
+    ctx.lineWidth = lw;
+    ctx.stroke();
+
+    // Sovereign Gold main equilibrium arc (bottom-left around top to bottom-right)
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, Math.PI * 0.72, Math.PI * 2.28, false);
+    ctx.strokeStyle = C.gold;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Emerald equilibrium sweet-spot crown arc at top
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, -Math.PI * 0.68, -Math.PI * 0.32, false);
+    ctx.strokeStyle = C.emerald;
+    ctx.lineWidth = lw * 1.05;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Needle
+    ctx.rotate(-spinRad + needleAngleRad);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(ringR * 0.78, 0);
+    ctx.strokeStyle = '#F4F4F6';
+    ctx.lineWidth = Math.max(2.2, r * 0.085);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Center golden pivot
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.21, 0, Math.PI * 2);
+    ctx.fillStyle = C.gold;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.08, 0, Math.PI * 2);
+    ctx.fillStyle = '#0B0C10';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // ── Living Background (Drifting Dot Grid + Scene-Tinted Radial Aura + Vignette) ──
+  function drawBackground(t, frame) {
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Rich scene-anchored sovereign gold + secondary accent radial aura (zero banding jitter!)
+    const g1 = ctx.createRadialGradient(W * 0.25, H * 0.22, 10, W * 0.25, H * 0.22, 540);
+    g1.addColorStop(0, 'rgba(212, 175, 55, 0.11)');
+    g1.addColorStop(0.55, 'rgba(212, 175, 55, 0.03)');
+    g1.addColorStop(1, 'rgba(8, 9, 11, 0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, W, H);
+
+    const secColor = t < 5.9 ? 'rgba(52, 211, 153, 0.08)' : (t < 9.3 ? 'rgba(167, 139, 250, 0.09)' : 'rgba(52, 211, 153, 0.09)');
+    const g2 = ctx.createRadialGradient(W * 0.80, H * 0.78, 20, W * 0.80, H * 0.78, 500);
+    g2.addColorStop(0, secColor);
+    g2.addColorStop(1, 'rgba(8, 9, 11, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle precision dot grid drifting crisply on integer pixels (zero sub-pixel shimmer!)
+    const pitch = 32;
+    const step = Math.floor(t * 4);
+    const ox = (step * 1) % pitch;
+    const oy = Math.floor(step * 0.5) % pitch;
+    ctx.fillStyle = 'rgba(212, 175, 55, 0.11)';
+    for (let y = -pitch + oy; y < H + pitch; y += pitch) {
+      for (let x = -pitch + ox; x < W + pitch; x += pitch) {
+        ctx.fillRect(x, y, 1.5, 1.5);
+      }
+    }
+
+    // Soft radial vignette
+    const vig = ctx.createRadialGradient(W / 2, H / 2, H * 0.36, W / 2, H / 2, W * 0.68);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.52)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawProgressBar(t, duration) {
+    const p = clamp01(t / duration);
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(76, 30, W - 152, 2.5);
+    const grad = ctx.createLinearGradient(76, 0, W - 76, 0);
+    grad.addColorStop(0, C.gold);
+    grad.addColorStop(0.65, C.goldBright);
+    grad.addColorStop(1, C.emerald);
+    ctx.fillStyle = grad;
+    ctx.fillRect(76, 30, (W - 152) * p, 2.5);
+    ctx.restore();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // SCENE 1 (0.00 - 2.80s): Zero Over-Botting. Zero Under-Botting.
+  // Frame 0 MUST BE RICH & POPULATED (Thumbnail Proof!)
+  // ═══════════════════════════════════════════════════════════════════════
+  function drawScene1(t) {
+    if (t > 2.85) return;
+    const ex = easeIn(prog(t, 2.42, 2.80));
+    const alpha = 1 - ex;
+    if (alpha <= 0.005) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, -ex * 28);
+
+    // Top-left persistent Equilibrium Dial + Lockup (already live on Frame 0!)
+    const dialAngle = -Math.PI * 0.48 + Math.sin(t * 2.2) * 0.28 + easeOut(prog(t, 0.35, 1.15)) * 0.52;
+    drawEquilibriumDial(108, 102, 28, dialAngle, 0.65 + 0.2 * Math.sin(t * 4));
+
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ZOTH AUTOBOT · v4.2.0', 154, 92);
+
+    ctx.font = `600 12px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('CONTEXT-WINDOW EQUILIBRIUM GOVERNOR · :8192', 154, 113);
+
+    // Top-right Live 3-Runtime Telemetry Strip (already visible on Frame 0!)
+    const stripX = 874, stripY = 82, stripW = 330, stripH = 40;
+    fillCard(stripX, stripY, stripW, stripH, 20, { fill: 'rgba(17, 20, 27, 0.92)', stroke: C.goldStroke });
+    const rtDots = [
+      { label: 'AGY', color: C.gold, x: stripX + 30 },
+      { label: 'HERMES', color: C.emerald, x: stripX + 124 },
+      { label: 'MUSE', color: C.violet, x: stripX + 240 },
+    ];
+    const pulse = 0.65 + 0.35 * Math.sin(t * 5.5);
+    rtDots.forEach((d, idx) => {
+      ctx.beginPath();
+      ctx.arc(d.x, stripY + 20, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = d.color;
+      ctx.globalAlpha = alpha * (idx === 0 ? pulse : 0.92);
+      ctx.fill();
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 13px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(d.label, d.x + 12, stripY + 20.5);
+    });
+
+    // Giant Crisp Two-Line Headline (visible at 100% on Frame 0, subtle micro-settle)
+    const subtleLift = (1 - easeOut(prog(t, 0.0, 0.45))) * 6;
+    ctx.save();
+    ctx.translate(0, subtleLift);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    // Line 1: Zero Over-Botting.
+    ctx.font = `800 62px ${SANS}`;
+    const z1 = 'Zero ';
+    ctx.fillStyle = C.ink;
+    ctx.fillText(z1, 76, 224);
+    const z1w = ctx.measureText(z1).width;
+    ctx.fillStyle = C.gold;
+    ctx.fillText('Over-Botting.', 76 + z1w, 224);
+
+    // Line 2: Zero Under-Botting.
+    ctx.fillStyle = C.ink;
+    ctx.fillText(z1, 76, 294);
+    ctx.fillStyle = C.emerald;
+    ctx.fillText('Under-Botting.', 76 + z1w, 294);
+
+    ctx.font = `500 20px ${SANS}`;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('Live context occupancy & 68% pre-compaction rescue across every running coding runtime.', 76, 340);
+    ctx.restore();
+
+    // 3 Live Runtime Context Occupancy Gauge Cards (already richly populated on Frame 0!)
+    const surgeP = overshoot(prog(t, 0.20, 1.15));
+    const cliffHit = spring(t - 1.12, 10, 220, 0.7);
+
+    const gauges = [
+      {
+        name: 'AGY',
+        sub: 'gemini-4-neon · Primary',
+        startPct: 62,
+        endPct: 74,
+        accent: C.gold,
+        color: t >= 1.05 ? C.coral : C.gold,
+        badge: t >= 1.05 ? '68% CLIFF · RESCUE READY' : 'APPROACHING 68% CLIFF',
+        badgeBg: t >= 1.05 ? C.coralDim : C.goldDim,
+        badgeBorder: t >= 1.05 ? C.coralStroke : C.goldStroke,
+        badgeInk: t >= 1.05 ? C.coral : C.goldBright,
+        alert: t >= 1.05,
+      },
+      {
+        name: 'HERMES',
+        sub: '7 Profiles · SQLite Live',
+        startPct: 43,
+        endPct: 48,
+        accent: C.emerald,
+        color: C.emerald,
+        badge: 'EQUILIBRIUM · SAFE',
+        badgeBg: C.emeraldDim,
+        badgeBorder: C.emeraldStroke,
+        badgeInk: C.emerald,
+        alert: false,
+      },
+      {
+        name: 'MUSE',
+        sub: 'Meta Muse Code · spark-1.3',
+        startPct: 54,
+        endPct: 62,
+        accent: C.violet,
+        color: C.violet,
+        badge: 'INCUBATING · DWELL 1/2',
+        badgeBg: C.violetDim,
+        badgeBorder: C.violetStroke,
+        badgeInk: C.violet,
+        alert: false,
+      },
+    ];
+
+    const cardW = 360, cardH = 248, gap = 24, baseY = 384;
+    gauges.forEach((g, idx) => {
+      const cx = 76 + idx * (cardW + gap);
+      const pct = Math.round(lerp(g.startPct, g.endPct, surgeP));
+      const isAlert = g.alert;
+      const pulseBorder = isAlert ? (0.55 + 0.35 * Math.sin((t - 1.05) * 9)) : 1;
+
+      fillCard(cx, baseY, cardW, cardH, 18, {
+        fill: C.card,
+        stroke: isAlert ? `rgba(248, 113, 113, ${pulseBorder})` : C.border,
+        lineWidth: isAlert ? 2.0 : 1.25,
+        shadow: true,
+        shadowColor: isAlert ? 'rgba(248, 113, 113, 0.22)' : 'rgba(0,0,0,0.45)',
+        shadowBlur: isAlert ? 30 : 20,
+      });
+
+      // Top colored accent hairline inside card
+      ctx.save();
+      roundRect(cx + 20, baseY + 1, cardW - 40, 3, 2);
+      ctx.fillStyle = g.color;
+      ctx.fill();
+      ctx.restore();
+
+      // Runtime header + dot
+      ctx.beginPath();
+      ctx.arc(cx + 30, baseY + 38, 5, 0, Math.PI * 2);
+      ctx.fillStyle = g.accent;
+      ctx.fill();
+
+      ctx.font = `800 18px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(g.name, cx + 44, baseY + 38);
+
+      ctx.font = `500 13px ${MONO}`;
+      ctx.fillStyle = C.dim;
+      ctx.fillText(g.sub, cx + 24, baseY + 62);
+
+      // Large crisp percentage
+      ctx.font = `800 54px ${MONO}`;
+      ctx.fillStyle = isAlert ? C.coral : C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(`${pct}%`, cx + 24, baseY + 132);
+
+      ctx.font = `600 13px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText('CTX OCCUPANCY', cx + cardW - 24, baseY + 128);
+
+      // Meter bar + 68% Compaction Cliff Gate
+      const barX = cx + 24, barY = baseY + 150, barW = cardW - 48, barH = 16;
+      roundRect(barX, barY, barW, barH, 8);
+      ctx.fillStyle = '#0A0D14';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Fill segment
+      const fillW = Math.max(12, barW * (pct / 100));
+      roundRect(barX, barY, fillW, barH, 8);
+      const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      if (isAlert) {
+        grad.addColorStop(0, C.gold);
+        grad.addColorStop(0.7, '#FB923C');
+        grad.addColorStop(1, C.coral);
+      } else {
+        grad.addColorStop(0, g.color);
+        grad.addColorStop(1, g.accent);
+      }
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // 68% Compaction Cliff vertical laser marker
+      const cliffX = barX + barW * 0.68;
+      ctx.save();
+      ctx.strokeStyle = C.coral;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(cliffX, barY - 7);
+      ctx.lineTo(cliffX, barY + barH + 7);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = `700 11px ${MONO}`;
+      ctx.fillStyle = C.coral;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('68% CLIFF', cliffX, barY + barH + 10);
+
+      // Bottom status badge
+      ctx.save();
+      const sc = isAlert ? (0.94 + 0.06 * clamp01(cliffHit)) : 1;
+      ctx.translate(cx + 24, baseY + 214);
+      ctx.scale(sc, sc);
+      drawPill(0, 0, g.badge, {
+        font: `700 12px ${MONO}`,
+        h: 28,
+        px: 12,
+        bg: g.badgeBg,
+        border: g.badgeBorder,
+        color: g.badgeInk,
+        dot: g.color,
+      });
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // SCENE 2 (2.70 - 6.00s): 5-Axis Equilibrium Governor
+  // ═══════════════════════════════════════════════════════════════════════
+  function drawScene2(t) {
+    if (t < 2.68 || t > 6.05) return;
+    const en = easeOut(prog(t, 2.70, 3.22));
+    const ex = easeIn(prog(t, 5.62, 6.00));
+    const alpha = en * (1 - ex);
+    if (alpha <= 0.005) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, (1 - en) * 26 - ex * 28);
+
+    // Header
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('02 · MATHEMATICAL EQUILIBRIUM · SCHMITT-TRIGGER GATE 0.70', 76, 80);
+
+    // 9/9 Proofs badge popping in cleanly
+    const pBadge = spring(t - 3.08, 10, 220, 0.7);
+    if (pBadge > 0.01) {
+      ctx.save();
+      ctx.translate(1204, 80);
+      ctx.scale(0.85 + 0.15 * pBadge, 0.85 + 0.15 * pBadge);
+      drawPill(0, 0, '✓ 9/9 PROOFS · 100% PASS', {
+        align: 'right',
+        font: `700 13px ${MONO}`,
+        h: 32,
+        px: 14,
+        bg: C.emeraldDim,
+        border: C.emeraldStroke,
+        color: C.emerald,
+      });
+      ctx.restore();
+    }
+
+    ctx.font = `800 48px ${SANS}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const hPrefix = '5-Axis Equilibrium ';
+    ctx.fillStyle = C.ink;
+    ctx.fillText(hPrefix, 76, 146);
+    ctx.fillStyle = C.gold;
+    ctx.fillText('Governor', 76 + ctx.measureText(hPrefix).width, 146);
+
+    // Hero Elastic Snap at t = 4.25s (1-Turn Q&A -> Deep Sprint FORGE_BOT 0.91)
+    const snap = clamp01(spring(t - 4.25, 8, 200, 1.0));
+    const snapRaw = t >= 4.25 ? spring(t - 4.25, 8, 200, 1.0) : 0;
+
+    // ── LEFT PANEL: Animated Golden Pentagon Radar ──
+    const rx = 76, ry = 182, rw = 532, rh = 456;
+    fillCard(rx, ry, rw, rh, 20, {
+      fill: C.card,
+      stroke: t >= 4.25 ? C.goldStroke : C.border,
+      lineWidth: t >= 4.25 ? 1.8 : 1.25,
+      shadow: true,
+    });
+
+    const cx = rx + rw / 2;
+    const cy = ry + rh / 2 + 12;
+    const R = 148;
+    const axes = [
+      { key: 'G', label: 'FOCUS',    ang: -Math.PI / 2 },
+      { key: 'D', label: 'DEPTH',    ang: -Math.PI / 2 + (2 * Math.PI * 1) / 5 },
+      { key: 'W', label: 'PRESSURE', ang: -Math.PI / 2 + (2 * Math.PI * 2) / 5 },
+      { key: 'F', label: 'SPEC GAIN',ang: -Math.PI / 2 + (2 * Math.PI * 3) / 5 },
+      { key: 'N', label: 'DEDUPE',   ang: -Math.PI / 2 + (2 * Math.PI * 4) / 5 },
+    ];
+
+    // Shockwave ring on hero snap (4.25s)
+    if (t >= 4.25 && t < 4.95) {
+      const sw = prog(t, 4.25, 4.95);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, lerp(R * 0.45, R * 1.38, easeOut(sw)), 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(212, 175, 55, ${(1 - sw) * 0.65})`;
+      ctx.lineWidth = 3 * (1 - sw) + 0.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Concentric pentagon grid rings
+    [0.25, 0.50, 0.75, 1.0].forEach((lvl) => {
+      ctx.beginPath();
+      axes.forEach((a, i) => {
+        const px = cx + Math.cos(a.ang) * R * lvl;
+        const py = cy + Math.sin(a.ang) * R * lvl;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    });
+
+    // Spokes + Axis Labels
+    axes.forEach((a, i) => {
+      const exX = cx + Math.cos(a.ang) * R;
+      const exY = cy + Math.sin(a.ang) * R;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(exX, exY);
+      ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const lx = cx + Math.cos(a.ang) * (R + 30);
+      const ly = cy + Math.sin(a.ang) * (R + 26);
+      ctx.font = `800 13px ${MONO}`;
+      ctx.fillStyle = t >= 4.25 ? C.goldBright : C.muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${a.key} · ${a.label}`, lx, ly);
+    });
+
+    // Dashed Schmitt-Trigger 0.70 Hysteresis Gate Polygon
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    axes.forEach((a, i) => {
+      const px = cx + Math.cos(a.ang) * R * 0.70;
+      const py = cy + Math.sin(a.ang) * R * 0.70;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.78)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    // Gate pill tag top-left inside radar card
+    drawPill(rx + 22, ry + 28, 'HYSTERESIS GATE · 0.70', {
+      font: `700 11px ${MONO}`,
+      h: 24,
+      px: 10,
+      bg: C.coralDim,
+      border: C.coralStroke,
+      color: C.coral,
+    });
+
+    // Animated Data Polygon (morphs cleanly from Q&A 0.28 -> Deep Sprint 0.91!)
+    const qaVals    = [0.22, 0.16, 0.18, 0.24, 0.72];
+    const forgeVals = [0.95, 0.92, 0.86, 0.91, 0.92];
+    const drawIn = easeOut(prog(t, 2.85, 3.35));
+
+    ctx.beginPath();
+    const verts = [];
+    axes.forEach((a, i) => {
+      const v = clamp01(lerp(qaVals[i], forgeVals[i], snapRaw)) * drawIn;
+      const px = cx + Math.cos(a.ang) * R * v;
+      const py = cy + Math.sin(a.ang) * R * v;
+      verts.push([px, py]);
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fillStyle = t >= 4.25
+      ? `rgba(212, 175, 55, ${0.14 + 0.16 * snap})`
+      : 'rgba(248, 113, 113, 0.18)';
+    ctx.fill();
+    ctx.strokeStyle = t >= 4.25 ? C.gold : C.coral;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Glowing Vertices
+    verts.forEach(([vx, vy]) => {
+      ctx.beginPath();
+      ctx.arc(vx, vy, t >= 4.25 ? 5.5 : 4, 0, Math.PI * 2);
+      ctx.fillStyle = t >= 4.25 ? C.emerald : C.coral;
+      ctx.fill();
+      ctx.strokeStyle = '#08090B';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+
+    // Center Composite Score Badge
+    const scoreVal = lerp(0.28, 0.91, clamp01(snapRaw));
+    ctx.beginPath();
+    ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(8, 9, 11, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = t >= 4.25 ? C.gold : C.coralStroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = `800 24px ${MONO}`;
+    ctx.fillStyle = t >= 4.25 ? C.goldBright : C.coral;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(scoreVal.toFixed(2), cx, cy - 3);
+
+    ctx.font = `700 9px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('SCORE', cx, cy + 16);
+
+    // ── RIGHT STACK: Card A (1-Turn Q&A Blocked) & Card B (Deep Sprint FORGE_BOT 0.91) ──
+    const sx = 636, sw = 568;
+
+    // Card A: 1-Turn Q&A -> HOLD_OBSERVE (Blocked)
+    const qaIn = clamp01(spring(t - 3.00, 14, 140, 0.8));
+    const qaDim = t >= 4.25 ? lerp(1.0, 0.44, easeOut(prog(t, 4.25, 4.55))) : 1.0;
+    ctx.save();
+    ctx.globalAlpha = alpha * qaIn * qaDim;
+    ctx.translate(lerp(28, 0, qaIn), 0);
+
+    fillCard(sx, 182, sw, 208, 18, {
+      fill: C.card,
+      stroke: t < 4.25 ? C.coralStroke : C.border,
+      lineWidth: t < 4.25 ? 1.8 : 1.25,
+    });
+
+    ctx.font = `800 24px ${SANS}`;
+    ctx.fillStyle = C.ink;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('1-Turn Q&A', sx + 26, 224);
+
+    drawPill(sx + sw - 24, 224, 'HOLD_OBSERVE · BLOCKED', {
+      align: 'right',
+      font: `700 12px ${MONO}`,
+      h: 30,
+      px: 12,
+      bg: C.coralDim,
+      border: C.coralStroke,
+      color: C.coral,
+      dot: C.coral,
+    });
+
+    ctx.font = `500 14px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('1 turn · 0 writes · 14% fill · ephemeral lookup', sx + 26, 260);
+
+    // Mini score bar (0.28 vs 0.70 gate)
+    const mbX = sx + 26, mbW = sw - 52, mbY = 290;
+    roundRect(mbX, mbY, mbW, 14, 7);
+    ctx.fillStyle = C.well;
+    ctx.fill();
+    roundRect(mbX, mbY, mbW * 0.28 * qaIn, 14, 7);
+    ctx.fillStyle = C.coral;
+    ctx.fill();
+    // 0.70 gate line
+    ctx.strokeStyle = C.gold;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(mbX + mbW * 0.70, mbY - 6);
+    ctx.lineTo(mbX + mbW * 0.70, mbY + 20);
+    ctx.stroke();
+
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.coral;
+    ctx.fillText('0.28 < 0.70 GATE', mbX, 330);
+    ctx.fillStyle = C.dim;
+    ctx.textAlign = 'right';
+    ctx.fillText('OVER-BOTTING REFUSED', sx + sw - 26, 330);
+
+    ctx.font = `500 14.5px ${SANS}`;
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = 'left';
+    ctx.fillText('Zero noise bots forged for quick lookups or multi-repo sweeps.', sx + 26, 364);
+    ctx.restore();
+
+    // Card B: Deep Sprint -> FORGE_BOT (0.91)
+    const fbIn = t >= 4.22 ? clamp01(spring(t - 4.25, 10, 190, 0.75)) : 0;
+    const fbPreview = t < 4.22 ? 0.26 : 1.0;
+    ctx.save();
+    ctx.globalAlpha = alpha * Math.max(fbPreview, fbIn);
+    const bumpScale = t >= 4.25 ? (0.97 + 0.03 * clamp01(snapRaw)) : 0.97;
+    ctx.translate(sx + sw / 2, 524);
+    ctx.scale(bumpScale, bumpScale);
+    ctx.translate(-(sx + sw / 2), -524);
+
+    fillCard(sx, 412, sw, 226, 18, {
+      fill: t >= 4.25 ? C.cardHi : C.card,
+      stroke: t >= 4.25 ? C.gold : C.border,
+      lineWidth: t >= 4.25 ? 2.2 : 1.25,
+      shadow: t >= 4.25,
+      shadowColor: 'rgba(212, 175, 55, 0.28)',
+      shadowBlur: 34,
+    });
+
+    ctx.font = `800 24px ${SANS}`;
+    ctx.fillStyle = C.ink;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Deep Sprint', sx + 26, 454);
+
+    drawPill(sx + sw - 24, 454, t >= 4.25 ? '⚡ FORGE_BOT · 0.91' : 'AWAITING HYSTERESIS', {
+      align: 'right',
+      font: `800 13px ${MONO}`,
+      h: 32,
+      px: 14,
+      bg: t >= 4.25 ? C.gold : C.goldDim,
+      border: C.gold,
+      color: t >= 4.25 ? '#08090B' : C.goldBright,
+      glow: t >= 4.25 ? 'rgba(212, 175, 55, 0.45)' : null,
+    });
+
+    ctx.font = `500 14px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.fillText('8 turns · 7 writes · 74% fill · 2 dwell ticks', sx + 26, 492);
+
+    // Score bar shooting past 0.70 gate to 0.91!
+    const fbBarFill = t >= 4.25 ? lerp(0.55, 0.91, clamp01(overshoot(prog(t, 4.25, 4.82)))) : 0.55;
+    roundRect(mbX, 520, mbW, 16, 8);
+    ctx.fillStyle = C.well;
+    ctx.fill();
+    const fGrad = ctx.createLinearGradient(mbX, 0, mbX + mbW, 0);
+    fGrad.addColorStop(0, C.gold);
+    fGrad.addColorStop(1, C.emerald);
+    roundRect(mbX, 520, mbW * fbBarFill, 16, 8);
+    ctx.fillStyle = fGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(mbX + mbW * 0.70, 513);
+    ctx.lineTo(mbX + mbW * 0.70, 543);
+    ctx.stroke();
+
+    ctx.font = `800 14px ${MONO}`;
+    ctx.fillStyle = C.goldBright;
+    ctx.textAlign = 'left';
+    ctx.fillText(t >= 4.25 ? '0.91 > 0.70 SCHMITT GATE CLEARED' : '0.55 · INCUBATING…', mbX, 566);
+
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.emerald;
+    ctx.textAlign = 'right';
+    ctx.fillText('9/9 PROOFS · 100%', sx + sw - 26, 566);
+
+    ctx.font = `500 14.5px ${SANS}`;
+    ctx.fillStyle = C.ink;
+    ctx.textAlign = 'left';
+    ctx.fillText('Synthesizes specialist blueprint & saves memories pre-compaction.', sx + 26, 606);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // SCENE 3 (5.88 - 9.40s): Multi-Runtime Auto-Router
+  // ═══════════════════════════════════════════════════════════════════════
+  function drawScene3(t) {
+    if (t < 5.85 || t > 9.45) return;
+    const en = easeOut(prog(t, 5.88, 6.32));
+    const ex = easeIn(prog(t, 9.02, 9.40));
+    const alpha = en * (1 - ex);
+    if (alpha <= 0.005) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, (1 - en) * 24 - ex * 28);
+
+    // Header
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('03 · NATIVE RUNTIME HOOKS · MCP TOOL autobot_route_bot', 76, 80);
+
+    drawPill(1204, 80, '3/3 RUNTIMES SYNCED', {
+      align: 'right',
+      font: `700 13px ${MONO}`,
+      h: 32,
+      px: 14,
+      bg: C.emeraldDim,
+      border: C.emeraldStroke,
+      color: C.emerald,
+      dot: C.emerald,
+    });
+
+    ctx.font = `800 48px ${SANS}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const hPre = 'Multi-Runtime ';
+    ctx.fillStyle = C.ink;
+    ctx.fillText(hPre, 76, 146);
+    ctx.fillStyle = C.gold;
+    ctx.fillText('Auto-Router', 76 + ctx.measureText(hPre).width, 146);
+
+    const hubX = 548, hubY = 408;
+
+    // ── Animated Signal Fibers (Left Runtimes -> Center Router Hub) ──
+    const runtimes = [
+      { name: 'AGY', sub: 'Antigravity · MCP + Hooks', color: C.gold, y: 256, start: 6.10 },
+      { name: 'Hermes', sub: '+7 Profiles · Plugin Hook', color: C.emerald, y: 408, start: 6.26 },
+      { name: 'Meta Muse Code', sub: 'Native Hook + Skill', color: C.violet, y: 560, start: 6.42 },
+    ];
+
+    runtimes.forEach((rt, i) => {
+      const p = clamp01(spring(t - rt.start, 14, 150, 0.8));
+      const x0 = 382, y0 = rt.y;
+      const x1 = hubX - 68, y1 = hubY;
+      const c1x = x0 + 54, c2x = x1 - 54;
+
+      // Fiber line
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.bezierCurveTo(c1x, y0, c2x, y1, x1, y1);
+      ctx.strokeStyle = rt.color;
+      ctx.globalAlpha = alpha * 0.42 * p;
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      // Traveling photon packet along bezier
+      const flow = ((t - rt.start) * 1.15 + i * 0.27) % 1;
+      if (t > rt.start + 0.15) {
+        const u = clamp01(flow);
+        const inv = 1 - u;
+        const px = inv*inv*inv*x0 + 3*inv*inv*u*c1x + 3*inv*u*u*c2x + u*u*u*x1;
+        const py = inv*inv*inv*y0 + 3*inv*inv*u*y0 + 3*inv*u*u*y1 + u*u*u*y1;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(px, py, 5, 0, Math.PI * 2);
+        ctx.fillStyle = rt.color;
+        ctx.shadowColor = rt.color;
+        ctx.shadowBlur = 14;
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Runtime Card
+      ctx.save();
+      ctx.globalAlpha = alpha * p;
+      ctx.translate(lerp(-24, 0, p), 0);
+      fillCard(76, rt.y - 58, 306, 116, 16, {
+        fill: C.card,
+        stroke: C.border,
+        shadow: true,
+      });
+      // Colored left spine
+      roundRect(78, rt.y - 38, 4, 76, 2);
+      ctx.fillStyle = rt.color;
+      ctx.fill();
+
+      ctx.font = `800 21px ${SANS}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rt.name, 100, rt.y - 14);
+
+      ctx.font = `600 13px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText(rt.sub, 100, rt.y + 14);
+
+      // Output port dot
+      ctx.beginPath();
+      ctx.arc(382, rt.y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = rt.color;
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // ── Outgoing Laser Fiber (Center Hub -> Decision Panel) ──
+    const outP = easeOut(prog(t, 6.66, 6.95));
+    if (outP > 0.01) {
+      const ox0 = hubX + 68, ox1 = 706;
+      const curX = lerp(ox0, ox1, outP);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(ox0, hubY);
+      ctx.lineTo(curX, hubY);
+      ctx.strokeStyle = C.emerald;
+      ctx.lineWidth = 3.5;
+      ctx.shadowColor = C.emerald;
+      ctx.shadowBlur = 16;
+      ctx.stroke();
+
+      // Pulse travelling right
+      const u = ((t - 6.72) * 1.6) % 1;
+      if (t > 6.90) {
+        const px = lerp(ox0, ox1, u);
+        ctx.beginPath();
+        ctx.arc(px, hubY, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // ── Center Router Hub (Persistent Equilibrium Dial) ──
+    const hubPop = clamp01(spring(t - 6.02, 12, 180, 0.8));
+    ctx.save();
+    ctx.translate(hubX, hubY);
+    ctx.scale(0.8 + 0.2 * hubPop, 0.8 + 0.2 * hubPop);
+    // Outer rotating dashed ring
+    ctx.save();
+    ctx.rotate(t * 0.9);
+    ctx.beginPath();
+    ctx.arc(0, 0, 68, 0, Math.PI * 2);
+    ctx.setLineDash([8, 6]);
+    ctx.strokeStyle = C.goldStroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
+
+    drawEquilibriumDial(0, 0, 44, -Math.PI * 0.5 + Math.sin(t * 3.8) * 0.4, 0.85);
+    ctx.restore();
+
+    // Hub mono label
+    drawPill(hubX, hubY + 94, 'autobot_route_bot', {
+      align: 'center',
+      font: `700 12px ${MONO}`,
+      h: 28,
+      px: 12,
+      bg: C.cardHi,
+      border: C.goldStroke,
+      color: C.goldBright,
+    });
+
+    // ── RIGHT PANEL: USE_EXISTING_BOT · 98% + Streaming Context Block ──
+    const rcIn = clamp01(spring(t - 6.84, 12, 175, 0.78));
+    ctx.save();
+    ctx.globalAlpha = alpha * Math.max(0.01, rcIn);
+    ctx.translate(lerp(30, 0, rcIn), 0);
+
+    const px = 706, py = 196, pw = 498, ph = 424;
+    fillCard(px, py, pw, ph, 20, {
+      fill: C.card,
+      stroke: C.emeraldStroke,
+      lineWidth: 1.8,
+      shadow: true,
+      shadowColor: 'rgba(52, 211, 153, 0.20)',
+      shadowBlur: 32,
+    });
+
+    // Emerald Hero Decision Banner
+    drawPill(px + 24, py + 38, '✓ USE_EXISTING_BOT · 98%', {
+      font: `800 15px ${MONO}`,
+      h: 36,
+      px: 16,
+      bg: C.emerald,
+      border: C.emerald,
+      color: '#061510',
+      glow: 'rgba(52, 211, 153, 0.45)',
+    });
+
+    ctx.font = `700 12px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ZERO DUPLICATES', px + pw - 24, py + 38);
+
+    // Code Terminal Well
+    const wx = px + 24, wy = py + 76, ww = pw - 48, wh = 278;
+    fillCard(wx, wy, ww, wh, 14, { fill: C.well, stroke: 'rgba(255,255,255,0.09)' });
+
+    // Terminal header dots
+    [C.coral, C.gold, C.emerald].forEach((col, di) => {
+      ctx.beginPath();
+      ctx.arc(wx + 20 + di * 16, wy + 20, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = col;
+      ctx.fill();
+    });
+    ctx.font = `600 11px ${MONO}`;
+    ctx.fillStyle = C.dim;
+    ctx.textAlign = 'right';
+    ctx.fillText('LIVE CONTEXT INJECTION', wx + ww - 18, wy + 20);
+
+    const codeLines = [
+      { text: '<ZOTH_AUTOBOT_ACTIVE_BOT>', color: C.goldBright },
+      { text: '  bot_id:     "zoth-autobot"', color: C.ink },
+      { text: '  route:      USE_EXISTING_BOT', color: C.emerald },
+      { text: '  confidence: 0.98 (exact repo)', color: C.emerald },
+      { text: '  memories:   14 pinned invariants', color: C.ink },
+      { text: '  verify:     pytest -q && node -c', color: C.violet },
+      { text: '</ZOTH_AUTOBOT_ACTIVE_BOT>', color: C.goldBright },
+    ];
+
+    const totalChars = codeLines.reduce((acc, l) => acc + l.text.length, 0);
+    const typeP = prog(t, 7.05, 8.25);
+    let budget = Math.floor(typeP * totalChars);
+
+    ctx.font = `600 15.5px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    let lastX = wx + 20, lastY = wy + 60;
+
+    codeLines.forEach((line, li) => {
+      const ly = wy + 60 + li * 31;
+      if (budget <= 0) return;
+      const shown = line.text.slice(0, budget);
+      budget -= line.text.length;
+      ctx.fillStyle = line.color;
+      ctx.fillText(shown, wx + 20, ly);
+      lastX = wx + 20 + ctx.measureText(shown).width + 3;
+      lastY = ly;
+    });
+
+    // Caret blinking at 2.4 Hz
+    const caretOn = typeP < 1 ? true : (Math.floor(t * 2.4 * 2) % 2 === 0);
+    if (t >= 7.02 && caretOn) {
+      ctx.fillStyle = C.gold;
+      ctx.fillRect(lastX, lastY - 9, 9, 18);
+    }
+
+    // Bottom status footer
+    ctx.font = `600 13px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = 'left';
+    ctx.fillText('127.0.0.1:8192/api/route · 0ms cloud egress', px + 24, py + ph - 32);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // SCENE 4 (9.28 - 12.58s): Bot Fleet Studio & Full-History Backfill
+  // ═══════════════════════════════════════════════════════════════════════
+  function drawScene4(t) {
+    if (t < 9.25 || t > 12.62) return;
+    const en = easeOut(prog(t, 9.28, 9.72));
+    const ex = easeIn(prog(t, 12.22, 12.58));
+    const alpha = en * (1 - ex);
+    if (alpha <= 0.005) return;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, (1 - en) * 24 - ex * 28);
+
+    // Header
+    ctx.font = `700 13px ${MONO}`;
+    ctx.fillStyle = C.gold;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('04 · UNIFIED FLEET STUDIO · ZOTH BOT OS (:8190)', 76, 80);
+
+    drawPill(1204, 80, '100/100 · OPTIMAL HYGIENE', {
+      align: 'right',
+      font: `700 13px ${MONO}`,
+      h: 32,
+      px: 14,
+      bg: C.emeraldDim,
+      border: C.emeraldStroke,
+      color: C.emerald,
+      dot: C.emerald,
+    });
+
+    ctx.font = `800 46px ${SANS}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const hPre = 'Bot Fleet Studio & ';
+    ctx.fillStyle = C.ink;
+    ctx.fillText(hPre, 76, 146);
+    ctx.fillStyle = C.gold;
+    ctx.fillText('Full-History Backfill', 76 + ctx.measureText(hPre).width, 146);
+
+    // ── Top Pipeline Banner: 4,713 Sessions -> 76 Synced Bots · 100/100 Optimal ──
+    const cntP = easeOut(prog(t, 9.45, 10.22));
+    const sessions = Math.round(lerp(0, 4713, cntP)).toLocaleString('en-US');
+    const bots = Math.round(lerp(0, 76, cntP));
+    const score = Math.round(lerp(0, 100, cntP));
+
+    fillCard(76, 180, 1128, 116, 18, {
+      fill: C.cardHi,
+      stroke: C.goldStroke,
+      lineWidth: 1.5,
+      shadow: true,
+    });
+
+    const stats = [
+      { cx: 256, val: sessions, label: 'HISTORICAL SESSIONS HARVESTED', color: C.ink },
+      { cx: 640, val: `${bots} BOTS`, label: 'SYNCED SPECIALIST FLEET', color: C.goldBright },
+      { cx: 1024, val: `${score}/100`, label: 'OPTIMAL · ZERO SPRAWL', color: C.emerald },
+    ];
+    stats.forEach((st) => {
+      ctx.font = `800 42px ${MONO}`;
+      ctx.fillStyle = st.color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(st.val, st.cx, 224);
+
+      ctx.font = `700 12px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText(st.label, st.cx, 266);
+    });
+
+    // Animated gold arrows between pipeline stages
+    [448, 832].forEach((ax, idx) => {
+      const pulseX = ax + Math.sin(t * 6 - idx) * 5;
+      ctx.font = `800 28px ${MONO}`;
+      ctx.fillStyle = C.gold;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('→', pulseX, 232);
+    });
+
+    // ── Bottom 2×2 Feature Bento Grid ──
+    const features = [
+      {
+        x: 76, y: 320, start: 10.12,
+        tag: 'CARDS / TABLE', tagColor: C.goldBright, tagBg: C.goldDim, tagBorder: C.goldStroke,
+        title: 'Cards & Compact Table Views',
+        desc: 'Filter 76 bots by engine or archetype and flip views live.',
+        accent: C.gold,
+      },
+      {
+        x: 652, y: 320, start: 10.30,
+        tag: 'GIT DOSSIERS', tagColor: C.emerald, tagBg: C.emeraldDim, tagBorder: C.emeraldStroke,
+        title: 'Git Work & Commit Dossiers',
+        desc: 'Inspect commits, touched files & brain summaries per bot.',
+        accent: C.emerald,
+      },
+      {
+        x: 76, y: 486, start: 10.48,
+        tag: 'CSP SANDBOX', tagColor: C.violet, tagBg: C.violetDim, tagBorder: C.violetStroke,
+        title: 'SVG-Sandboxed Media Gallery',
+        desc: 'Safe artifact previews with strict zero-XSS SVG sandboxing.',
+        accent: C.violet,
+      },
+      {
+        x: 652, y: 486, start: 10.66,
+        tag: '+ BUILD BOT', tagColor: C.goldBright, tagBg: C.goldDim, tagBorder: C.goldStroke,
+        title: 'Trash / Restore & Bot Builder',
+        desc: 'Soft-delete recovery, repo harvester & JSON/MD export.',
+        accent: C.gold,
+      },
+    ];
+
+    features.forEach((f) => {
+      const sp = clamp01(spring(t - f.start, 12, 180, 0.78));
+      if (sp <= 0.01) return;
+      ctx.save();
+      ctx.globalAlpha = alpha * sp;
+      ctx.translate(0, lerp(20, 0, sp));
+
+      fillCard(f.x, f.y, 552, 146, 18, {
+        fill: C.card,
+        stroke: C.border,
+        shadow: true,
+      });
+
+      // Top accent edge
+      roundRect(f.x + 22, f.y + 1, 92, 3, 2);
+      ctx.fillStyle = f.accent;
+      ctx.fill();
+
+      ctx.font = `800 22px ${SANS}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(f.title, f.x + 24, f.y + 42);
+
+      drawPill(f.x + 528, f.y + 42, f.tag, {
+        align: 'right',
+        font: `700 11px ${MONO}`,
+        h: 26,
+        px: 11,
+        bg: f.tagBg,
+        border: f.tagBorder,
+        color: f.tagColor,
+      });
+
+      ctx.font = `500 16px ${SANS}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText(f.desc, f.x + 24, f.y + 92);
+
+      // Subtle live mini indicator bar at bottom of each card
+      ctx.font = `600 12px ${MONO}`;
+      ctx.fillStyle = f.accent;
+      ctx.fillText('● LIVE IN BOT FLEET STUDIO', f.x + 24, f.y + 124);
+
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // SCENE 5 (12.50 - 15.00s): Final Resolve Hold (>= 2.0s static resolve!)
+  // ═══════════════════════════════════════════════════════════════════════
+  function drawScene5(t) {
+    if (t < 12.48) return;
+    const en = easeOut(prog(t, 12.50, 12.92));
+    if (en <= 0.005) return;
+
+    ctx.save();
+    ctx.globalAlpha = en;
+
+    // Radiant subtle gold horizon burst behind hero dial
+    const burst = ctx.createRadialGradient(W / 2, 196, 16, W / 2, 196, 320);
+    burst.addColorStop(0, `rgba(212, 175, 55, ${0.22 * en})`);
+    burst.addColorStop(0.55, `rgba(52, 211, 153, ${0.07 * en})`);
+    burst.addColorStop(1, 'rgba(8, 9, 11, 0)');
+    ctx.fillStyle = burst;
+    ctx.fillRect(0, 0, W, H);
+
+    // Persistent Equilibrium Dial docking cleanly center-top
+    const dialSp = clamp01(spring(t - 12.50, 14, 150, 0.8));
+    const dialY = lerp(156, 194, dialSp);
+    const breathAngle = -Math.PI * 0.5 + Math.sin(t * 1.8) * 0.08;
+    drawEquilibriumDial(W / 2, dialY, 68, breathAngle, 0.95);
+
+    // Brand Title + v4.2.0 Badge
+    const titleY = 342 + (1 - en) * 18;
+    ctx.font = `800 66px ${SANS}`;
+    const brandText = 'ZOTH AUTOBOT';
+    const bw = ctx.measureText(brandText).width;
+    const badgeW = 122;
+    const totalW = bw + 20 + badgeW;
+    const startX = W / 2 - totalW / 2;
+
+    ctx.fillStyle = C.ink;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(brandText, startX, titleY);
+
+    drawPill(startX + bw + 20, titleY - 2, 'v4.2.0', {
+      font: `800 22px ${MONO}`,
+      h: 44,
+      px: 20,
+      bg: C.gold,
+      border: C.goldBright,
+      color: '#08090B',
+      glow: 'rgba(212, 175, 55, 0.40)',
+    });
+
+    // 3 Crisp Value Proposition Pills
+    const pills = [
+      { text: '18 MCP Tools', color: C.goldBright, bg: C.goldDim, border: C.goldStroke, start: 12.74 },
+      { text: 'Zero Runtime Deps', color: C.emerald, bg: C.emeraldDim, border: C.emeraldStroke, start: 12.82 },
+      { text: '100% Free & Open-Access', color: C.ink, bg: 'rgba(255,255,255,0.08)', border: C.border, start: 12.90 },
+    ];
+    const pillY = 426;
+    ctx.font = `700 17px ${MONO}`;
+    const widths = pills.map((p) => ctx.measureText(p.text).width + 36);
+    const totalPillW = widths.reduce((a, b) => a + b, 0) + 36;
+    let pxCur = W / 2 - totalPillW / 2;
+
+    pills.forEach((p, i) => {
+      const pp = easeOut(prog(t, p.start, p.start + 0.24));
+      ctx.save();
+      ctx.globalAlpha = en * pp;
+      ctx.translate(0, (1 - pp) * 10);
+      drawPill(pxCur, pillY, p.text, {
+        font: `700 17px ${MONO}`,
+        h: 40,
+        px: 18,
+        bg: p.bg,
+        border: p.border,
+        color: p.color,
+      });
+      ctx.restore();
+      pxCur += widths[i] + 18;
+    });
+
+    // Hero GitHub Repository Capsule
+    const ctaP = easeOut(prog(t, 12.78, 13.06));
+    ctx.save();
+    ctx.globalAlpha = en * ctaP;
+    ctx.translate(0, (1 - ctaP) * 12);
+    drawPill(W / 2, 514, 'github.com/1nc0gn30/zoth-autobot', {
+      align: 'center',
+      font: `700 24px ${MONO}`,
+      h: 58,
+      px: 32,
+      bg: 'rgba(17, 20, 27, 0.96)',
+      border: C.gold,
+      lineWidth: 1.8,
+      color: C.goldBright,
+      glow: 'rgba(212, 175, 55, 0.35)',
+    });
+    ctx.restore();
+
+    // Clean Professional Attribution (well inside 60px bottom safe area -> y=608)
+    ctx.font = `600 15px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Engineered by Neal Frazier Tech (@1nc0gn30) · NullAI Platform', W / 2, 608);
+
+    ctx.restore();
+  }
+
+  // ── Pure Deterministic Master Render Contract ──
+  window.renderFrame = function renderFrame(t, fps = 60, duration = 15.0) {
+    const frame = Math.round(t * fps);
+    drawBackground(t, frame);
+    drawProgressBar(t, duration);
+    drawScene1(t);
+    drawScene2(t);
+    drawScene3(t);
+    drawScene4(t);
+    drawScene5(t);
+    return { t, frame };
+  };
+
+  // Render Frame 0 immediately on load
+  window.renderFrame(0.0, 60, 15.0);
+})();
+</script>
+</body>
+</html>

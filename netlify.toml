@@ -8,6 +8,16 @@
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "strict-origin-when-cross-origin"
 
+[[headers]]
+  for = "/media/*"
+  [headers.values]
+    Cache-Control = "public, max-age=86400"
+
+[[redirects]]
+  from = "/showcase"
+  to = "/showcase.html"
+  status = 200
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
