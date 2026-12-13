@@ -274,7 +274,7 @@ def test_build_handoff_brief_sanitizes_secrets_injections_and_fences():
     }
     brief = synthesizer.build_handoff_brief(snap, verdict, vault_continuity=vc, rescue_threshold_pct=68.0)
     assert brief["ok"] is True
-    assert brief["version"] == "3.3.0"
+    assert brief["version"] == "4.0.0"
     assert brief["urgency"] == "CRITICAL"
     md = brief["markdown"]
     assert "# Context Handoff Brief" in md
@@ -293,7 +293,7 @@ def test_handoff_brief_http_cli_and_15th_mcp_tool(isolated_env: Path, capsys: py
     lst = mcp_server.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert lst is not None
     tools = lst["result"]["tools"]
-    assert len(tools) == 15
+    assert len(tools) == 18
     assert any(t["name"] == "autobot_handoff_brief" for t in tools)
 
     # Run a scan via engine so synthetic sessions exist

@@ -36,7 +36,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from governor import GovernorPolicy
+import git_enricher
 import lifecycle
+import synthesizer
 from synthesizer import sanitize_prompt_fragment, slugify, strict_slugify
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -159,6 +161,8 @@ def _default_state() -> dict[str, Any]:
         "recent_spawn_timestamps": [],
         "forged_sessions": {},
         "local_bots": {},
+        "deleted_bots": {},
+        "bot_activity": [],
         "calibration": {
             "accepted": 0,
             "dismissed_overbot": 0,
@@ -170,6 +174,39 @@ def _default_state() -> dict[str, Any]:
         },
         "updated_at": _now_iso(),
     }
+
+
+def _push_bot_activity_unlocked(
+    state: dict[str, Any],
+    *,
+    action: str,
+    bot_id: str,
+    bot_name: str,
+    detail: str = "",
+    runtime: str = "",
+    session_id: str = "",
+    fields_changed: list[str] | None = None,
+) -> dict[str, Any]:
+    ev: dict[str, Any] = {
+        "id": f"act_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
+        "at": _now_iso(),
+        "action": str(action or "EVENT").upper(),
+        "bot_id": strict_slugify(bot_id) or str(bot_id or ""),
+        "bot_name": str(bot_name or bot_id or "Bot")[:80],
+        "runtime": str(runtime or "").lower()[:24],
+        "session_id": str(session_id or "")[:120],
+        "detail": sanitize_prompt_fragment(detail, max_len=240, untrusted=True),
+    }
+    if fields_changed:
+        ev["fields_changed"] = [str(f)[:40] for f in fields_changed[:12]]
+    hist = state.setdefault("bot_activity", [])
+    if not isinstance(hist, list):
+        hist = []
+        state["bot_activity"] = hist
+    hist.append(ev)
+    if len(hist) > 400:
+        state["bot_activity"] = hist[-400:]
+    return ev
 
 
 def _prune_state_in_place(state: dict[str, Any], *, now_ts: float | None = None) -> None:
@@ -204,6 +241,24 @@ def _prune_state_in_place(state: dict[str, Any], *, now_ts: float | None = None)
             reverse=True,
         )[:MAX_FORGED_SESSIONS]
         state["forged_sessions"] = dict(ordered)
+
+    # Cap deleted_bots (100) and bot_activity (400)
+    raw_del = state.get("deleted_bots")
+    if not isinstance(raw_del, dict):
+        state["deleted_bots"] = {}
+    elif len(raw_del) > 100:
+        ordered_d = sorted(
+            raw_del.items(),
+            key=lambda kv: str((kv[1] or {}).get("deleted_at") if isinstance(kv[1], dict) else ""),
+            reverse=True,
+        )[:100]
+        state["deleted_bots"] = dict(ordered_d)
+
+    raw_act = state.get("bot_activity")
+    if not isinstance(raw_act, list):
+        state["bot_activity"] = []
+    elif len(raw_act) > 400:
+        state["bot_activity"] = raw_act[-400:]
 
 
 def _load_state_unlocked() -> dict[str, Any]:
@@ -1049,6 +1104,7 @@ def forge_or_evolve_bot(
             }
 
         state.setdefault("local_bots", {})[bot_id] = record
+        state.setdefault("deleted_bots", {}).pop(bot_id, None)
         if clean_action == "FORGE_BOT":
             spawns = [ts for ts in (state.get("recent_spawn_timestamps") or []) if 0.0 <= (now_ts - ts) <= 3600.0]
             spawns.append(now_ts)
@@ -1058,6 +1114,17 @@ def forge_or_evolve_bot(
                 state.setdefault("forged_sessions", {})[session_id] = {"bot_id": bot_id, "at": now_iso}
         elif clean_action == "EVOLVE_BOT":
             state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
+        rt_prefix = session_id.split(":", 1)[0] if ":" in str(session_id or "") else ""
+        _push_bot_activity_unlocked(
+            state,
+            action="EVOLVED" if clean_action == "EVOLVE_BOT" else "MADE",
+            bot_id=bot_id,
+            bot_name=str(record.get("name") or bot_id),
+            runtime=rt_prefix,
+            session_id=session_id,
+            detail=f"{record.get('archetype_label') or 'Specialist'} · {len(record.get('pinned_memories') or [])} memories"
+            + (f" (+{len(delta)} new)" if clean_action == "EVOLVE_BOT" and delta else ""),
+        )
         _save_state_unlocked(state)
 
     synced = False
@@ -1271,6 +1338,13 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
         state.setdefault("local_bots", {})[k_slug] = merged
         state["local_bots"].pop(a_slug, None)
         state["calibration"]["evolved"] = int(state["calibration"].get("evolved", 0)) + 1
+        _push_bot_activity_unlocked(
+            state,
+            action="MERGED",
+            bot_id=k_slug,
+            bot_name=str(merged.get("name") or k_slug),
+            detail=f"Absorbed duplicate '{secondary.get('name') or a_slug}' ({a_slug})",
+        )
         _save_state_unlocked(state)
 
     synced = False
@@ -1319,6 +1393,533 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
     }
 
 
+def list_deleted_bots() -> list[dict[str, Any]]:
+    """Return soft-deleted / archived bots newest-first."""
+    state = load_state()
+    raw = state.get("deleted_bots") or {}
+    items = [v for v in raw.values() if isinstance(v, dict)]
+    items.sort(key=lambda x: str(x.get("deleted_at") or ""), reverse=True)
+    return items
+
+
+def list_bot_activity(*, limit: int = 80, action: str = "", bot_id: str = "") -> list[dict[str, Any]]:
+    """Return recent bot lifecycle & runtime routing activity events newest-first."""
+    state = load_state()
+    raw = list(state.get("bot_activity") or [])
+    act_f = str(action or "").strip().upper()
+    bid_f = strict_slugify(str(bot_id or "")) if bot_id else ""
+    out: list[dict[str, Any]] = []
+    for ev in reversed(raw):
+        if not isinstance(ev, dict):
+            continue
+        if act_f and act_f != "ALL" and str(ev.get("action") or "").upper() != act_f:
+            continue
+        if bid_f and strict_slugify(str(ev.get("bot_id") or "")) != bid_f:
+            continue
+        out.append(ev)
+        if len(out) >= max(1, min(400, int(limit or 80))):
+            break
+    return out
+
+
+def record_bot_route_event(
+    bot_id: str,
+    *,
+    bot_name: str = "",
+    runtime: str = "agy",
+    prompt_preview: str = "",
+    workspace_path: str = "",
+    score: float = 1.0,
+) -> dict[str, Any]:
+    """Record a runtime auto-route usage event (AGY / Hermes / Muse) on an active bot."""
+    bid = strict_slugify(bot_id)
+    if not bid:
+        return {}
+    rt = str(runtime or "agy").strip().lower()
+    now_iso = _now_iso()
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        rec = (state.get("local_bots") or {}).get(bid)
+        if isinstance(rec, dict):
+            rec["last_used_at"] = now_iso
+            rec["route_count"] = int(rec.get("route_count") or 0) + 1
+            rts = list(rec.get("runtimes_used") or [])
+            if rt and rt not in rts:
+                rts.append(rt)
+            rec["runtimes_used"] = rts[:6]
+            if not bot_name:
+                bot_name = str(rec.get("name") or bid)
+        state.setdefault("calibration", {})["routed_existing"] = int(
+            (state.get("calibration") or {}).get("routed_existing", 0)
+        ) + 1
+        detail = f"Auto-routed via {rt.upper()} (conf {round(float(score or 0.0) * 100)}%)"
+        if prompt_preview:
+            detail += f": {sanitize_prompt_fragment(prompt_preview, max_len=110, untrusted=True)}"
+        elif workspace_path:
+            detail += f" @ {workspace_path[:80]}"
+        ev = _push_bot_activity_unlocked(
+            state,
+            action="ROUTED",
+            bot_id=bid,
+            bot_name=bot_name or bid,
+            runtime=rt,
+            detail=detail,
+        )
+        _save_state_unlocked(state)
+    return ev
+
+
+def create_custom_bot(
+    spec: dict[str, Any],
+    *,
+    sync_to_bot_os: bool = True,
+    source_label: str = "custom_builder",
+) -> dict[str, Any]:
+    """Create a custom bot from the Bot Builder UI/CLI/MCP, enrich workspace git/commands, and sync to :8190."""
+    if not isinstance(spec, dict):
+        raise ValueError("Bot specification must be a JSON object")
+    raw_name = sanitize_prompt_fragment(spec.get("name") or "", max_len=80, untrusted=False).strip()
+    if not raw_name:
+        raise ValueError("Bot 'name' is required")
+
+    raw_id = str(spec.get("id") or raw_name).strip()
+    bot_id = strict_slugify(raw_id) or slugify(raw_name)
+    if not bot_id:
+        raise ValueError("Bot 'id' or 'name' must produce a valid slug")
+
+    arch_id = str(spec.get("archetype") or "systems_daemon").strip().lower()
+    arch_obj = synthesizer.ARCHETYPES.get(arch_id) or synthesizer.ARCHETYPES.get("systems_daemon") or next(iter(synthesizer.ARCHETYPES.values()))
+
+    ws_raw = sanitize_prompt_fragment(spec.get("project_path") or spec.get("workspace_path") or "", max_len=200, untrusted=False)
+    repo_info = git_enricher.enrich_workspace(ws_raw) if ws_raw else {"available": False}
+    domain = sanitize_prompt_fragment(spec.get("domain") or "", max_len=120, untrusted=False).replace("https://", "").replace("http://", "").strip("/")
+    engine = str(spec.get("default_engine") or arch_obj.default_engine or "agy").strip().lower()
+    if engine not in {"agy", "hermes", "muse"}:
+        engine = "agy"
+    model = sanitize_prompt_fragment(spec.get("default_model") or arch_obj.default_model or "gemini-4-neon-high", max_len=80, untrusted=False)
+    tagline = sanitize_prompt_fragment(spec.get("tagline") or f"{arch_obj.label} for {raw_name}", max_len=140, untrusted=False)
+
+    def _clean_list(raw_val: Any, *, max_items: int, max_len: int) -> list[str]:
+        if isinstance(raw_val, str):
+            items = [x.strip() for x in re.split(r"[\n,]+", raw_val) if x.strip()]
+        elif isinstance(raw_val, list):
+            items = [str(x or "").strip() for x in raw_val if str(x or "").strip()]
+        else:
+            items = []
+        return _merge_unique_str_list(
+            [sanitize_prompt_fragment(x, max_len=max_len, untrusted=True) for x in items],
+            max_items=max_items,
+        )
+
+    keywords = _merge_unique_str_list(
+        [bot_id, raw_name.lower(), domain.lower() if domain else ""],
+        _clean_list(spec.get("keywords"), max_items=12, max_len=50),
+        max_items=14,
+    )
+    verified_cmds = _merge_unique_str_list(
+        _clean_list(spec.get("verified_commands"), max_items=8, max_len=140),
+        list(repo_info.get("inferred_commands") or []),
+        max_items=8,
+    )
+    guardrails = _merge_unique_str_list(
+        _clean_list(spec.get("guardrails"), max_items=10, max_len=200),
+        list(arch_obj.invariants),
+        max_items=10,
+    )
+    pinned_mems = _clean_list(spec.get("pinned_memories"), max_items=14, max_len=240)
+    if ws_raw and not any(ws_raw in m for m in pinned_mems):
+        branch = str(repo_info.get("branch") or "").strip()
+        loc = f"repo={ws_raw}" + (f"; branch={branch}" if branch else "") + (f"; domain=https://{domain}/" if domain else "")
+        pinned_mems = [f"[{arch_obj.label}] Scope anchored: {loc}.", *pinned_mems][:14]
+    if verified_cmds and not any("Verified" in m for m in pinned_mems):
+        pinned_mems.append(f"Verified build/test gates: {' ; '.join(verified_cmds[:4])}.")
+    pinned_mems = pinned_mems[:14]
+
+    raw_prompt = str(spec.get("system_prompt") or "").strip()
+    if raw_prompt:
+        system_prompt = sanitize_prompt_fragment(raw_prompt, max_len=2800, untrusted=False)
+    else:
+        p_lines = [
+            f"You are the dedicated {arch_obj.label} bot for {raw_name} (memory tag: bot:{bot_id}).",
+            f"Mission: {arch_obj.mission}",
+        ]
+        if ws_raw:
+            p_lines.append(f"Primary workspace: {ws_raw}.")
+        if domain:
+            p_lines.append(f"Canonical domain: https://{domain}/.")
+        if verified_cmds:
+            p_lines.append(f"Verification gates: {' | '.join(verified_cmds[:4])}.")
+        p_lines.append("Operating invariants:")
+        for inv in guardrails[:5]:
+            p_lines.append(f"- {inv}")
+        system_prompt = "\n".join(p_lines)
+
+    now_iso = _now_iso()
+    record: dict[str, Any] = {
+        "id": bot_id,
+        "name": raw_name,
+        "archetype": arch_obj.id,
+        "archetype_label": arch_obj.label,
+        "archetype_confidence": 1.0,
+        "role_title": arch_obj.label,
+        "tagline": tagline,
+        "project_path": ws_raw,
+        "domain": domain,
+        "memory_tag": f"bot:{bot_id}",
+        "default_engine": engine,
+        "default_model": model,
+        "color": str(spec.get("color") or arch_obj.color),
+        "accent_color": str(spec.get("accent_color") or arch_obj.accent_color),
+        "keywords": keywords,
+        "system_prompt": system_prompt,
+        "verified_commands": verified_cmds,
+        "guardrails": guardrails,
+        "pinned_memories": pinned_mems,
+        "memory_count": len(pinned_mems),
+        "repo_enrichment": repo_info if repo_info.get("available") else None,
+        "auto_created": False,
+        "created_via": source_label,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "last_used_at": now_iso,
+        "route_count": 0,
+        "runtimes_used": [],
+    }
+
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        prev = (state.get("local_bots") or {}).get(bot_id)
+        if isinstance(prev, dict) and prev.get("created_at"):
+            record["created_at"] = prev["created_at"]
+            record["route_count"] = int(prev.get("route_count") or 0)
+            record["runtimes_used"] = list(prev.get("runtimes_used") or [])
+        state.setdefault("local_bots", {})[bot_id] = record
+        state.setdefault("deleted_bots", {}).pop(bot_id, None)
+        _push_bot_activity_unlocked(
+            state,
+            action="MADE",
+            bot_id=bot_id,
+            bot_name=raw_name,
+            runtime=engine,
+            detail=f"Custom built ({arch_obj.label}) · {ws_raw or 'no workspace'}",
+        )
+        _save_state_unlocked(state)
+
+    synced = False
+    bot_os_error = ""
+    memories_synced = 0
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote:
+        synced, _, bot_os_error, memories_synced, _ = _sync_bot_to_bot_os(
+            bot_id,
+            record,
+            action="FORGE_BOT",
+            memories_to_push=pinned_mems[1:6],
+        )
+        if synced:
+            invalidate_bot_os_cache()
+
+    ev = append_ledger({
+        "event": "BOT_CREATED",
+        "bot_id": bot_id,
+        "bot_name": raw_name,
+        "archetype": arch_obj.label,
+        "source": source_label,
+        "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+    })
+    return {
+        "ok": True,
+        "action": "BOT_CREATED",
+        "bot": {**record, "synced_to_bot_os": synced},
+        "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+        "memories_synced": memories_synced,
+        "ledger_event": ev,
+    }
+
+
+def update_bot(
+    bot_id: str,
+    patch: dict[str, Any],
+    *,
+    sync_to_bot_os: bool = True,
+) -> dict[str, Any]:
+    """Update an existing bot's identity, workspace, prompt, memories, or engine & sync to Zoth Bot OS."""
+    bid = strict_slugify(bot_id)
+    if not bid:
+        raise ValueError("Invalid bot_id")
+    if not isinstance(patch, dict) or not patch:
+        raise ValueError("Non-empty patch object is required")
+
+    unified = get_unified_bots(force_refresh=False)
+    existing = next((b for b in unified["bots"] if b["id"] == bid), None)
+    if existing is None:
+        raise KeyError(f"Bot '{bid}' not found")
+
+    # Hydrate full remote memories if only remote existed
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote and existing.get("source") == "zoth-bot-os" and not existing.get("pinned_memories"):
+        det = _fetch_remote_bot_detail(bid)
+        if det and det.get("pinned_memories"):
+            existing = {**existing, "pinned_memories": det["pinned_memories"]}
+
+    now_iso = _now_iso()
+    changed: list[str] = []
+
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        base = dict((state.get("local_bots") or {}).get(bid) or existing)
+        base["id"] = bid
+
+        str_fields = {
+            "name": 80,
+            "tagline": 140,
+            "project_path": 200,
+            "domain": 120,
+            "default_model": 80,
+            "archetype_label": 80,
+            "color": 24,
+            "accent_color": 24,
+        }
+        for fk, max_l in str_fields.items():
+            if fk in patch and patch[fk] is not None:
+                val = sanitize_prompt_fragment(patch[fk], max_len=max_l, untrusted=False)
+                if fk == "domain":
+                    val = val.replace("https://", "").replace("http://", "").strip("/")
+                if val != base.get(fk):
+                    base[fk] = val
+                    changed.append(fk)
+
+        if "default_engine" in patch and patch["default_engine"]:
+            eng = str(patch["default_engine"]).strip().lower()
+            if eng in {"agy", "hermes", "muse"} and eng != base.get("default_engine"):
+                base["default_engine"] = eng
+                changed.append("default_engine")
+
+        if "system_prompt" in patch and patch["system_prompt"] is not None:
+            sp = sanitize_prompt_fragment(patch["system_prompt"], max_len=3200, untrusted=False)
+            if sp and sp != base.get("system_prompt"):
+                base["system_prompt"] = sp
+                changed.append("system_prompt")
+
+        for list_fk, lim, mlen in (
+            ("keywords", 16, 50),
+            ("pinned_memories", 16, 260),
+            ("guardrails", 12, 220),
+            ("verified_commands", 10, 140),
+        ):
+            if list_fk in patch and patch[list_fk] is not None:
+                raw_v = patch[list_fk]
+                if isinstance(raw_v, str):
+                    items = [x.strip() for x in (raw_v.splitlines() if list_fk != "keywords" else re.split(r"[\n,]+", raw_v)) if x.strip()]
+                elif isinstance(raw_v, list):
+                    items = [str(x or "").strip() for x in raw_v if str(x or "").strip()]
+                else:
+                    items = []
+                cleaned = _merge_unique_str_list(
+                    [sanitize_prompt_fragment(x, max_len=mlen, untrusted=True) for x in items],
+                    max_items=lim,
+                )
+                if cleaned != base.get(list_fk):
+                    base[list_fk] = cleaned
+                    changed.append(list_fk)
+
+        base["memory_count"] = len(base.get("pinned_memories") or [])
+        base["updated_at"] = now_iso
+        state.setdefault("local_bots", {})[bid] = base
+        _push_bot_activity_unlocked(
+            state,
+            action="UPDATED",
+            bot_id=bid,
+            bot_name=str(base.get("name") or bid),
+            detail=f"Updated fields: {', '.join(changed) if changed else 'metadata refreshed'}",
+            fields_changed=changed,
+        )
+        _save_state_unlocked(state)
+
+    synced = False
+    bot_os_error = ""
+    if allow_remote:
+        # Use FORGE_BOT payload so updated system_prompt is pushed to Bot OS too
+        synced, _, bot_os_error, _, _ = _sync_bot_to_bot_os(
+            bid,
+            base,
+            action="FORGE_BOT",
+            memories_to_push=list(base.get("pinned_memories") or [])[:4] if "pinned_memories" in changed else [],
+        )
+        if synced:
+            invalidate_bot_os_cache()
+
+    ev = append_ledger({
+        "event": "BOT_UPDATED",
+        "bot_id": bid,
+        "bot_name": base.get("name"),
+        "fields_changed": changed,
+        "synced_to_bot_os": synced,
+    })
+    return {
+        "ok": True,
+        "action": "BOT_UPDATED",
+        "bot": {**base, "synced_to_bot_os": synced},
+        "fields_changed": changed,
+        "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+        "ledger_event": ev,
+    }
+
+
+def delete_bot(
+    bot_id: str,
+    *,
+    reason: str = "",
+    sync_to_bot_os: bool = True,
+    hard_delete: bool = False,
+) -> dict[str, Any]:
+    """Soft-delete (archive to Trash with 1-click Restore) or permanently purge a bot across local + Zoth Bot OS."""
+    bid = strict_slugify(bot_id)
+    if not bid:
+        raise ValueError("Invalid bot_id")
+
+    unified = get_unified_bots(force_refresh=False)
+    existing = next((b for b in unified["bots"] if b["id"] == bid), None)
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if existing is not None and allow_remote and existing.get("source") == "zoth-bot-os":
+        det = _fetch_remote_bot_detail(bid)
+        if det and det.get("pinned_memories"):
+            existing = {**existing, "pinned_memories": det["pinned_memories"]}
+
+    now_iso = _now_iso()
+    clean_reason = sanitize_prompt_fragment(reason, max_len=160, untrusted=True)
+    archived_rec: dict[str, Any] | None = None
+
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        local_rec = (state.get("local_bots") or {}).pop(bid, None)
+        del_rec = (state.get("deleted_bots") or {}).get(bid)
+        source_rec = local_rec if isinstance(local_rec, dict) else (existing if isinstance(existing, dict) else del_rec)
+        if not isinstance(source_rec, dict):
+            raise KeyError(f"Bot '{bid}' not found")
+
+        if hard_delete:
+            state.setdefault("deleted_bots", {}).pop(bid, None)
+            archived_rec = dict(source_rec)
+        else:
+            archived_rec = {
+                **source_rec,
+                "id": bid,
+                "deleted_at": now_iso,
+                "delete_reason": clean_reason or "Archived from Bot Fleet Studio",
+            }
+            state.setdefault("deleted_bots", {})[bid] = archived_rec
+
+        _push_bot_activity_unlocked(
+            state,
+            action="PURGED" if hard_delete else "DELETED",
+            bot_id=bid,
+            bot_name=str(source_rec.get("name") or bid),
+            detail=clean_reason or ("Permanently deleted" if hard_delete else "Moved to Trash (restorable)"),
+        )
+        _save_state_unlocked(state)
+
+    remote_deleted = False
+    delete_status = 0
+    if allow_remote:
+        delete_status, _ = _http_json(
+            f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(bid, safe='')}",
+            method="DELETE",
+            timeout=2.0,
+        )
+        remote_deleted = delete_status in (200, 204, 404)
+        invalidate_bot_os_cache()
+
+    ev = append_ledger({
+        "event": "BOT_PURGED" if hard_delete else "BOT_DELETED",
+        "bot_id": bid,
+        "bot_name": archived_rec.get("name") if archived_rec else bid,
+        "hard_delete": bool(hard_delete),
+        "remote_deleted": remote_deleted,
+        "note": clean_reason,
+    })
+    return {
+        "ok": True,
+        "action": "BOT_PURGED" if hard_delete else "BOT_DELETED",
+        "bot_id": bid,
+        "deleted_bot": archived_rec,
+        "hard_delete": bool(hard_delete),
+        "remote_deleted": remote_deleted,
+        "delete_status": delete_status,
+        "ledger_event": ev,
+    }
+
+
+def restore_bot(bot_id: str, *, sync_to_bot_os: bool = True) -> dict[str, Any]:
+    """Restore a soft-deleted bot from Trash back into active fleet & re-sync to Zoth Bot OS (:8190)."""
+    bid = strict_slugify(bot_id)
+    if not bid:
+        raise ValueError("Invalid bot_id")
+
+    now_iso = _now_iso()
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        archived = (state.get("deleted_bots") or {}).pop(bid, None)
+        if not isinstance(archived, dict):
+            raise KeyError(f"Deleted bot '{bid}' not found in Trash")
+        restored = {
+            k: v for k, v in archived.items()
+            if k not in {"deleted_at", "delete_reason"}
+        }
+        restored["id"] = bid
+        restored["updated_at"] = now_iso
+        restored["restored_at"] = now_iso
+        state.setdefault("local_bots", {})[bid] = restored
+        _push_bot_activity_unlocked(
+            state,
+            action="RESTORED",
+            bot_id=bid,
+            bot_name=str(restored.get("name") or bid),
+            detail="Restored from Trash to active fleet",
+        )
+        _save_state_unlocked(state)
+
+    synced = False
+    bot_os_error = ""
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote:
+        pinned = list(restored.get("pinned_memories") or [])
+        synced, _, bot_os_error, _, _ = _sync_bot_to_bot_os(
+            bid,
+            restored,
+            action="FORGE_BOT",
+            memories_to_push=pinned[1:6],
+        )
+        if synced:
+            invalidate_bot_os_cache()
+
+    ev = append_ledger({
+        "event": "BOT_RESTORED",
+        "bot_id": bid,
+        "bot_name": restored.get("name"),
+        "synced_to_bot_os": synced,
+    })
+    return {
+        "ok": True,
+        "action": "BOT_RESTORED",
+        "bot": {**restored, "synced_to_bot_os": synced},
+        "synced_to_bot_os": synced,
+        "bot_os_error": bot_os_error,
+        "ledger_event": ev,
+    }
+
+
 def export_state_bundle(*, include_ledger: bool = True, ledger_limit: int = 100) -> dict[str, Any]:
     """Export a portable, secret-free JSON snapshot of governor policy, calibration, snoozes & local bots."""
     state = load_state()
@@ -1330,6 +1931,8 @@ def export_state_bundle(*, include_ledger: bool = True, ledger_limit: int = 100)
         "calibration": copy.deepcopy(state.get("calibration") or {}),
         "snoozed_entities": copy.deepcopy(state.get("snoozed_entities") or {}),
         "local_bots": copy.deepcopy(state.get("local_bots") or {}),
+        "deleted_bots": copy.deepcopy(state.get("deleted_bots") or {}),
+        "bot_activity": copy.deepcopy((state.get("bot_activity") or [])[-120:]),
     }
     if include_ledger:
         bundle["ledger_tail"] = read_ledger(limit=max(1, min(200, int(ledger_limit or 100))))
@@ -1371,7 +1974,7 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
         if not isinstance(raw_bots, dict):
             raise ValueError("bundle.local_bots must be an object")
         clean_bots = {}
-        for bid, rec in list(raw_bots.items())[:100]:
+        for bid, rec in list(raw_bots.items())[:250]:
             if not isinstance(rec, dict):
                 continue
             slug = strict_slugify(str(rec.get("id") or bid))
@@ -1396,6 +1999,21 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
             if ck in raw_cal:
                 clean_cal[ck] = max(0, _safe_int(raw_cal.get(ck), 0))
 
+    raw_deleted = bundle.get("deleted_bots")
+    clean_deleted: dict[str, dict[str, Any]] | None = None
+    if isinstance(raw_deleted, dict):
+        clean_deleted = {}
+        for bid, rec in list(raw_deleted.items())[:100]:
+            if isinstance(rec, dict):
+                slug = strict_slugify(str(rec.get("id") or bid))
+                if slug:
+                    clean_deleted[slug] = {**rec, "id": slug}
+
+    raw_act = bundle.get("bot_activity")
+    clean_act: list[dict[str, Any]] | None = None
+    if isinstance(raw_act, list):
+        clean_act = [e for e in raw_act[:400] if isinstance(e, dict)]
+
     restored_bots_count = 0
     with _state_file_lock():
         state = _load_state_unlocked()
@@ -1414,6 +2032,15 @@ def import_state_bundle(bundle: dict[str, Any], *, merge_bots: bool = True) -> d
             else:
                 state["local_bots"] = clean_bots
             restored_bots_count = len(clean_bots)
+        if clean_deleted is not None:
+            if merge_bots:
+                ex_del = dict(state.get("deleted_bots") or {})
+                ex_del.update(clean_deleted)
+                state["deleted_bots"] = ex_del
+            else:
+                state["deleted_bots"] = clean_deleted
+        if clean_act is not None:
+            state["bot_activity"] = clean_act
         _save_state_unlocked(state)
         final_policy = copy.deepcopy(state["policy"])
         final_snoozes = copy.deepcopy(state["snoozed_entities"])

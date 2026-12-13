@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v3.3.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v4.0.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
-Exposes all 15 Zoth AutoBot context-window equilibrium governor tools directly to
-Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
+Exposes all 18 Zoth AutoBot context-window equilibrium governor, routing, bot studio,
+and corpus backfill tools directly to Antigravity (AGY), Hermes, Meta Muse Code, or any
+MCP-compatible AI runtime:
   1. autobot_scan_windows       : Inspect live AGY/Hermes/Muse windows & verdicts
   2. autobot_handoffs           : Detect active cross-agent (AGY/Hermes/Muse) handoffs + Vault continuity
   3. autobot_timeline           : Inspect rolling Compaction Horizon & Burn-Rate timeline
@@ -19,6 +20,9 @@ Antigravity (AGY), Hermes, Meta Muse Code, or any MCP-compatible AI runtime:
  13. autobot_alerts             : Inspect recent equilibrium state-transition alerts (rescue / forge promotions)
  14. autobot_peer_fleet         : Aggregate multi-host Tailscale/LAN Zoth AutoBot peers or probe a peer node
  15. autobot_handoff_brief      : Compile a secret-redacted, prompt-injection-sanitized Context Handoff Brief
+ 16. autobot_route_bot          : Auto-detect when to USE an existing bot, EVOLVE it, or FORGE a new bot
+ 17. autobot_bot_studio         : Manage Bot Fleet Studio (detail, media/files, activity, create, update, delete, restore)
+ 18. autobot_backfill_corpus    : Scan full AGY, Hermes & Meta Muse Code history to discover or forge missing bots
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import backfill
+import bot_activity
 import bridge
 import context_monitor
 import diagnostics
@@ -40,10 +46,11 @@ import governor
 import lifecycle
 import notify
 import peers
+import runtime_integrator
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "3.3.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.0.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -229,6 +236,55 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "session_id": {"type": "string", "description": "Monitored session_id (e.g. agy:..., hermes:..., muse:...)"},
                 "include_vault": {"type": "boolean", "default": True, "description": "Include open Chronicle Vault (:8161) continuity warnings when online"},
+            },
+        },
+    },
+    {
+        "name": "autobot_route_bot",
+        "description": "Auto-detect for AGY, Hermes, or Meta Muse Code whether to USE an existing specialist bot (returning ready-to-inject memories, guardrails & commands), EVOLVE it, FORGE a new bot, or proceed without one.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "default": "", "description": "Current user prompt or task summary"},
+                "workspace_path": {"type": "string", "default": "", "description": "Active repository or project directory path"},
+                "runtime": {"type": "string", "enum": ["agy", "hermes", "muse"], "default": "agy"},
+                "turn_count": {"type": "integer", "default": 3},
+                "mutation_count": {"type": "integer", "default": 2},
+                "record_usage": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "autobot_bot_studio",
+        "description": "Manage the Bot Fleet Studio: inspect a bot's touched git files, media artifacts & recent sessions ('detail'), view lifecycle activity ('activity') or Trash ('deleted'), list workspaces ('workspaces'), or create/update/delete/restore bots.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": {
+                    "type": "string",
+                    "enum": ["list", "detail", "activity", "deleted", "workspaces", "integrations", "create", "update", "delete", "restore"],
+                },
+                "bot_id": {"type": "string", "default": ""},
+                "spec": {"type": "object", "description": "Bot creation or update fields when mode is create or update"},
+                "reason": {"type": "string", "default": ""},
+                "hard_delete": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 40},
+            },
+        },
+    },
+    {
+        "name": "autobot_backfill_corpus",
+        "description": "Scan historical AGY, multi-profile Hermes, and Meta Muse Code conversations to discover missing real project bots (dry_run preview or apply forge/evolve into Zoth Bot OS).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "apply": {"type": "boolean", "default": False},
+                "max_age_days": {"type": "integer", "default": 90, "minimum": 0, "maximum": 365},
+                "agy_limit": {"type": "integer", "default": 180, "minimum": 0, "maximum": 500},
+                "hermes_limit": {"type": "integer", "default": 220, "minimum": 0, "maximum": 500},
+                "muse_limit": {"type": "integer", "default": 100, "minimum": 0, "maximum": 300},
+                "selected_slugs": {"type": "array", "items": {"type": "string"}},
             },
         },
     },
@@ -482,6 +538,103 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             verdict,
             vault_continuity=vc,
             rescue_threshold_pct=round(pol.pre_compaction_fill * 100.0, 1),
+        )
+
+    if name == "autobot_route_bot":
+        existing = bridge.get_unified_bots()["bots"]
+        routed = governor.route_prompt_to_bot(
+            str(args.get("prompt") or ""),
+            workspace_path=str(args.get("workspace_path") or ""),
+            runtime=str(args.get("runtime") or "agy"),
+            existing_bots=existing,
+            policy=pol,
+            turn_count=_int_arg(args, "turn_count", 3, 1, 50),
+            mutation_count=_int_arg(args, "mutation_count", 2, 0, 50),
+        )
+        if (
+            bool(args.get("record_usage", True))
+            and routed.get("matched_bot")
+            and routed.get("action") in {"USE_EXISTING_BOT", "EVOLVE_EXISTING_BOT"}
+        ):
+            mb = routed["matched_bot"]
+            bridge.record_bot_route_event(
+                str(mb.get("id") or ""),
+                bot_name=str(mb.get("name") or ""),
+                runtime=str(routed.get("runtime") or "agy"),
+                prompt_preview=str(args.get("prompt") or ""),
+                workspace_path=str(args.get("workspace_path") or ""),
+                score=float(routed.get("confidence") or 0.0),
+            )
+        return routed
+
+    if name == "autobot_bot_studio":
+        mode = str(args.get("mode") or "list").strip().lower()
+        bid = str(args.get("bot_id") or "").strip()
+        if mode == "list":
+            return bridge.get_unified_bots()
+        if mode == "deleted":
+            deleted = bridge.list_deleted_bots()
+            return {"ok": True, "count": len(deleted), "bots": deleted}
+        if mode == "activity":
+            items = bridge.list_bot_activity(limit=_int_arg(args, "limit", 40, 1, 200), bot_id=bid)
+            return {"ok": True, "count": len(items), "activity": items}
+        if mode == "workspaces":
+            return {"ok": True, "workspaces": bot_activity.list_available_workspaces()}
+        if mode == "integrations":
+            return runtime_integrator.get_integration_status()
+        if mode == "detail":
+            if not bid:
+                raise ValueError("bot_id is required for mode='detail'")
+            slug = synthesizer.strict_slugify(bid)
+            bots_all = bridge.get_unified_bots()["bots"]
+            target = next((b for b in bots_all if b["id"] == slug), None) or next(
+                (b for b in bridge.list_deleted_bots() if b.get("id") == slug), None
+            )
+            if not target:
+                return {"ok": False, "error": "bot_not_found", "bot_id": slug}
+            import server as autobot_server
+            eng = autobot_server.AutoBotEngine()
+            verdicts_now = eng.get_sessions(force_refresh=False, persist_state=False)
+            return bot_activity.build_bot_dossier(
+                target,
+                all_verdicts=verdicts_now,
+                bot_activity=bridge.list_bot_activity(limit=40, bot_id=slug),
+                ledger=bridge.read_ledger(limit=40),
+            )
+        if mode == "create":
+            spec = args.get("spec") if isinstance(args.get("spec"), dict) else {}
+            return bridge.create_custom_bot(spec, sync_to_bot_os=pol.sync_to_bot_os, source_label="mcp_studio")
+        if mode == "update":
+            if not bid:
+                raise ValueError("bot_id is required for mode='update'")
+            spec = args.get("spec") if isinstance(args.get("spec"), dict) else {}
+            return bridge.update_bot(bid, spec, sync_to_bot_os=pol.sync_to_bot_os)
+        if mode == "delete":
+            if not bid:
+                raise ValueError("bot_id is required for mode='delete'")
+            return bridge.delete_bot(
+                bid,
+                reason=str(args.get("reason") or ""),
+                sync_to_bot_os=pol.sync_to_bot_os,
+                hard_delete=bool(args.get("hard_delete", False)),
+            )
+        if mode == "restore":
+            if not bid:
+                raise ValueError("bot_id is required for mode='restore'")
+            return bridge.restore_bot(bid, sync_to_bot_os=pol.sync_to_bot_os)
+        raise ValueError(f"Unsupported autobot_bot_studio mode: {mode}")
+
+    if name == "autobot_backfill_corpus":
+        raw_slugs = args.get("selected_slugs")
+        sel = [str(x) for x in raw_slugs] if isinstance(raw_slugs, list) else None
+        return backfill.run_corpus_backfill(
+            agy_limit=_int_arg(args, "agy_limit", 180, 0, 500),
+            hermes_limit=_int_arg(args, "hermes_limit", 220, 0, 500),
+            muse_limit=_int_arg(args, "muse_limit", 100, 0, 300),
+            max_age_days=_int_arg(args, "max_age_days", 90, 0, 365),
+            apply=bool(args.get("apply", False)),
+            selected_slugs=sel,
+            sync_to_bot_os=pol.sync_to_bot_os,
         )
 
     raise ValueError(f"Unknown tool: {name}")

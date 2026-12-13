@@ -244,11 +244,30 @@ test('v3.3.0: offlineSimulate() penalizes novelty on matched_existing & buildOff
   assert.ok(dedupe.verdict.axes.novelty < 0.5, `Expected axN < 0.5 when matched_existing, got ${dedupe.verdict.axes.novelty}`);
 
   const bundle = eng.buildOfflineBundle();
-  assert.equal(bundle.overview.version, '3.3.0');
+  assert.equal(bundle.overview.version, '4.0.0');
   const sumBurn = bundle.overview.sessions.reduce((a, s) => a + Number(s.context_window?.velocity_per_min || 0), 0);
   assert.equal(bundle.timeline.fleet_burn_tok_per_min, Math.round(sumBurn));
   assert.equal(bundle.calibration.breakdown.overbot_guards.total, 4);
   assert.equal(bundle.calibration.breakdown.underbot_triggers.total, 5);
   assert.equal(bundle.calibration.breakdown.false_positive_rate_pct, 0);
   assert.equal(bundle.calibration.breakdown.false_negative_rate_pct, 0);
+});
+
+test('v4.0.0: offlineRoutePrompt() detects USE_EXISTING_BOT, FORGE_NEW_BOT & NO_BOT_NEEDED and bundle includes Studio data', () => {
+  const bundle = eng.buildOfflineBundle();
+  assert.ok(Array.isArray(bundle.overview.bots) && bundle.overview.bots.length >= 2);
+  assert.ok(Array.isArray(bundle.overview.bot_activity) && bundle.overview.bot_activity.length >= 2);
+  assert.equal(bundle.overview.integrations.ready_count, 3);
+
+  const hit = eng.offlineRoutePrompt('Fix server.py SSE stream', '~/NullAITech/zoth-autobot', 'agy', bundle.overview.bots);
+  assert.equal(hit.action, 'USE_EXISTING_BOT');
+  assert.equal(hit.matched_bot.id, 'zoth-autobot');
+  assert.ok(hit.injectable_context.includes('Zoth AutoBot'));
+
+  const qa = eng.offlineRoutePrompt('How do I reverse a string in Python?', '', 'hermes', bundle.overview.bots);
+  assert.equal(qa.action, 'NO_BOT_NEEDED');
+  assert.equal(qa.matched_bot, null);
+
+  const forge = eng.offlineRoutePrompt('Build custom Rust QUIC relay in ~/NullAITech/quantum-relay-x', '~/NullAITech/quantum-relay-x', 'muse', bundle.overview.bots);
+  assert.equal(forge.action, 'FORGE_NEW_BOT');
 });

@@ -28,8 +28,8 @@ jobs:
           flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py
           bandit -ll *.py
       - name: Run Python test suite with coverage
-        run: pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer --cov-report=term tests/
-      - name: Live daemon HTTP, CLI, Handoff Brief & 15-tool MCP smoke test
+        run: pytest -v --cov=backfill --cov=bot_activity --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=runtime_integrator --cov=server --cov=synthesizer --cov-report=term tests/
+      - name: Live daemon HTTP, CLI, Auto-Route, Bot Studio & 18-tool MCP smoke test
         env:
           ZOTH_AUTOBOT_TEST_MODE: "1"
         run: |
@@ -42,9 +42,11 @@ jobs:
             sleep 0.25
           done
           curl -fsS http://127.0.0.1:18192/metrics | grep -q "zoth_autobot_sessions_total"
+          curl -fsS http://127.0.0.1:18192/api/integrations | python -c "import json,sys; d=json.load(sys.stdin); assert d['ok'] and 'agy' in d['runtimes']; print('INTEG_OK')"
+          curl -fsS -X POST http://127.0.0.1:18192/api/route -H 'Content-Type: application/json' -d '{"prompt":"How do I sort a list?","runtime":"agy"}' | python -c "import json,sys; d=json.load(sys.stdin); assert d['ok'] and d['action']=='NO_BOT_NEEDED'; print('ROUTE_OK')"
           SID=$(curl -fsS http://127.0.0.1:18192/api/sessions | python -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['session_id'])")
           curl -fsS "http://127.0.0.1:18192/api/handoff-brief/${SID}?format=md&vault=0" | grep -q "# Context Handoff Brief"
-          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | python mcp_server.py | python -c "import json,sys; d=json.loads(sys.stdin.readline()); assert len(d['result']['tools'])==15; print('MCP_OK 15 tools')"
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | python mcp_server.py | python -c "import json,sys; d=json.loads(sys.stdin.readline()); assert len(d['result']['tools'])==18; print('MCP_OK 18 tools')"
 
   frontend-and-guardrails:
     runs-on: ubuntu-latest

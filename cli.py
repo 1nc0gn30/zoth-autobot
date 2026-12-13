@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v2.4.0 — Python CLI (HTTP daemon client + offline --local mode).
+Zoth AutoBot v4.0.0 — Python CLI (HTTP daemon client + offline --local mode).
 
 Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
 handoffs, Chronicle Vault continuity recall, rolling Compaction Horizon timelines,
-interactive Live Governor simulations, calibration proofs, fleet hygiene, policy
-updates, forging, and blueprint export from either the live :8192 daemon or
-directly offline (--local) without mutating governor_state.json on read-only queries.
+interactive Live Governor simulations, calibration proofs, fleet hygiene, auto-routing,
+multi-runtime MCP/skill integration, full-history corpus backfill, Bot Fleet Studio
+CRUD/trash/activity/media dossiers, policy updates, forging, and blueprint export from
+either the live :8192 daemon or directly offline (--local) without mutating
+governor_state.json on read-only queries.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import backfill
+import bot_activity
 import bridge
 import diagnostics
 import governor
@@ -32,6 +36,7 @@ import lifecycle
 import mcp_server
 import notify
 import peers
+import runtime_integrator
 import server as autobot_server
 import synthesizer
 
@@ -40,11 +45,19 @@ _VALUE_TAKING_OPTIONS = frozenset({
     "--mutations", "--errors", "--dwell", "--recurrence", "--compactions",
     "--prev-decision", "--recent-spawns", "--spawn-threshold", "--rescue-fill",
     "--type", "--iterations", "--out", "--severity", "--interval", "--count",
-    "--probe",
+    "--probe", "--cwd", "--days", "--agy-limit", "--hermes-limit",
+    "--muse-limit", "--slugs", "--runtimes", "--reason", "--action", "--bot",
 })
 
 
-def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[int, str]:
+def _http_call(
+    base_url: str,
+    path: str,
+    *,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, str]:
     full_url = f"{base_url.rstrip('/')}{path}"
     parsed = urllib.parse.urlparse(full_url)
     if parsed.scheme not in {"http", "https"}:
@@ -56,7 +69,7 @@ def _http_call(base_url: str, path: str, *, method: str = "GET", body: dict[str,
     req = urllib.request.Request(full_url, data=data, headers=headers, method=method)
     try:
         # Scheme strictly validated as http/https above (bounded 4 MiB read)
-        with urllib.request.urlopen(req, timeout=8.0) as resp:  # nosec B310
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
             return resp.status, resp.read(4_194_304).decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read(1_048_576).decode("utf-8", errors="replace")
@@ -202,6 +215,84 @@ def _format_table(cmd: str, payload: dict[str, Any]) -> str:
         for h in hos:
             rts = "<->".join(str(r).upper() for r in (h.get("runtimes") or []))
             lines.append(f"{str(h.get('entity') or '')[:21]:22s} {rts[:17]:18s} {str(h.get('urgency') or ''):10s} {h.get('recommended_action', '')}")
+        return "\n".join(lines)
+
+    if cmd == "route":
+        act = str(payload.get("action") or "NO_BOT_NEEDED")
+        conf = float(payload.get("confidence") or 0.0)
+        mb = payload.get("matched_bot") or {}
+        lines = [
+            f"AUTO-ROUTE DECISION: {act} (confidence {conf:.2f})",
+            f"Runtime : {str(payload.get('runtime') or 'agy').upper()} | Workspace: {payload.get('workspace_path') or '(none)'}",
+            f"Reason  : {payload.get('reason') or ''}",
+        ]
+        if mb:
+            lines.append(f"Bot     : {mb.get('name')} ({mb.get('id')}) · {mb.get('project_path') or mb.get('domain') or ''}")
+        if payload.get("injectable_context"):
+            lines.append("-" * 80)
+            lines.append(str(payload["injectable_context"]))
+        return "\n".join(lines)
+
+    if cmd == "integrate":
+        rts = payload.get("runtimes") or {}
+        if not rts and isinstance(payload.get("status"), dict):
+            rts = payload["status"].get("runtimes") or {}
+        ready_n = sum(1 for r in rts.values() if isinstance(r, dict) and r.get("ready"))
+        lines = [
+            f"MULTI-RUNTIME INTEGRATION STATUS ({ready_n}/{len(rts)} READY · Binary: {payload.get('binary_path') or (payload.get('status') or {}).get('binary_path', '')})",
+            f"{'RUNTIME':16s} {'STATE':8s} {'MCP':5s} {'SKILL/RULE':12s} DETAIL",
+            "-" * 96,
+        ]
+        for rk, rv in rts.items():
+            if not isinstance(rv, dict):
+                continue
+            st_lbl = "READY" if rv.get("ready") else "PENDING"
+            mcp_ok = bool(rv.get("mcp_registered") or rv.get("mcp_configured"))
+            mcp_lbl = "OK" if mcp_ok else "NO"
+            sk_lbl = "OK" if (rv.get("skill_installed") and rv.get("rule_installed", True)) else "NO"
+            paths_d = rv.get("paths") or {}
+            cfg_p = paths_d.get("mcp_config") or paths_d.get("config_yaml") or paths_d.get("settings_json") or rv.get("mcp_config_path") or ""
+            extra = (
+                f"profiles {rv.get('profiles_linked', rv.get('profiles_configured', 0))}/{rv.get('profiles_total')}"
+                if "profiles_total" in rv
+                else cfg_p
+            )
+            lines.append(f"{str(rv.get('label') or rk)[:15]:16s} {st_lbl:8s} {mcp_lbl:5s} {sk_lbl:12s} {extra}")
+        return "\n".join(lines)
+
+    if cmd == "backfill":
+        cands = payload.get("candidates") or []
+        sm = payload.get("summary") or {}
+        mode_lbl = "DRY RUN" if payload.get("dry_run") else "APPLIED"
+        lines = [
+            f"FULL-HISTORY CORPUS BACKFILL [{mode_lbl}] — scanned {sm.get('scanned_sessions', 0)} sessions (AGY:{(sm.get('scanned_by_runtime') or {}).get('agy', 0)} HERMES:{(sm.get('scanned_by_runtime') or {}).get('hermes', 0)} MUSE:{(sm.get('scanned_by_runtime') or {}).get('muse', 0)}) -> {len(cands)} projects",
+            f"{'SLUG':24s} {'ACTION':11s} {'SCORE':6s} {'SESS':5s} {'RUNTIMES':16s} {'WORKSPACE'}",
+            "-" * 100,
+        ]
+        for c in cands:
+            rts = "+".join(str(r).upper() for r in (c.get("runtimes") or []))
+            act = str(c.get("action") or "")[:10]
+            if c.get("applied"):
+                act = f"OK:{act[:7]}"
+            ws = str(c.get("workspace_path") or "(none)")
+            if len(ws) > 36:
+                ws = "..." + ws[-33:]
+            lines.append(
+                f"{str(c.get('slug') or '')[:23]:24s} {act:11s} {float(c.get('composite_score') or 0.0):5.2f}  "
+                f"{int(c.get('session_count') or 0):<5d} {rts[:15]:16s} {ws}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "bot-activity":
+        evs = payload.get("events") or payload.get("activity") or []
+        lines = [f"BOT FLEET ACTIVITY FEED ({len(evs)} events)", f"{'TIME':20s} {'ACTION':10s} {'BOT':22s} {'RT':7s} DETAIL", "-" * 96]
+        if not evs:
+            lines.append("(no bot activity events recorded yet)")
+        for e in evs:
+            lines.append(
+                f"{str(e.get('at') or e.get('ts') or '')[:19]:20s} {str(e.get('action') or '')[:9]:10s} "
+                f"{str(e.get('bot_id') or '')[:21]:22s} {str(e.get('runtime') or '-').upper()[:6]:7s} {e.get('detail', '')}"
+            )
         return "\n".join(lines)
 
     return json.dumps(payload, indent=2)
@@ -394,6 +485,43 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_peers = sub.add_parser("peers", help="Aggregate multi-host Tailscale/LAN Zoth AutoBot peers or probe a peer URL")
     p_peers.add_argument("--refresh", action="store_true", help="Bypass 15s peer cache")
     p_peers.add_argument("--probe", default="", help="Probe a single candidate peer URL (loopback/LAN/Tailscale only)")
+
+    p_route = sub.add_parser("route", help="Auto-detect whether to USE an existing bot, EVOLVE one, or FORGE a new bot")
+    p_route.add_argument("prompt", nargs="?", default="", help="Current task or user prompt")
+    p_route.add_argument("--cwd", default="", help="Current workspace directory (defaults to current working dir if omitted and --no-cwd not set)")
+    p_route.add_argument("--runtime", choices=["agy", "hermes", "muse"], default="agy")
+    p_route.add_argument("--turns", type=int, default=1)
+    p_route.add_argument("--mutations", type=int, default=0)
+
+    p_int = sub.add_parser("integrate", help="Inspect or install native AutoBot MCP + Skill/Rule integrations in AGY, Hermes & Meta Muse Code")
+    p_int.add_argument("--apply", action="store_true", help="Write MCP server registrations and AutoBot rules/skills into AGY, Hermes (+ profiles), and Muse")
+    p_int.add_argument("--runtimes", default="agy,hermes,muse", help="Comma-separated runtimes to configure (default: agy,hermes,muse)")
+
+    p_bf = sub.add_parser("backfill", help="Scan historical AGY, Hermes & Meta Muse Code sessions and synthesize missing project bots")
+    p_bf.add_argument("--apply", action="store_true", help="Actually forge/evolve qualifying bots (default is dry-run preview)")
+    p_bf.add_argument("--days", type=int, default=90, help="Lookback window in days (0 = all time; default: 90)")
+    p_bf.add_argument("--agy-limit", type=int, default=200)
+    p_bf.add_argument("--hermes-limit", type=int, default=240)
+    p_bf.add_argument("--muse-limit", type=int, default=120)
+    p_bf.add_argument("--slugs", default="", help="Optional comma-separated whitelist of canonical project slugs to apply")
+    p_bf.add_argument("--require-workspace", action="store_true", help="Only include clusters that resolve to a real local workspace directory")
+    p_bf.add_argument("--no-sync", action="store_true", help="Do not sync forged bots to Zoth Bot OS (:8190)")
+
+    p_bd = sub.add_parser("bot-detail", help="Inspect a bot's recent git commits, touched files, media/artifacts, linked sessions & activity")
+    p_bd.add_argument("bot_id", help="Bot slug ID")
+
+    p_bdel = sub.add_parser("bot-delete", help="Delete a bot (moves to Trash with 1-click restore unless --hard is passed)")
+    p_bdel.add_argument("bot_id", help="Bot slug ID")
+    p_bdel.add_argument("--reason", default="", help="Optional deletion reason")
+    p_bdel.add_argument("--hard", action="store_true", help="Permanently purge instead of keeping in Trash")
+
+    p_bres = sub.add_parser("bot-restore", help="Restore a soft-deleted bot from Trash and re-sync to Zoth Bot OS")
+    p_bres.add_argument("bot_id", help="Bot slug ID")
+
+    p_bact = sub.add_parser("bot-activity", help="Show global bot lifecycle & routing activity feed (made/updated/evolved/routed/deleted/restored)")
+    p_bact.add_argument("--limit", type=int, default=50)
+    p_bact.add_argument("--action", default="", help="Optional action filter (MADE|UPDATED|EVOLVED|ROUTED|DELETED|RESTORED|MERGED)")
+    p_bact.add_argument("--bot", default="", help="Optional bot_id filter")
 
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
@@ -659,6 +787,90 @@ def run_cli(argv: list[str] | None = None) -> int:
             _emit_output("peers", agg, table=args.table and not args.json)
             return 0
 
+        if cmd == "route":
+            existing = bridge.get_unified_bots()["bots"]
+            res = governor.route_prompt_to_bot(
+                prompt=args.prompt,
+                workspace_path=args.cwd,
+                runtime=args.runtime,
+                existing_bots=existing,
+                policy=pol,
+                turn_count=args.turns,
+                mutation_count=args.mutations,
+            )
+            if res.get("action") in {"USE_EXISTING_BOT", "EVOLVE_EXISTING_BOT"} and res.get("matched_bot"):
+                bridge.record_bot_route_event(
+                    str(res["matched_bot"]["id"]),
+                    bot_name=str(res["matched_bot"].get("name") or res["matched_bot"]["id"]),
+                    runtime=args.runtime,
+                    prompt_preview=args.prompt[:120],
+                    workspace_path=args.cwd,
+                    score=float(res.get("confidence") or 0.0),
+                )
+            _emit_output("route", res, table=args.table and not args.json)
+            return 0
+
+        if cmd == "integrate":
+            if args.apply:
+                rt_list = [r.strip().lower() for r in str(args.runtimes or "").split(",") if r.strip()]
+                res = runtime_integrator.install_runtime_integrations(runtimes=rt_list or None, dry_run=False)
+            else:
+                res = runtime_integrator.get_integration_status()
+            _emit_output("integrate", res, table=args.table and not args.json)
+            return 0 if res.get("ok") else 1
+
+        if cmd == "backfill":
+            slugs_list = [s.strip() for s in str(args.slugs or "").split(",") if s.strip()] or None
+            res = backfill.run_corpus_backfill(
+                agy_limit=args.agy_limit,
+                hermes_limit=args.hermes_limit,
+                muse_limit=args.muse_limit,
+                max_age_days=args.days,
+                apply=bool(args.apply),
+                sync_to_bot_os=not bool(args.no_sync),
+                selected_slugs=slugs_list,
+                require_existing_workspace=bool(args.require_workspace),
+            )
+            _emit_output("backfill", res, table=args.table and not args.json)
+            return 0 if res.get("ok") else 1
+
+        if cmd == "bot-detail":
+            unified = bridge.get_unified_bots()
+            bot = next((b for b in unified["bots"] if b["id"] == synthesizer.strict_slugify(args.bot_id)), None)
+            if bot is None:
+                print(json.dumps({"ok": False, "error": "bot_not_found", "bot_id": args.bot_id}, indent=2))
+                return 1
+            eng = autobot_server.AutoBotEngine()
+            ov = eng.build_overview(force_refresh=False, persist_state=False)
+            act = bridge.list_bot_activity(limit=30, bot_id=bot["id"])
+            res = bot_activity.build_bot_dossier(
+                bot,
+                all_verdicts=ov.get("sessions") or [],
+                bot_activity=act,
+                ledger=bridge.read_ledger(limit=40),
+            )
+            print(json.dumps(res, indent=2))
+            return 0
+
+        if cmd == "bot-delete":
+            res = bridge.delete_bot(args.bot_id, reason=args.reason, sync_to_bot_os=pol.sync_to_bot_os, hard_delete=bool(args.hard))
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("ok") else 1
+
+        if cmd == "bot-restore":
+            try:
+                res = bridge.restore_bot(args.bot_id, sync_to_bot_os=pol.sync_to_bot_os)
+                print(json.dumps(res, indent=2))
+                return 0
+            except (KeyError, ValueError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                return 1
+
+        if cmd == "bot-activity":
+            evs = bridge.list_bot_activity(limit=args.limit, action=args.action, bot_id=args.bot)
+            _emit_output("bot-activity", {"ok": True, "count": len(evs), "events": evs}, table=args.table and not args.json)
+            return 0
+
         if cmd == "watch":
             import time as _time
             eng = autobot_server.AutoBotEngine()
@@ -790,6 +1002,66 @@ def run_cli(argv: list[str] | None = None) -> int:
         else:
             q_p = "?refresh=1" if args.refresh else ""
             code, text = _http_call(args.url, f"/api/peers{q_p}")
+    elif cmd == "route":
+        code, text = _http_call(
+            args.url,
+            "/api/route",
+            method="POST",
+            body={
+                "prompt": args.prompt,
+                "workspace_path": args.cwd,
+                "runtime": args.runtime,
+                "turn_count": args.turns,
+                "mutation_count": args.mutations,
+            },
+        )
+    elif cmd == "integrate":
+        if args.apply:
+            rt_list = [r.strip().lower() for r in str(args.runtimes or "").split(",") if r.strip()]
+            code, text = _http_call(args.url, "/api/integrations/install", method="POST", body={"runtimes": rt_list})
+        else:
+            code, text = _http_call(args.url, "/api/integrations")
+    elif cmd == "backfill":
+        slugs_list = [s.strip() for s in str(args.slugs or "").split(",") if s.strip()]
+        code, text = _http_call(
+            args.url,
+            "/api/backfill",
+            method="POST",
+            timeout=60.0,
+            body={
+                "apply": bool(args.apply),
+                "max_age_days": args.days,
+                "agy_limit": args.agy_limit,
+                "hermes_limit": args.hermes_limit,
+                "muse_limit": args.muse_limit,
+                "selected_slugs": slugs_list or None,
+                "require_workspace": bool(args.require_workspace),
+                "sync_to_bot_os": not bool(args.no_sync),
+            },
+        )
+    elif cmd == "bot-detail":
+        code, text = _http_call(args.url, f"/api/bots/{urllib.parse.quote(args.bot_id, safe='')}/detail", timeout=20.0)
+    elif cmd == "bot-delete":
+        code, text = _http_call(
+            args.url,
+            f"/api/bots/{urllib.parse.quote(args.bot_id, safe='')}/delete",
+            method="POST",
+            body={"reason": args.reason, "hard_delete": bool(args.hard)},
+        )
+    elif cmd == "bot-restore":
+        code, text = _http_call(
+            args.url,
+            f"/api/bots/{urllib.parse.quote(args.bot_id, safe='')}/restore",
+            method="POST",
+            body={},
+        )
+    elif cmd == "bot-activity":
+        params_ba = [f"limit={int(args.limit)}"]
+        if args.action:
+            params_ba.append(f"action={urllib.parse.quote(args.action)}")
+        if args.bot:
+            params_ba.append(f"bot_id={urllib.parse.quote(args.bot)}")
+        code, text = _http_call(args.url, f"/api/bots/activity?{'&'.join(params_ba)}")
     elif cmd == "watch":
         import time as _time
         interval = max(0.2, float(args.interval or 3.0))

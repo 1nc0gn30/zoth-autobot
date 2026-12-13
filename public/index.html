@@ -11,7 +11,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
   <meta property="og:image" content="https://zoth.nullai.tech/og-autobot.png">
-  <meta property="og:image:alt" content="Zoth AutoBot v3.3.0 Context-Window Equilibrium Governor with 5-axis Shannon focus radar pentagon">
+  <meta property="og:image:alt" content="Zoth AutoBot v4.0.0 Context-Window Equilibrium Governor, Auto-Router &amp; Bot Fleet Studio">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@1nc0gn30">
   <meta name="twitter:creator" content="@1nc0gn30">
@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "3.3.0",
+        "softwareVersion": "4.0.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -102,7 +102,7 @@
           <div class="brand-lockup">
             <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
             <div>
-              <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v3.3.0</span></h1>
+              <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v4.0.0</span></h1>
               <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
             </div>
           </div>
@@ -130,7 +130,7 @@
         <nav class="nav-strip" role="tablist" aria-label="Zoth AutoBot Workspaces">
           <button type="button" class="nav-tab is-active" id="tab-radar" role="tab" aria-selected="true" aria-controls="view-radar" tabindex="0" data-tab="radar">01 · Live Agent Radar</button>
           <button type="button" class="nav-tab" id="tab-lab" role="tab" aria-selected="false" aria-controls="view-lab" tabindex="-1" data-tab="lab">02 · Calibration Lab &amp; Simulator</button>
-          <button type="button" class="nav-tab" id="tab-fleet" role="tab" aria-selected="false" aria-controls="view-fleet" tabindex="-1" data-tab="fleet">03 · Bot Fleet &amp; Archetypes</button>
+          <button type="button" class="nav-tab" id="tab-fleet" role="tab" aria-selected="false" aria-controls="view-fleet" tabindex="-1" data-tab="fleet">03 · Bot Fleet Studio &amp; Builder</button>
           <button type="button" class="nav-tab" id="tab-policy" role="tab" aria-selected="false" aria-controls="view-policy" tabindex="-1" data-tab="policy">04 · Policy &amp; Audit Ledger</button>
         </nav>
       </div>
@@ -388,9 +388,224 @@
         </div>
       </section>
 
-      <!-- TAB 3: BOT FLEET & ARCHETYPES -->
+      <!-- TAB 3: BOT FLEET STUDIO, ACTIVITY, MEDIA, RUNTIME HOOKS & BUILDER -->
       <section class="view-panel" id="view-fleet" role="tabpanel" aria-labelledby="tab-fleet" hidden>
         <section class="analytics-grid" id="analytics-grid" aria-label="Equilibrium Analytics"></section>
+
+        <!-- BOT FLEET STUDIO (ACTIVE BOTS · DOSSIER + MEDIA · ACTIVITY FEED · TRASH/RESTORE · CUSTOM BUILDER) -->
+        <section class="card" style="margin-bottom:16px;" id="bot-fleet-studio-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">UNIFIED BOT STUDIO · SYNCED WITH ZOTH BOT OS (:8190)</div>
+              <h2 class="section-title">Bot Fleet Studio — Work, Media, Activity &amp; Builder</h2>
+            </div>
+            <div class="ledger-tools">
+              <span class="live-pill" id="bot-os-bridge-pill">Checking :8190…</span>
+              <button type="button" class="btn-primary btn-sm" id="btn-open-builder">+ Build Bot</button>
+            </div>
+          </div>
+
+          <div class="studio-subtabs" role="tablist" aria-label="Bot Studio views">
+            <button type="button" class="studio-subtab is-active" data-studio-view="active" role="tab" aria-selected="true">
+              Active Bots <span class="subtab-count" id="studio-count-active">0</span>
+            </button>
+            <button type="button" class="studio-subtab" data-studio-view="activity" role="tab" aria-selected="false">
+              Activity Feed <span class="subtab-count" id="studio-count-activity">0</span>
+            </button>
+            <button type="button" class="studio-subtab" data-studio-view="trash" role="tab" aria-selected="false">
+              Deleted / Trash <span class="subtab-count" id="studio-count-trash">0</span>
+            </button>
+            <button type="button" class="studio-subtab" data-studio-view="builder" role="tab" aria-selected="false">
+              + Bot Builder
+            </button>
+          </div>
+
+          <!-- SUB-VIEW 1: ACTIVE BOTS + DOSSIER INSPECTOR -->
+          <div class="studio-pane" id="studio-panel-active">
+            <div class="radar-toolbar" style="margin-top:12px;">
+              <input type="search" id="bot-search" class="input-field radar-search-input" placeholder="Search bots by name, repo path, archetype, or keyword…" aria-label="Search active bots">
+              <select id="bot-engine-filter" class="input-field radar-sort-select" aria-label="Filter bots by engine">
+                <option value="all">Engine: All</option>
+                <option value="agy">AGY</option>
+                <option value="hermes">Hermes</option>
+                <option value="muse">Meta Muse</option>
+              </select>
+            </div>
+
+            <div id="bot-dossier-panel" class="bot-dossier is-hidden" aria-live="polite"></div>
+
+            <div class="fleet-grid" id="fleet-grid"></div>
+          </div>
+
+          <!-- SUB-VIEW 2: ACTIVITY FEED -->
+          <div class="studio-pane is-hidden" id="studio-panel-activity">
+            <div class="filter-pills" id="activity-filter-bar" role="group" aria-label="Filter bot activity by action" style="margin:12px 0;">
+              <button type="button" class="filter-pill is-active" data-activity-filter="all" aria-pressed="true">All</button>
+              <button type="button" class="filter-pill" data-activity-filter="MADE" aria-pressed="false">Made</button>
+              <button type="button" class="filter-pill" data-activity-filter="UPDATED" aria-pressed="false">Updated</button>
+              <button type="button" class="filter-pill" data-activity-filter="EVOLVED" aria-pressed="false">Evolved</button>
+              <button type="button" class="filter-pill" data-activity-filter="ROUTED" aria-pressed="false">Routed</button>
+              <button type="button" class="filter-pill" data-activity-filter="DELETED" aria-pressed="false">Deleted</button>
+              <button type="button" class="filter-pill" data-activity-filter="RESTORED" aria-pressed="false">Restored</button>
+            </div>
+            <div class="activity-timeline" id="bot-activity-list">
+              <div class="empty-box">No bot lifecycle events recorded yet.</div>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 3: DELETED / TRASH WITH RESTORE -->
+          <div class="studio-pane is-hidden" id="studio-panel-trash">
+            <div class="kpi-sub" style="margin:10px 0;">Soft-deleted bots stay in Trash with their full prompt, workspace path, and memories until you restore or permanently purge them.</div>
+            <div class="fleet-grid" id="deleted-bots-grid">
+              <div class="empty-box">Trash is empty — zero deleted bots.</div>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 4: CUSTOM BOT BUILDER -->
+          <div class="studio-pane is-hidden" id="studio-panel-builder">
+            <form class="bot-builder-form" id="bot-builder-form" style="margin-top:12px;">
+              <div class="builder-harvest-bar">
+                <label class="field" style="flex:1 1 240px;">
+                  <span class="field-label">Pick Local Workspace Repo (Optional)</span>
+                  <select id="bb-workspace-select" class="input-field">
+                    <option value="">— Select workspace to auto-harvest git &amp; commands —</option>
+                  </select>
+                </label>
+                <label class="field" style="flex:1 1 240px;">
+                  <span class="field-label">Workspace Path</span>
+                  <input type="text" id="bb-workspace-path" class="input-field" placeholder="~/NullAITech/my-project" autocomplete="off">
+                </label>
+                <button type="button" class="btn-ghost btn-sm" id="btn-bb-harvest" style="align-self:flex-end;">🔍 Auto-Fill from Repo</button>
+              </div>
+
+              <div class="bot-builder-grid">
+                <label class="field">
+                  <span class="field-label">Bot Name *</span>
+                  <input type="text" id="bb-name" class="input-field" placeholder="e.g. War of Zoth" required maxlength="80">
+                </label>
+                <label class="field">
+                  <span class="field-label">Specialist Archetype</span>
+                  <select id="bb-archetype" class="input-field"></select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Default Engine</span>
+                  <select id="bb-engine" class="input-field">
+                    <option value="agy">AGY (Antigravity)</option>
+                    <option value="hermes">Hermes Agent</option>
+                    <option value="muse">Meta Muse Code</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">Default Model</span>
+                  <input type="text" id="bb-model" class="input-field" value="gemini-4-neon-high" maxlength="80">
+                </label>
+                <label class="field">
+                  <span class="field-label">Tagline</span>
+                  <input type="text" id="bb-tagline" class="input-field" placeholder="Concise role &amp; project mission" maxlength="140">
+                </label>
+                <label class="field">
+                  <span class="field-label">Domain (Optional)</span>
+                  <input type="text" id="bb-domain" class="input-field" placeholder="e.g. zoth.nullai.tech" maxlength="120">
+                </label>
+              </div>
+
+              <label class="field">
+                <span class="field-label">Routing Keywords (comma-separated — helps AGY, Hermes &amp; Muse auto-select this bot)</span>
+                <input type="text" id="bb-keywords" class="input-field" placeholder="e.g. unity, shaders, combat-ai, war-of-zoth">
+              </label>
+
+              <label class="field">
+                <span class="field-label">System Prompt (leave blank to auto-synthesize from archetype + workspace)</span>
+                <textarea id="bb-prompt" class="input-field" rows="4" placeholder="Specialist instructions, project invariants, and verification gates…"></textarea>
+              </label>
+
+              <div class="bot-builder-grid">
+                <label class="field">
+                  <span class="field-label">Pinned Memories (one per line)</span>
+                  <textarea id="bb-memories" class="input-field" rows="3" placeholder="Key facts, architecture decisions, and ports…"></textarea>
+                </label>
+                <label class="field">
+                  <span class="field-label">Guardrails (one per line)</span>
+                  <textarea id="bb-guardrails" class="input-field" rows="3" placeholder="Never break API contracts or skip tests…"></textarea>
+                </label>
+              </div>
+
+              <label class="field">
+                <span class="field-label">Verified Build / Test Commands (one per line)</span>
+                <textarea id="bb-commands" class="input-field" rows="2" placeholder="pytest -q&#10;npm run build"></textarea>
+              </label>
+
+              <div class="webhook-foot">
+                <label class="check-row" style="margin:0;">
+                  <input type="checkbox" id="bb-sync" checked>
+                  <span>Sync immediately to Zoth Bot OS (<code>127.0.0.1:8190/api/bots</code>)</span>
+                </label>
+                <div class="ledger-tools">
+                  <button type="reset" class="btn-ghost btn-sm">Clear</button>
+                  <button type="submit" class="btn-primary">⚡ Forge Custom Bot</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- RUNTIME INTEGRATION HUB & LIVE AUTO-ROUTER -->
+        <section class="card" style="margin-bottom:16px;" id="runtime-integration-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">NATIVE RUNTIME HOOKS · AGY · HERMES (+ PROFILES) · META MUSE CODE</div>
+              <h2 class="section-title">Auto-Detect Bot Routing &amp; Runtime Integrations</h2>
+            </div>
+            <div class="ledger-tools">
+              <span class="live-pill" id="integrations-summary-pill">Checking runtimes…</span>
+              <button type="button" class="btn-primary btn-sm" id="btn-install-integrations">⚡ Sync All Runtimes</button>
+            </div>
+          </div>
+
+          <div class="integration-grid" id="integration-grid"></div>
+
+          <form class="route-test-box" id="route-test-form" aria-label="Test Auto-Detect Bot Router">
+            <div class="eyebrow" style="margin-bottom:6px;">LIVE AUTO-ROUTE PROBE · POST /API/ROUTE (WHEN TO USE VS MAKE A BOT)</div>
+            <div class="route-test-row">
+              <select id="rt-runtime" class="input-field" style="flex:0 0 130px;" aria-label="Target runtime">
+                <option value="agy">AGY</option>
+                <option value="hermes">Hermes</option>
+                <option value="muse">Muse</option>
+              </select>
+              <input type="text" id="rt-workspace" class="input-field" style="flex:1 1 200px;" placeholder="Workspace (e.g. ~/NullAITech/zoth-autobot)" aria-label="Workspace path">
+              <input type="text" id="rt-prompt" class="input-field" style="flex:2 1 280px;" placeholder="Task prompt (e.g. Fix WebSocket reconnect in server.py)" aria-label="Task prompt">
+              <button type="submit" class="btn-primary btn-sm">🧭 Test Route</button>
+            </div>
+            <div id="route-test-result" class="route-test-result is-hidden" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <!-- FULL-HISTORY CORPUS BACKFILL -->
+        <section class="card" style="margin-bottom:16px;" id="backfill-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">FULL-HISTORY CONVERSATION HARVEST · AGY + HERMES + MUSE</div>
+              <h2 class="section-title">Corpus Backfill — Synthesize Missing Project Bots</h2>
+            </div>
+            <div class="ledger-tools">
+              <select id="bf-days" class="input-field" style="width:auto;min-height:34px;padding:4px 9px;font-size:12px;" aria-label="Backfill lookback days">
+                <option value="30">Last 30 days</option>
+                <option value="90" selected>Last 90 days</option>
+                <option value="180">Last 180 days</option>
+                <option value="0">All history</option>
+              </select>
+              <label class="check-row" style="margin:0;font-size:12px;">
+                <input type="checkbox" id="bf-require-ws" checked>
+                <span>Local repos only</span>
+              </label>
+              <button type="button" class="btn-ghost btn-sm" id="btn-backfill-scan">🔍 Scan History</button>
+              <button type="button" class="btn-primary btn-sm" id="btn-backfill-apply" disabled>⚡ Forge Selected</button>
+            </div>
+          </div>
+          <div id="backfill-results">
+            <div class="empty-box">Click <strong>Scan History</strong> to cluster all historical Antigravity, Hermes (all profiles), and Meta Muse Code conversations by project and preview which bots should be forged or evolved.</div>
+          </div>
+        </section>
 
         <section class="card" style="margin-bottom:16px;" id="fleet-hygiene-card">
           <div class="section-head">
@@ -403,17 +618,6 @@
           <div id="fleet-hygiene-body">
             <div class="empty-box">Auditing unified bot fleet for overlapping pairs and dormant sprawl…</div>
           </div>
-        </section>
-
-        <section class="card" style="margin-bottom:16px;">
-          <div class="section-head">
-            <div>
-              <div class="eyebrow">UNIFIED REGISTRY · SYNCED WITH ZOTH BOT OS (:8190)</div>
-              <h2 class="section-title">Active Project Bots (Deduplication Shield)</h2>
-            </div>
-            <span class="live-pill" id="bot-os-bridge-pill">Checking :8190…</span>
-          </div>
-          <div class="fleet-grid" id="fleet-grid"></div>
         </section>
 
         <section class="card" style="margin-bottom:16px;" id="peer-fleet-card">
@@ -604,6 +808,19 @@
         </div>
       </div>
     </footer>
+  </div>
+
+  <div class="media-lightbox is-hidden" id="media-lightbox" role="dialog" aria-modal="true" aria-label="Bot Media Preview">
+    <div class="media-lightbox-box">
+      <div class="media-lightbox-head">
+        <strong id="lightbox-title">Media Preview</strong>
+        <div class="ledger-tools">
+          <a id="lightbox-open-link" class="btn-ghost btn-sm" href="#" target="_blank" rel="noopener noreferrer">Open Raw ↗</a>
+          <button type="button" class="btn-ghost btn-sm" id="btn-close-lightbox">✕ Close</button>
+        </div>
+      </div>
+      <div class="media-lightbox-body" id="lightbox-body"></div>
+    </div>
   </div>
 
   <div class="toast-region" id="toast-region" aria-live="polite"></div>

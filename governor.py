@@ -21,6 +21,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, asdict, field
+from pathlib import Path
 from typing import Any
 
 from context_monitor import SessionSnapshot, build_synthetic_snapshot
@@ -1785,4 +1786,203 @@ def sweep_threshold_sensitivity(
         "safe_gate_ceiling": safe_gate_ceiling,
         "fill_curve": fill_curve,
         "gate_sweep": gate_sweep,
+    }
+
+
+def _build_injectable_bot_context(bot: dict[str, Any]) -> str:
+    """Compile a concise, ready-to-inject prompt block for AGY, Hermes, or Meta Muse Code."""
+    name = str(bot.get("name") or bot.get("id") or "Project Bot")
+    bid = str(bot.get("id") or "")
+    arch = str(bot.get("archetype_label") or bot.get("role_title") or "Project Specialist")
+    ws = str(bot.get("project_path") or "")
+    dom = str(bot.get("domain") or "")
+    lines = [
+        f"<ZOTH_AUTOBOT_ACTIVE_BOT id=\"{bid}\" name=\"{name}\" archetype=\"{arch}\">",
+        f"Memory tag: {bot.get('memory_tag') or f'bot:{bid}'}",
+    ]
+    if ws:
+        lines.append(f"Workspace: {ws}")
+    if dom:
+        lines.append(f"Domain: https://{dom}/")
+    sp = str(bot.get("system_prompt") or "").strip()
+    if sp:
+        lines.append("System directives:")
+        lines.append(sp[:1200])
+    cmds = [str(c).strip() for c in (bot.get("verified_commands") or []) if str(c or "").strip()]
+    if cmds:
+        lines.append("Verified commands: " + " | ".join(cmds[:5]))
+    mems = [str(m).strip() for m in (bot.get("pinned_memories") or []) if str(m or "").strip()]
+    if mems:
+        lines.append("Pinned memories:")
+        for m in mems[:8]:
+            lines.append(f"- {m[:220]}")
+    guards = [str(g).strip() for g in (bot.get("guardrails") or []) if str(g or "").strip()]
+    if guards:
+        lines.append("Operating guardrails:")
+        for g in guards[:5]:
+            lines.append(f"- {g[:200]}")
+    lines.append("</ZOTH_AUTOBOT_ACTIVE_BOT>")
+    return "\n".join(lines)
+
+
+def route_prompt_to_bot(
+    prompt: str,
+    *,
+    workspace_path: str = "",
+    runtime: str = "agy",
+    existing_bots: list[dict[str, Any]] | None = None,
+    policy: GovernorPolicy | None = None,
+    turn_count: int = 3,
+    mutation_count: int = 2,
+) -> dict[str, Any]:
+    """
+    Auto-detect for AGY, Hermes & Meta Muse Code whether an incoming task/workspace should:
+      - USE_EXISTING_BOT (returns full matched bot + injectable context block)
+      - EVOLVE_EXISTING_BOT (matched bot + fresh context to merge)
+      - FORGE_NEW_BOT (focused project without a bot yet + synthesized blueprint)
+      - NO_BOT_NEEDED (general Q&A, ambiguous multi-repo sweep, or shallow task)
+    """
+    pol = policy or GovernorPolicy()
+    bots = [b for b in (existing_bots or []) if isinstance(b, dict)]
+    rt = str(runtime or "agy").strip().lower()
+    if rt not in {"agy", "hermes", "muse"}:
+        rt = "agy"
+
+    clean_prompt = str(prompt or "").strip()
+    clean_ws = str(workspace_path or "").strip()
+    ws_norm = clean_ws.rstrip("/").lower()
+    ws_slug = strict_slugify(Path(clean_ws).name) if clean_ws else ""
+
+    # 1. Direct workspace or explicit prompt match against existing bots
+    best_bot: dict[str, Any] | None = None
+    best_conf = 0.0
+    match_reasons: list[str] = []
+
+    prompt_low = clean_prompt.lower()
+    prompt_tokens = set(re.findall(r"[a-z0-9][a-z0-9_-]{2,}", prompt_low))
+
+    for bot in bots:
+        bid = strict_slugify(str(bot.get("id") or bot.get("name") or ""))
+        if not bid:
+            continue
+        score = 0.0
+        reasons: list[str] = []
+
+        b_ws = str(bot.get("project_path") or "").strip().rstrip("/").lower()
+        if ws_norm and b_ws:
+            if ws_norm == b_ws or ws_norm.startswith(b_ws + "/"):
+                score = max(score, 0.98)
+                reasons.append(f"exact workspace match ({bot.get('project_path')})")
+            elif strict_slugify(Path(b_ws).name) == ws_slug and ws_slug:
+                score = max(score, 0.90)
+                reasons.append(f"workspace repo name match ({ws_slug})")
+
+        if ws_slug and (ws_slug == bid or canonical_group_slug(ws_slug, {bid, ws_slug}) == bid):
+            score = max(score, 0.92)
+            reasons.append(f"workspace slug matches bot '{bid}'")
+
+        b_dom = str(bot.get("domain") or "").strip().lower()
+        if b_dom and b_dom not in {"ts.net", "localhost", "127.0.0.1"} and b_dom in prompt_low:
+            score = max(score, 0.88)
+            reasons.append(f"domain '{b_dom}' mentioned in prompt")
+
+        if bid in prompt_tokens or (len(bid) >= 4 and bid in prompt_low):
+            score = max(score, 0.84)
+            reasons.append(f"bot slug '{bid}' referenced in prompt")
+
+        b_name_low = str(bot.get("name") or "").strip().lower()
+        if b_name_low and len(b_name_low) >= 4 and b_name_low in prompt_low:
+            score = max(score, 0.82)
+            reasons.append(f"bot name '{bot.get('name')}' referenced in prompt")
+
+        kws = [str(k or "").strip().lower() for k in (bot.get("keywords") or []) if len(str(k or "").strip()) >= 3]
+        kw_hits = [k for k in kws if k not in {"ts.net", "localhost"} and (k in prompt_tokens or (len(k) >= 5 and k in prompt_low))]
+        if kw_hits:
+            kw_score = min(0.80, 0.56 + 0.10 * len(kw_hits))
+            if kw_score > score:
+                score = kw_score
+            reasons.append(f"keyword match ({', '.join(kw_hits[:3])})")
+
+        if score > best_conf:
+            best_conf = score
+            best_bot = bot
+            match_reasons = reasons
+
+    # 2. Also run full 5-axis Governor evaluation on synthetic prompt+workspace snapshot
+    eff_turns = max(1, int(3 if turn_count is None else turn_count))
+    eff_muts = max(0, int(2 if mutation_count is None else mutation_count))
+    combined_prompt = f"{clean_prompt}\nWorkspace: {clean_ws}" if clean_ws else clean_prompt
+    snap = build_synthetic_snapshot({
+        "session_id": f"{rt}:route-probe",
+        "runtime": rt,
+        "title": clean_prompt[:80] or (Path(clean_ws).name if clean_ws else "Route Probe"),
+        "prompt": combined_prompt,
+        "project_path": clean_ws,
+        "context_fill_ratio": 0.36,
+        "turn_count": eff_turns,
+        "mutation_count": eff_muts,
+        "error_count": 0,
+    })
+    verdict = evaluate_session(
+        snap,
+        existing_bots=bots,
+        policy=pol,
+        session_memory={"dwell_ticks": pol.min_dwell_ticks, "decision": "INCUBATING"},
+    )
+
+    if best_bot is None and isinstance(verdict.get("matched_bot"), dict):
+        matched_id = strict_slugify(str(verdict["matched_bot"].get("id") or ""))
+        best_bot = next((b for b in bots if strict_slugify(str(b.get("id") or "")) == matched_id), verdict["matched_bot"])
+        best_conf = round(max(0.70, float(verdict["matched_bot"].get("similarity") or 0.72)), 3)
+        match_reasons = [f"5-axis deduplication shield matched '{best_bot.get('name') or matched_id}'"]
+
+    if best_bot is not None and best_conf >= 0.62:
+        should_evolve = (
+            verdict.get("decision") == "EVOLVE_BOT"
+            and bool(verdict.get("evolution_delta"))
+            and eff_turns >= 4
+            and eff_muts >= 3
+        )
+        act = "EVOLVE_EXISTING_BOT" if should_evolve else "USE_EXISTING_BOT"
+        return {
+            "ok": True,
+            "action": act,
+            "runtime": rt,
+            "workspace_path": clean_ws,
+            "confidence": round(best_conf, 3),
+            "reason": "; ".join(match_reasons[:3]) or f"Matched existing bot '{best_bot.get('name')}'",
+            "matched_bot": best_bot,
+            "injectable_context": _build_injectable_bot_context(best_bot),
+            "evolution_delta": verdict.get("evolution_delta") or [],
+            "suggested_blueprint": None,
+            "verdict_score": verdict.get("composite_score", 0.0),
+        }
+
+    if verdict.get("decision") == "FORGE_BOT" and verdict.get("blueprint"):
+        return {
+            "ok": True,
+            "action": "FORGE_NEW_BOT",
+            "runtime": rt,
+            "workspace_path": clean_ws,
+            "confidence": round(float(verdict.get("composite_score") or 0.75), 3),
+            "reason": verdict.get("verdict_summary") or "Focused project detected with no dedicated bot yet.",
+            "matched_bot": None,
+            "injectable_context": "",
+            "evolution_delta": [],
+            "suggested_blueprint": verdict["blueprint"],
+            "verdict_score": verdict.get("composite_score", 0.0),
+        }
+
+    return {
+        "ok": True,
+        "action": "NO_BOT_NEEDED",
+        "runtime": rt,
+        "workspace_path": clean_ws,
+        "confidence": round(max(0.0, 1.0 - float(verdict.get("composite_score") or 0.0)), 3),
+        "reason": (verdict.get("anti_overbot_guards") or [verdict.get("verdict_summary") or "General or low-commitment prompt — proceed without spawning a bot."])[0],
+        "matched_bot": None,
+        "injectable_context": "",
+        "evolution_delta": [],
+        "suggested_blueprint": None,
+        "verdict_score": verdict.get("composite_score", 0.0),
     }

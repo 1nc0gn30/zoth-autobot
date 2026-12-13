@@ -2,6 +2,17 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [4.0.0] — 2026-12-13
+
+### Multi-Runtime Auto-Routing (AGY + Hermes + Muse), Full-History Corpus Backfill, Bot Fleet Studio, Media Gallery & Custom Bot Builder
+- **Native Multi-Runtime Integration Hub (`runtime_integrator.py`, `GET /api/integrations`, `POST /api/integrations/install`, `zoth-autobot integrate`)**: Non-destructively registers `zoth-autobot mcp` and installs auto-detection standing rules & skills into **Antigravity (AGY)** (`~/.gemini/config/mcp_config.json`, rules & skills), **Hermes Agent** (`~/.hermes/config.yaml`, `~/.hermes/mcp_servers.json`, all `~/.hermes/profiles/*/config.yaml`, and skills), and **Meta Muse Code** (`~/.config/muse/settings.json` + `~/.config/muse/skills/zoth-autobot/SKILL.md`), with automatic timestamped `.bak` backups and zero third-party YAML/JSON dependencies.
+- **Task-to-Bot Auto-Router (`governor.route_prompt_to_bot()`, `POST /api/route`, `zoth-autobot route`, 16th MCP tool `autobot_route_bot`)**: Automatically detects whether an incoming task/workspace in AGY, Hermes, or Meta Muse Code should `USE_EXISTING_BOT` (emitting a ready-to-inject `<ZOTH_AUTOBOT_ACTIVE_BOT>` context block), `EVOLVE_EXISTING_BOT`, `FORGE_NEW_BOT` (with synthesized blueprint), or `NO_BOT_NEEDED` (general Q&A), logging routed usage into the Bot Activity Feed.
+- **Full-History Multi-Runtime Corpus Backfill (`backfill.py`, `POST /api/backfill`, `zoth-autobot backfill`, 18th MCP tool `autobot_backfill_corpus`)**: Scans historical AGY conversations, multi-profile Hermes SQLite DBs, and Meta Muse Code sessions, strips subagent/generic noise, clusters sibling product families, evaluates via the 5-axis Governor + Dedupe Shield, respects Trash deletions, and supports dry-run preview plus selective/batch forge & evolve synced live to Zoth Bot OS (`:8190`).
+- **Bot Work Dossiers, Media Gallery, Trash/Restore, Activity Feed & Custom Bot Builder (`bot_activity.py`, `bridge.py`, `server.py`, `mcp_server.py`, `public/*`)**:
+  - Workspace-confined git commit & touched-file scanner (`scan_workspace_git_activity`), bounded media/artifact scanner (`scan_workspace_media` for images, video, audio, PDFs, APKs, 3D GLB/GLTF), and safe `/api/bots/<id>/media?file=...` endpoint rejecting `..`/symlinks and enforcing `Content-Security-Policy: sandbox` on SVG previews.
+  - Full Bot CRUD (`POST /api/bots/create`, `/api/bots/<id>/update`, `/api/bots/<id>/delete`, `/api/bots/<id>/restore`), Trash with 1-click Restore, global Bot Activity Feed (`MADE`, `UPDATED`, `EVOLVED`, `ROUTED`, `DELETED`, `RESTORED`, `MERGED`), and **17th MCP tool `autobot_bot_studio`**.
+  - Upgraded Tab 03 (`03 · Bot Fleet Studio & Builder`) with Active Bots + Work/Media Dossier & Lightbox + Inline Editor, Activity Feed, Deleted/Trash, Custom Bot Builder (with local repo picker + auto-harvest), Runtime Integration Hub + Live Auto-Route Tester, and Corpus Backfill console.
+
 ## [3.3.0] — 2026-12-12
 
 ### 1-Click Sanitized Context Handoff Briefs, Pinned-IP TOCTOU Elimination, Parser Stripe-Locking & Full Frontend/Studio UX Parity

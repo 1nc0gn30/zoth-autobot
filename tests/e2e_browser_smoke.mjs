@@ -176,11 +176,43 @@ async function main() {
     const sweepSvg = await evalVal(`Boolean(document.querySelector('#sim-sweep-box svg.sweep-svg polyline'))`);
     assert.equal(sweepSvg, true, 'Sensitivity tipping curve SVG did not render');
 
-    // 4. Switch to Tab 03 Fleet, Analytics & Archetypes
+    // 4. Switch to Tab 03 Bot Fleet Studio, Media, Auto-Router, Backfill & Builder
     await evalVal(`document.querySelector('[data-tab="fleet"]')?.click()`);
-    await sleep(300);
+    await sleep(400);
     const analyticsCards = await evalVal(`document.querySelectorAll('#analytics-grid .analytics-card').length`);
     assert.equal(analyticsCards, 4, `Expected 4 analytics cards in Tab 03, got ${analyticsCards}`);
+    const botCards = await evalVal(`document.querySelectorAll('#fleet-grid .fleet-card').length`);
+    assert.ok(botCards >= 1, `Expected >= 1 bot card in Tab 03 Bot Fleet Studio, got ${botCards}`);
+    const integCards = await evalVal(`document.querySelectorAll('#integration-grid .fleet-card').length`);
+    assert.equal(integCards, 3, `Expected 3 runtime integration cards (AGY/Hermes/Muse), got ${integCards}`);
+    // Inspect first bot dossier
+    await evalVal(`document.querySelector('[data-inspect-bot]')?.click()`);
+    await sleep(600);
+    const dossierOpen = await evalVal(`!document.querySelector('#bot-dossier-panel')?.classList.contains('is-hidden')`);
+    assert.equal(dossierOpen, true, 'Bot Work & Media Dossier did not open');
+    await evalVal(`document.querySelector('#btn-close-dossier')?.click()`);
+    await sleep(150);
+    // Test Activity Feed, Trash, and Bot Builder sub-tabs
+    await evalVal(`document.querySelector('[data-studio-view="activity"]')?.click()`);
+    await sleep(150);
+    assert.equal(await evalVal(`!document.querySelector('#studio-panel-activity')?.classList.contains('is-hidden')`), true, 'Activity Feed sub-tab did not open');
+    await evalVal(`document.querySelector('[data-studio-view="trash"]')?.click()`);
+    await sleep(150);
+    assert.equal(await evalVal(`!document.querySelector('#studio-panel-trash')?.classList.contains('is-hidden')`), true, 'Trash sub-tab did not open');
+    await evalVal(`document.querySelector('[data-studio-view="builder"]')?.click()`);
+    await sleep(150);
+    assert.equal(await evalVal(`Boolean(document.querySelector('#bot-builder-form') && document.querySelector('#bb-name'))`), true, 'Custom Bot Builder form missing');
+    await evalVal(`document.querySelector('[data-studio-view="active"]')?.click()`);
+    await sleep(150);
+    // Test live Auto-Route form
+    await evalVal(`(() => {
+      const p = document.querySelector('#rt-prompt');
+      if (p) p.value = 'How do I format dates in Python?';
+      document.querySelector('#route-test-form')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    })()`);
+    await sleep(450);
+    const routeVisible = await evalVal(`!document.querySelector('#route-test-result')?.classList.contains('is-hidden')`);
+    assert.equal(routeVisible, true, 'Auto-Route probe result did not render');
     const peerNodes = await evalVal(`document.querySelectorAll('#peer-fleet-grid .fleet-card').length`);
     assert.ok(peerNodes >= 1, `Expected >= 1 peer node card in Tab 03, got ${peerNodes}`);
     const archCards = await evalVal(`document.querySelectorAll('#archetype-grid .fleet-card').length`);

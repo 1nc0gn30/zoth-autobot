@@ -18,10 +18,11 @@ Zoth AutoBot is designed as a **local-first, zero-egress governor daemon** (`127
    - Untrusted session telemetry is fenced outside `Operating invariants:` under an explicit non-authoritative heading.
    - Markdown blueprint exports escape nested triple backticks (`'''`) and CSV ledger exports neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`).
 
-3. **Workspace Confinement & Safe Git Execution (`git_enricher.py`, `context_monitor.py`)**:
-   - `enrich_workspace()` confines git and manifest reads to resolved paths inside `WORKSPACE_ROOT` (`~/NullAITech`, plus optional `ZOTH_AUTOBOT_EXTRA_WORKSPACE_ROOTS`). Synthetic snapshots (`source_path == "synthetic"`) never trigger local filesystem/git probing.
-   - Git subprocesses execute with `stdin=DEVNULL`, `GIT_TERMINAL_PROMPT=0`, `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, and strict `1.2s` timeouts.
-   - Hermes SQLite (`~/.hermes/state.db`) is opened strictly in read-only URI mode (`mode=ro`, `PRAGMA query_only=ON`, `PRAGMA busy_timeout=2000`).
+3. **Workspace Confinement, Safe Git & Media Preview Isolation (`git_enricher.py`, `bot_activity.py`, `context_monitor.py`)**:
+   - `enrich_workspace()`, `scan_workspace_git_activity()`, and `scan_workspace_media()` confine all repository, git, and media reads strictly to resolved paths inside `WORKSPACE_ROOT` (`~/NullAITech`, plus optional `ZOTH_AUTOBOT_EXTRA_WORKSPACE_ROOTS`). Synthetic snapshots (`source_path == "synthetic"`) never trigger local filesystem/git probing.
+   - `/api/bots/<id>/media?file=...` rejects path traversal (`..`), absolute paths, NUL bytes, symlinks, disallowed file extensions, and files exceeding 25 MiB; SVG previews are served with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff` so untrusted SVGs cannot execute scripts.
+   - Git subprocesses execute with `stdin=DEVNULL`, `GIT_TERMINAL_PROMPT=0`, `-c core.fsmonitor=false`, `-c core.hooksPath=/dev/null`, and strict `1.2s–1.4s` timeouts.
+   - Hermes SQLite (`~/.hermes/state.db` and `~/.hermes/profiles/*/state.db`) is opened strictly in read-only URI mode (`mode=ro`, `PRAGMA query_only=ON`, `PRAGMA busy_timeout=2000`).
 
 4. **Atomic State Persistence & Bridge Safety (`bridge.py`, `cli.py`)**:
    - State and audit ledger writes serialize via cross-process `fcntl.flock` (`data/.state.lock`) with `fsync()` and atomic replace.

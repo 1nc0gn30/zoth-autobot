@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "3.3.0"
+VERSION = "4.0.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -42,6 +42,8 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+import backfill
+import bot_activity
 import bridge
 import context_monitor
 import diagnostics
@@ -49,6 +51,7 @@ import governor
 import lifecycle
 import notify
 import peers
+import runtime_integrator
 import synthesizer
 
 PUBLIC_DIR = BASE_DIR / "public"
@@ -941,10 +944,14 @@ class AutoBotEngine:
                 "route_existing": counts.get("ROUTE_EXISTING", 0),
                 "hold_observe": counts.get("HOLD_OBSERVE", 0),
                 "unified_bots": bots_info["count"],
+                "deleted_bots": len(state.get("deleted_bots") or {}),
                 "fleet_health_score": hygiene["health_score"],
                 "bot_os_online": bots_info["bot_os_online"],
                 "vault_online": vault_online,
             },
+            "deleted_bots": bridge.list_deleted_bots()[:30],
+            "bot_activity": bridge.list_bot_activity(limit=40),
+            "integrations": runtime_integrator.get_integration_status(),
             "policy": state["policy"],
             "calibration": state["calibration"],
             "snoozed_entities": state["snoozed_entities"],
@@ -1323,6 +1330,77 @@ class AutoBotHandler(BaseHTTPRequestHandler):
 
             if path == "/api/bots":
                 self._send_json(bridge.get_unified_bots(), head_only=head_only)
+                return
+
+            if path == "/api/bots/deleted":
+                deleted = bridge.list_deleted_bots()
+                self._send_json({"ok": True, "count": len(deleted), "bots": deleted}, head_only=head_only)
+                return
+
+            if path == "/api/bots/activity":
+                raw_lim = qs.get("limit", ["80"])[0]
+                act_f = (qs.get("action", [""])[0] or "").strip()
+                bid_f = (qs.get("bot_id", [""])[0] or "").strip()
+                try:
+                    lim = max(1, min(400, int(raw_lim)))
+                except ValueError:
+                    lim = 80
+                items = bridge.list_bot_activity(limit=lim, action=act_f, bot_id=bid_f)
+                self._send_json({"ok": True, "count": len(items), "activity": items}, head_only=head_only)
+                return
+
+            if path == "/api/workspaces":
+                self._send_json({"ok": True, "workspaces": bot_activity.list_available_workspaces()}, head_only=head_only)
+                return
+
+            if path == "/api/integrations":
+                self._send_json(runtime_integrator.get_integration_status(), head_only=head_only)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/detail"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/detail")]).strip("/")
+                bid = synthesizer.strict_slugify(raw_bid)
+                bots_all = bridge.get_unified_bots()["bots"]
+                target_bot = next((b for b in bots_all if b["id"] == bid), None)
+                if not target_bot:
+                    # Also allow inspecting archived bot in Trash
+                    target_bot = next((b for b in bridge.list_deleted_bots() if b.get("id") == bid), None)
+                if not target_bot:
+                    self._send_json({"ok": False, "error": "bot_not_found", "bot_id": bid}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                verdicts_now = ENGINE.get_sessions(force_refresh=False, persist_state=False)
+                dossier = bot_activity.build_bot_dossier(
+                    target_bot,
+                    all_verdicts=verdicts_now,
+                    bot_activity=bridge.list_bot_activity(limit=80, bot_id=bid),
+                    ledger=bridge.read_ledger(limit=80),
+                )
+                self._send_json(dossier, head_only=head_only)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/media"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/media")]).strip("/")
+                bid = synthesizer.strict_slugify(raw_bid)
+                rel_file = (qs.get("file", [""])[0] or "").strip()
+                bots_all = bridge.get_unified_bots()["bots"]
+                target_bot = next((b for b in bots_all if b["id"] == bid), None)
+                if not target_bot:
+                    target_bot = next((b for b in bridge.list_deleted_bots() if b.get("id") == bid), None)
+                if not target_bot:
+                    self._send_json({"ok": False, "error": "bot_not_found"}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                resolved_pair = bot_activity.resolve_safe_bot_media_path(target_bot, rel_file)
+                if resolved_pair is None:
+                    self._send_json({"ok": False, "error": "media_not_found_or_denied"}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                fpath, mime = resolved_pair
+                raw_bytes = fpath.read_bytes()
+                extra_h = {"Cache-Control": "private, max-age=60"}
+                if mime == "image/svg+xml":
+                    extra_h["Content-Security-Policy"] = "sandbox"
+                self._send_headers(int(HTTPStatus.OK), mime, len(raw_bytes), extra=extra_h)
+                if not head_only:
+                    self.wfile.write(raw_bytes)
                 return
 
             if path == "/api/fleet/audit":
@@ -1737,6 +1815,129 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                     return
                 node = peers.probe_peer(norm_peer, use_cache=False)
                 self._send_json({"ok": bool(node.get("online")), "node": node})
+                return
+
+            if path == "/api/bots/create":
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                res = bridge.create_custom_bot(
+                    body,
+                    sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                    source_label="bot_builder_ui",
+                )
+                ENGINE.scan_and_evaluate(allow_autonomous=False)
+                self._send_json(res, HTTPStatus.CREATED)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/update"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/update")]).strip("/")
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                try:
+                    res = bridge.update_bot(
+                        raw_bid,
+                        body,
+                        sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                    )
+                    ENGINE.scan_and_evaluate(allow_autonomous=False)
+                    self._send_json(res)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/delete"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/delete")]).strip("/")
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                try:
+                    res = bridge.delete_bot(
+                        raw_bid,
+                        reason=str(body.get("reason") or ""),
+                        sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                        hard_delete=bool(body.get("hard_delete", False)),
+                    )
+                    ENGINE.scan_and_evaluate(allow_autonomous=False)
+                    self._send_json(res)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/restore"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/restore")]).strip("/")
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                try:
+                    res = bridge.restore_bot(
+                        raw_bid,
+                        sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                    )
+                    ENGINE.scan_and_evaluate(allow_autonomous=False)
+                    self._send_json(res)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": "deleted_bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
+            if path == "/api/route":
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                existing = bridge.get_unified_bots()["bots"]
+                routed = governor.route_prompt_to_bot(
+                    str(body.get("prompt") or ""),
+                    workspace_path=str(body.get("workspace_path") or body.get("cwd") or ""),
+                    runtime=str(body.get("runtime") or "agy"),
+                    existing_bots=existing,
+                    policy=pol,
+                    turn_count=int(body.get("turn_count") or 3),
+                    mutation_count=int(body.get("mutation_count") or 2),
+                )
+                if (
+                    bool(body.get("record_usage", True))
+                    and routed.get("matched_bot")
+                    and routed.get("action") in {"USE_EXISTING_BOT", "EVOLVE_EXISTING_BOT"}
+                ):
+                    mb = routed["matched_bot"]
+                    bridge.record_bot_route_event(
+                        str(mb.get("id") or ""),
+                        bot_name=str(mb.get("name") or ""),
+                        runtime=str(routed.get("runtime") or "agy"),
+                        prompt_preview=str(body.get("prompt") or ""),
+                        workspace_path=str(body.get("workspace_path") or body.get("cwd") or ""),
+                        score=float(routed.get("confidence") or 0.0),
+                    )
+                self._send_json(routed)
+                return
+
+            if path == "/api/backfill":
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                do_apply = bool(body.get("apply", False))
+                raw_slugs = body.get("selected_slugs")
+                sel_slugs = [str(x) for x in raw_slugs] if isinstance(raw_slugs, list) else None
+                res = backfill.run_corpus_backfill(
+                    agy_limit=max(0, min(1500, int(body.get("agy_limit", 250)))),
+                    hermes_limit=max(0, min(4000, int(body.get("hermes_limit", 400)))),
+                    muse_limit=max(0, min(500, int(body.get("muse_limit", 150)))),
+                    max_age_days=max(0, min(3650, int(body.get("max_age_days", 90)))),
+                    min_sessions=max(1, min(10, int(body.get("min_sessions", 1)))),
+                    min_mutations=max(0, min(20, int(body.get("min_mutations", 2)))),
+                    require_existing_workspace=bool(body.get("require_existing_workspace", body.get("require_workspace", False))),
+                    apply=do_apply,
+                    selected_slugs=sel_slugs,
+                    sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                )
+                if do_apply:
+                    ENGINE.scan_and_evaluate(allow_autonomous=False, force_bot_sync=True)
+                self._send_json(res)
+                return
+
+            if path == "/api/integrations/install":
+                raw_rts = body.get("runtimes")
+                rts = [str(x) for x in raw_rts] if isinstance(raw_rts, list) else None
+                res = runtime_integrator.install_runtime_integrations(
+                    runtimes=rts,
+                    dry_run=bool(body.get("dry_run", False)),
+                )
+                self._send_json(res)
                 return
 
             if path == "/api/scan":

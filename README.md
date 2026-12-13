@@ -1,14 +1,14 @@
-# Zoth AutoBot (`zoth-autobot` · v3.3.0)
+# Zoth AutoBot (`zoth-autobot` · v4.0.0)
 
 [![Zoth AutoBot CI](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml/badge.svg)](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-v3.3.0-D4AF37)
+![Version](https://img.shields.io/badge/version-v4.0.0-D4AF37)
 ![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399)
-![MCP](https://img.shields.io/badge/MCP-15%20stdio%20tools-60A5FA)
+![MCP](https://img.shields.io/badge/MCP-18%20stdio%20tools-60A5FA)
 ![License](https://img.shields.io/badge/license-MIT-A78BFA)
 
 ![Zoth AutoBot Control Surface Preview](public/og-autobot.png)
 
-Context-window-aware **Autonomous Bot Governor** for running **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** AI sessions — deciding **when** to forge, evolve, route, or withhold a dedicated project bot and **which specialist archetype** it should embody.
+Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot Fleet Studio** for **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** — deciding **when** to use, evolve, forge, or withhold a dedicated project bot, wiring native MCP + skill auto-detection into all 3 runtimes, harvesting full conversation history, and inspecting every bot's git commits, touched files, media artifacts, activity timeline, Trash/Restore, and Custom Bot Builder.
 
 **Zero over-botting. Zero under-botting. Zero third-party Python or JS runtime dependencies. `<5ms` warm scans across all 3 runtimes + multi-profile Hermes DBs. `0.37ms` live incremental tail updates. 100% Free & Open-Access.**
 
@@ -25,7 +25,13 @@ python3 server.py
 python3 cli.py --local doctor --table
 python3 cli.py --local calibration
 
-# 3. Connect the 15-tool JSON-RPC 2.0 stdio MCP server to any MCP client
+# 3. Wire native MCP + auto-routing rules/skills into AGY, Hermes (+ all profiles) & Meta Muse Code
+python3 cli.py --local integrate --apply --table
+
+# 4. Scan full AGY + Hermes + Muse history and synthesize missing project bots
+python3 cli.py --local backfill --days 180 --require-workspace --table
+
+# 5. Connect the 18-tool JSON-RPC 2.0 stdio MCP server to any MCP client
 python3 mcp_server.py
 ```
 
@@ -35,7 +41,9 @@ python3 mcp_server.py
 - **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool`)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
 - **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, and `watch` live monitor
-- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **15 tools** + `ping` + strict notification compliance)
+- **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **18 tools** + `ping` + strict notification compliance)
+- **Multi-Runtime Integration & Auto-Router:** `runtime_integrator.py` + `POST /api/route` / `autobot_route_bot` wire MCP + skills/rules directly into **AGY**, **Hermes (main + all profiles)**, and **Meta Muse Code** so agents automatically detect `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED`
+- **Bot Fleet Studio & Full-History Backfill:** Tab 03 (`/?tab=fleet`) exposes Bot Work Dossiers (recent git commits, touched files, inline workspace media gallery with SVG CSP sandbox), filterable Bot Activity Feed (`MADE/UPDATED/EVOLVED/ROUTED/DELETED/RESTORED/MERGED`), Trash with 1-click Restore, interactive Custom Bot Builder with repo auto-harvest, and full-history multi-runtime corpus backfill (`backfill.py`)
 - **Context Handoff Briefs:** 1-click secret-redacted, prompt-injection-sanitized Markdown/JSON handoff briefs (`GET /api/handoff-brief/<id>`, `zoth-autobot brief`, `autobot_handoff_brief`, Tab 01 `📋 Brief` + offline fallback)
 - **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), TOCTOU-free pinned-IP loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
@@ -98,6 +106,18 @@ python3 mcp_server.py
 | `GET /api/calibration` | Run deterministic 9-scenario Over-Bot / Under-Bot / Muse / Handoff mathematical proof suite |
 | `GET /api/doctor?bridges=1` | Run 9-point operational self-diagnostic across runtime, locks, AGY/Hermes/Muse, proofs, bridges & CLI parity |
 | `GET /api/bots` | Unified local + Zoth Bot OS (`:8190`) bot registry |
+| `GET /api/bots/<id>/detail` | Full Bot Work Dossier: git branch/commits, touched files, workspace media artifacts, linked sessions & lifecycle events |
+| `GET /api/bots/<id>/media?file=...` | Workspace-confined media preview endpoint (rejects traversal/symlinks; serves SVG with `Content-Security-Policy: sandbox`) |
+| `GET /api/bots/deleted` | Soft-deleted bots currently in Trash with 1-click restore metadata |
+| `GET /api/bots/activity?action=...&bot_id=...` | Filterable global bot lifecycle & auto-routing activity feed (`MADE`, `UPDATED`, `EVOLVED`, `ROUTED`, `DELETED`, `RESTORED`, `MERGED`) |
+| `POST /api/bots/create` | Create a custom specialist bot from the Bot Builder & sync to Zoth Bot OS (`:8190`) |
+| `POST /api/bots/<id>/update` | Edit an existing bot's identity, prompt, memories, guardrails, engine, or commands & sync to `:8190` |
+| `POST /api/bots/<id>/delete` | Soft-delete a bot to Trash (or permanently purge with `hard_delete: true`) |
+| `POST /api/bots/<id>/restore` | Restore a soft-deleted bot from Trash and re-sync to Zoth Bot OS |
+| `GET /api/workspaces` | List valid confined local project repositories for the Custom Bot Builder |
+| `GET /api/integrations` / `POST /api/integrations/install` | Check or non-destructively wire native AutoBot MCP + skills/rules across AGY, Hermes (+ profiles) & Meta Muse Code |
+| `POST /api/route` | Auto-detect `USE_EXISTING_BOT`, `EVOLVE_EXISTING_BOT`, `FORGE_NEW_BOT`, or `NO_BOT_NEEDED` with injectable bot context |
+| `POST /api/backfill` | Cluster historical AGY + multi-profile Hermes + Meta Muse Code sessions by project (dry-run preview or `--apply` batch forge/evolve) |
 | `GET /api/fleet/audit` | Fleet health score (`0–100`), duplicate pair detection, and dormant bot audit |
 | `POST /api/fleet/merge` | Safely consolidate overlapping bots, migrating remote memories before deleting absorbed duplicate |
 | `GET /api/export/blueprint/<id>?format=md\|json` | Download fence-safe Markdown or JSON blueprint (`Content-Disposition: attachment`) |
@@ -112,12 +132,21 @@ python3 mcp_server.py
 
 ---
 
-## ZothOS CLI & 15-Tool MCP Server
+## ZothOS CLI & 18-Tool MCP Server
 
 ```bash
 # Manage systemd user daemon
 systemctl --user status zoth-autobot.service
 systemctl --user restart zoth-autobot.service
+
+# Native AGY, Hermes (+ profiles) & Meta Muse Code integration, auto-routing & history backfill
+zoth-autobot integrate --apply --table
+zoth-autobot backfill --days 180 --require-workspace --table
+zoth-autobot backfill --days 180 --require-workspace --apply --table
+zoth-autobot route "Fix WebSocket reconnect in server.py" --cwd ~/NullAITech/zoth-autobot --runtime agy --table
+zoth-autobot bot-detail zoth-autobot
+zoth-autobot bot-activity --table
+zoth-autobot bot-delete <bot_id> && zoth-autobot bot-restore <bot_id>
 
 # Global CLI (JSON default; pass --table for aligned terminal output or --local for offline execution)
 zoth-autobot doctor --table
@@ -145,20 +174,20 @@ zoth-autobot restore autobot-state.json
 zoth-autobot metrics               # Prometheus 0.0.4 exposition
 zoth-autobot analytics             # Block rate, operator precision, runtime & archetype breakdown
 zoth-autobot peers --table         # Multi-host Tailscale/LAN peer fleet summary (--probe URL)
-zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (15 tools)
+zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (18 tools)
 zoth-autobot open                  # Open http://127.0.0.1:8192
 ```
 
-**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 15 Tools):**
-`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`, `autobot_handoff_brief`.
+**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 18 Tools):**
+`autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`, `autobot_handoff_brief`, `autobot_route_bot`, `autobot_bot_studio`, `autobot_backfill_corpus`.
 
 ---
 
 ## Verification & Test Suite
 
 ```bash
-# Full automated Python verification suite (132 tests, 94% statement coverage across all 12 modules)
-pytest -v --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=server --cov=synthesizer tests/
+# Full automated Python verification suite across all 15 modules
+pytest -v --cov=backfill --cov=bot_activity --cov=bridge --cov=cli --cov=context_monitor --cov=diagnostics --cov=git_enricher --cov=governor --cov=lifecycle --cov=mcp_server --cov=notify --cov=peers --cov=runtime_integrator --cov=server --cov=synthesizer tests/
 
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
 python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -ll *.py

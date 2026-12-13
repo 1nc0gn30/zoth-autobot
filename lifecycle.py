@@ -20,6 +20,18 @@ from synthesizer import strict_slugify
 _GENERIC_IDENTITY_TOKENS = frozenset({
     "bot", "api", "app", "web", "os", "pro", "studio", "v2", "v3",
     "server", "client", "ai", "zoth", "project", "local", "tool", "tools",
+    "hermes", "agy", "muse", "agent", "nullai", "tech", "com", "vr", "mcp",
+})
+
+_UMBRELLA_DOMAINS = frozenset({
+    "nullai.tech",
+    "zoth.nullai.tech",
+    "nealfrazier.tech",
+    "757tech.pro",
+    "github.com",
+    "localhost",
+    "127.0.0.1",
+    "ts.net",
 })
 
 
@@ -79,14 +91,15 @@ def pairwise_bot_similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float
     if id_a and id_b and id_a == id_b:
         return 1.0, ["Identical bot slug"]
 
-    dom_a = str(a.get("domain") or "").strip().lower()
-    dom_b = str(b.get("domain") or "").strip().lower()
-    if dom_a and dom_b and dom_a == dom_b:
-        score = max(score, 0.95)
-        reasons.append(f"Shared domain ({dom_a})")
-
     path_a = str(a.get("project_path") or "").strip().rstrip("/").lower()
     path_b = str(b.get("project_path") or "").strip().rstrip("/").lower()
+    distinct_workspaces = bool(
+        path_a
+        and path_b
+        and path_a != path_b
+        and not path_a.startswith(path_b + "/")
+        and not path_b.startswith(path_a + "/")
+    )
     if path_a and path_b:
         if path_a == path_b:
             score = max(score, 0.94)
@@ -94,6 +107,12 @@ def pairwise_bot_similarity(a: dict[str, Any], b: dict[str, Any]) -> tuple[float
         elif path_a.startswith(path_b + "/") or path_b.startswith(path_a + "/"):
             score = max(score, 0.72)
             reasons.append("Nested monorepo workspace path")
+
+    dom_a = str(a.get("domain") or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+    dom_b = str(b.get("domain") or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+    if dom_a and dom_b and dom_a == dom_b and dom_a not in _UMBRELLA_DOMAINS and not distinct_workspaces:
+        score = max(score, 0.95)
+        reasons.append(f"Shared domain ({dom_a})")
 
     tok_a = _token_set(id_a) | _token_set(str(a.get("name") or ""))
     tok_b = _token_set(id_b) | _token_set(str(b.get("name") or ""))
@@ -182,8 +201,8 @@ def audit_fleet_hygiene(
 
     # Compute overall Fleet Health Score (0..100)
     penalty = len(duplicate_pairs) * 18 + len(dormant_bots) * 9 + len(low_memory_bots) * 4
-    if len(clean_bots) > 25:
-        penalty += min(25, (len(clean_bots) - 25) * 2)
+    if len(clean_bots) > 120:
+        penalty += min(20, (len(clean_bots) - 120) * 2)
     health_score = max(10, min(100, 100 - penalty))
     grade = "OPTIMAL" if health_score >= 90 else ("HEALTHY" if health_score >= 75 else ("ATTENTION" if health_score >= 55 else "BLOATED"))
 
