@@ -18,6 +18,7 @@ Upgrades in v2.4.0:
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, asdict, field
@@ -309,18 +310,35 @@ def _token_set(text: str, *, drop_generic: bool = True) -> set[str]:
     return toks
 
 
+_ROUTE_UMBRELLA_DOMAINS = frozenset({
+    "ts.net", "localhost", "127.0.0.1",
+    "nullai.tech", "zoth.nullai.tech", "nealfrazier.tech", "757tech.pro",
+    "github.com", "x.com", "twitter.com",
+})
+
+_ROUTE_GENERIC_KEYWORDS = frozenset({
+    "ts.net", "localhost", "server", "client", "python", "react", "node",
+    "build", "test", "tests", "app", "web", "api", "bot", "tool", "tools",
+    "zoth", "hermes", "agy", "muse", "nullai", "studio", "project", "local",
+})
+
+
+def _norm_host_domain(raw: str) -> str:
+    return str(raw or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/").split("/", 1)[0]
+
+
 def compute_bot_similarity(snapshot: SessionSnapshot, bot: dict[str, Any]) -> float:
     score = 0.0
     dom_ent = strict_slugify(snapshot.dominant_entity) if snapshot.dominant_entity else ""
     bot_id = strict_slugify(str(bot.get("id") or bot.get("name") or ""))
-    bot_domain = str(bot.get("domain") or "").strip().lower()
-    bot_path = str(bot.get("project_path") or "").strip().rstrip("/").lower()
-    snap_path = (snapshot.workspace_path or "").strip().rstrip("/").lower()
-    snap_dom = (snapshot.domain or "").strip().lower()
+    bot_domain = _norm_host_domain(str(bot.get("domain") or ""))
+    bot_path = os.path.expanduser(str(bot.get("project_path") or "").strip()).rstrip("/").lower()
+    snap_path = os.path.expanduser((snapshot.workspace_path or "").strip()).rstrip("/").lower()
+    snap_dom = _norm_host_domain(snapshot.domain or "")
 
     if dom_ent and bot_id and dom_ent == bot_id:
         return 1.0
-    if snap_dom and bot_domain and snap_dom == bot_domain:
+    if snap_dom and bot_domain and snap_dom == bot_domain and snap_dom not in _ROUTE_UMBRELLA_DOMAINS:
         return 0.98
     if snap_path and bot_path and (
         snap_path == bot_path
@@ -1850,16 +1868,26 @@ def route_prompt_to_bot(
 
     clean_prompt = str(prompt or "").strip()
     clean_ws = str(workspace_path or "").strip()
-    ws_norm = clean_ws.rstrip("/").lower()
-    ws_slug = strict_slugify(Path(clean_ws).name) if clean_ws else ""
+    ws_norm = os.path.expanduser(clean_ws).rstrip("/").lower() if clean_ws else ""
+    ws_slug = strict_slugify(Path(os.path.expanduser(clean_ws)).name) if clean_ws else ""
 
     # 1. Direct workspace or explicit prompt match against existing bots
     best_bot: dict[str, Any] | None = None
     best_conf = 0.0
+    best_rank: tuple[float, int, int, str] = (0.0, 0, 0, "")
     match_reasons: list[str] = []
 
     prompt_low = clean_prompt.lower()
     prompt_tokens = set(re.findall(r"[a-z0-9][a-z0-9_-]{2,}", prompt_low))
+
+    def _has_boundary_match(needle: str, *, is_domain: bool = False) -> bool:
+        if not needle:
+            return False
+        if is_domain:
+            pat = rf"(?<![a-z0-9.-]){re.escape(needle)}(?![a-z0-9-])"
+        else:
+            pat = rf"(?<![a-z0-9_-]){re.escape(needle)}(?![a-z0-9_-])"
+        return bool(re.search(pat, prompt_low))
 
     for bot in bots:
         bid = strict_slugify(str(bot.get("id") or bot.get("name") or ""))
@@ -1868,11 +1896,15 @@ def route_prompt_to_bot(
         score = 0.0
         reasons: list[str] = []
 
-        b_ws = str(bot.get("project_path") or "").strip().rstrip("/").lower()
+        b_ws = os.path.expanduser(str(bot.get("project_path") or "").strip()).rstrip("/").lower()
         if ws_norm and b_ws:
-            if ws_norm == b_ws or ws_norm.startswith(b_ws + "/"):
-                score = max(score, 0.98)
+            if ws_norm == b_ws:
+                score = max(score, 0.99)
                 reasons.append(f"exact workspace match ({bot.get('project_path')})")
+            elif ws_norm.startswith(b_ws + "/"):
+                prefix_score = round(min(0.98, 0.95 + min(0.03, len(b_ws) / 1000.0)), 4)
+                score = max(score, prefix_score)
+                reasons.append(f"workspace subpath match ({bot.get('project_path')})")
             elif strict_slugify(Path(b_ws).name) == ws_slug and ws_slug:
                 score = max(score, 0.90)
                 reasons.append(f"workspace repo name match ({ws_slug})")
@@ -1881,30 +1913,38 @@ def route_prompt_to_bot(
             score = max(score, 0.92)
             reasons.append(f"workspace slug matches bot '{bid}'")
 
-        b_dom = str(bot.get("domain") or "").strip().lower()
-        if b_dom and b_dom not in {"ts.net", "localhost", "127.0.0.1"} and b_dom in prompt_low:
+        b_dom = _norm_host_domain(str(bot.get("domain") or ""))
+        if b_dom and b_dom not in _ROUTE_UMBRELLA_DOMAINS and _has_boundary_match(b_dom, is_domain=True):
             score = max(score, 0.88)
             reasons.append(f"domain '{b_dom}' mentioned in prompt")
 
-        if bid in prompt_tokens or (len(bid) >= 4 and bid in prompt_low):
+        if bid in prompt_tokens or (len(bid) >= 4 and _has_boundary_match(bid)):
             score = max(score, 0.84)
             reasons.append(f"bot slug '{bid}' referenced in prompt")
 
         b_name_low = str(bot.get("name") or "").strip().lower()
-        if b_name_low and len(b_name_low) >= 4 and b_name_low in prompt_low:
+        if b_name_low and len(b_name_low) >= 4 and _has_boundary_match(b_name_low):
             score = max(score, 0.82)
             reasons.append(f"bot name '{bot.get('name')}' referenced in prompt")
 
         kws = [str(k or "").strip().lower() for k in (bot.get("keywords") or []) if len(str(k or "").strip()) >= 3]
-        kw_hits = [k for k in kws if k not in {"ts.net", "localhost"} and (k in prompt_tokens or (len(k) >= 5 and k in prompt_low))]
+        kw_hits = [
+            k for k in kws
+            if k not in _ROUTE_GENERIC_KEYWORDS
+            and k not in _ROUTE_UMBRELLA_DOMAINS
+            and (k in prompt_tokens or (len(k) >= 5 and _has_boundary_match(k)))
+        ]
         if kw_hits:
             kw_score = min(0.80, 0.56 + 0.10 * len(kw_hits))
             if kw_score > score:
                 score = kw_score
             reasons.append(f"keyword match ({', '.join(kw_hits[:3])})")
 
-        if score > best_conf:
+        mem_n = len(bot.get("pinned_memories") or []) if isinstance(bot.get("pinned_memories"), list) else int(bot.get("memory_count") or 0)
+        cand_rank = (score, len(reasons), mem_n, bid)
+        if score > 0.0 and cand_rank > best_rank:
             best_conf = score
+            best_rank = cand_rank
             best_bot = bot
             match_reasons = reasons
 
@@ -1915,9 +1955,9 @@ def route_prompt_to_bot(
     snap = build_synthetic_snapshot({
         "session_id": f"{rt}:route-probe",
         "runtime": rt,
-        "title": clean_prompt[:80] or (Path(clean_ws).name if clean_ws else "Route Probe"),
+        "title": clean_prompt[:80] or (Path(os.path.expanduser(clean_ws)).name if clean_ws else "Route Probe"),
         "prompt": combined_prompt,
-        "project_path": clean_ws,
+        "workspace_path": clean_ws,
         "context_fill_ratio": 0.36,
         "turn_count": eff_turns,
         "mutation_count": eff_muts,
@@ -1937,9 +1977,12 @@ def route_prompt_to_bot(
         match_reasons = [f"5-axis deduplication shield matched '{best_bot.get('name') or matched_id}'"]
 
     if best_bot is not None and best_conf >= 0.62:
+        verdict_matched_id = strict_slugify(str((verdict.get("matched_bot") or {}).get("id") or ""))
+        best_bid = strict_slugify(str(best_bot.get("id") or best_bot.get("name") or ""))
+        same_bot_delta = (verdict.get("evolution_delta") or []) if (verdict_matched_id and verdict_matched_id == best_bid) else []
         should_evolve = (
             verdict.get("decision") == "EVOLVE_BOT"
-            and bool(verdict.get("evolution_delta"))
+            and bool(same_bot_delta)
             and eff_turns >= 4
             and eff_muts >= 3
         )
@@ -1953,7 +1996,7 @@ def route_prompt_to_bot(
             "reason": "; ".join(match_reasons[:3]) or f"Matched existing bot '{best_bot.get('name')}'",
             "matched_bot": best_bot,
             "injectable_context": _build_injectable_bot_context(best_bot),
-            "evolution_delta": verdict.get("evolution_delta") or [],
+            "evolution_delta": same_bot_delta,
             "suggested_blueprint": None,
             "verdict_score": verdict.get("composite_score", 0.0),
         }

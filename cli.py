@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.0.0 — Python CLI (HTTP daemon client + offline --local mode).
+Zoth AutoBot v4.1.0 — Python CLI (HTTP daemon client + offline --local mode).
 
 Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
 handoffs, Chronicle Vault continuity recall, rolling Compaction Horizon timelines,
@@ -46,7 +46,7 @@ _VALUE_TAKING_OPTIONS = frozenset({
     "--prev-decision", "--recent-spawns", "--spawn-threshold", "--rescue-fill",
     "--type", "--iterations", "--out", "--severity", "--interval", "--count",
     "--probe", "--cwd", "--days", "--agy-limit", "--hermes-limit",
-    "--muse-limit", "--slugs", "--runtimes", "--reason", "--action", "--bot",
+    "--muse-limit", "--slugs", "--runtimes", "--reason", "--action", "--bot", "--name",
 })
 
 
@@ -488,7 +488,7 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     p_route = sub.add_parser("route", help="Auto-detect whether to USE an existing bot, EVOLVE one, or FORGE a new bot")
     p_route.add_argument("prompt", nargs="?", default="", help="Current task or user prompt")
-    p_route.add_argument("--cwd", default="", help="Current workspace directory (defaults to current working dir if omitted and --no-cwd not set)")
+    p_route.add_argument("--cwd", default="", help="Optional workspace directory path for workspace-affinity routing")
     p_route.add_argument("--runtime", choices=["agy", "hermes", "muse"], default="agy")
     p_route.add_argument("--turns", type=int, default=1)
     p_route.add_argument("--mutations", type=int, default=0)
@@ -520,8 +520,18 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     p_bact = sub.add_parser("bot-activity", help="Show global bot lifecycle & routing activity feed (made/updated/evolved/routed/deleted/restored)")
     p_bact.add_argument("--limit", type=int, default=50)
-    p_bact.add_argument("--action", default="", help="Optional action filter (MADE|UPDATED|EVOLVED|ROUTED|DELETED|RESTORED|MERGED)")
+    p_bact.add_argument("--action", default="", help="Optional action filter (MADE|UPDATED|EVOLVED|ROUTED|DELETED|RESTORED|MERGED|IMPORTED|TRASH_EMPTIED)")
     p_bact.add_argument("--bot", default="", help="Optional bot_id filter")
+
+    p_bexp = sub.add_parser("bot-export", help="Export a portable single-bot bundle (JSON or Markdown)")
+    p_bexp.add_argument("bot_id", help="Bot slug ID")
+    p_bexp.add_argument("format", nargs="?", choices=["md", "json"], default="json")
+    p_bexp.add_argument("--out", default="", help="Optional output file path (prints to stdout when omitted)")
+
+    p_bcln = sub.add_parser("bot-clone", help="Clone an existing bot into a new slug with copied prompt, memories & guardrails")
+    p_bcln.add_argument("bot_id", help="Source bot slug ID")
+    p_bcln.add_argument("--name", default="", help="New display name for the cloned bot")
+    p_bcln.add_argument("--cwd", default="", help="Optional target workspace path for the cloned bot")
 
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
@@ -836,7 +846,10 @@ def run_cli(argv: list[str] | None = None) -> int:
 
         if cmd == "bot-detail":
             unified = bridge.get_unified_bots()
-            bot = next((b for b in unified["bots"] if b["id"] == synthesizer.strict_slugify(args.bot_id)), None)
+            clean_bid = synthesizer.strict_slugify(args.bot_id)
+            bot = next((b for b in unified["bots"] if b["id"] == clean_bid), None)
+            if bot is None:
+                bot = next((b for b in bridge.list_deleted_bots() if b.get("id") == clean_bid), None)
             if bot is None:
                 print(json.dumps({"ok": False, "error": "bot_not_found", "bot_id": args.bot_id}, indent=2))
                 return 1
@@ -853,9 +866,13 @@ def run_cli(argv: list[str] | None = None) -> int:
             return 0
 
         if cmd == "bot-delete":
-            res = bridge.delete_bot(args.bot_id, reason=args.reason, sync_to_bot_os=pol.sync_to_bot_os, hard_delete=bool(args.hard))
-            print(json.dumps(res, indent=2))
-            return 0 if res.get("ok") else 1
+            try:
+                res = bridge.delete_bot(args.bot_id, reason=args.reason, sync_to_bot_os=pol.sync_to_bot_os, hard_delete=bool(args.hard))
+                print(json.dumps(res, indent=2))
+                return 0 if res.get("ok") else 1
+            except (KeyError, ValueError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                return 1
 
         if cmd == "bot-restore":
             try:
@@ -870,6 +887,40 @@ def run_cli(argv: list[str] | None = None) -> int:
             evs = bridge.list_bot_activity(limit=args.limit, action=args.action, bot_id=args.bot)
             _emit_output("bot-activity", {"ok": True, "count": len(evs), "events": evs}, table=args.table and not args.json)
             return 0
+
+        if cmd == "bot-export":
+            try:
+                bundle = bridge.export_bot_bundle(args.bot_id)
+            except (KeyError, ValueError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc), "bot_id": args.bot_id}, indent=2))
+                return 1
+            eff_fmt = "json" if args.json else args.format
+            out_txt = bundle["markdown"] if eff_fmt == "md" else json.dumps(bundle, indent=2, ensure_ascii=False)
+            if args.out:
+                out_p = Path(args.out).expanduser()
+                try:
+                    out_p.write_text(out_txt + ("" if out_txt.endswith("\n") else "\n"), encoding="utf-8")
+                except OSError as exc:
+                    print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                    return 1
+                print(json.dumps({"ok": True, "written": str(out_p), "format": eff_fmt, "bytes": len(out_txt)}))
+            else:
+                sys.stdout.write(out_txt + ("" if out_txt.endswith("\n") else "\n"))
+            return 0
+
+        if cmd == "bot-clone":
+            try:
+                res = bridge.clone_bot(
+                    args.bot_id,
+                    new_name=args.name,
+                    project_path=args.cwd,
+                    sync_to_bot_os=pol.sync_to_bot_os,
+                )
+                print(json.dumps(res, indent=2))
+                return 0
+            except (KeyError, ValueError) as exc:
+                print(json.dumps({"ok": False, "error": str(exc), "bot_id": args.bot_id}, indent=2))
+                return 1
 
         if cmd == "watch":
             import time as _time
@@ -1062,6 +1113,28 @@ def run_cli(argv: list[str] | None = None) -> int:
         if args.bot:
             params_ba.append(f"bot_id={urllib.parse.quote(args.bot)}")
         code, text = _http_call(args.url, f"/api/bots/activity?{'&'.join(params_ba)}")
+    elif cmd == "bot-export":
+        eff_fmt = "json" if args.json else args.format
+        code, text = _http_call(
+            args.url,
+            f"/api/bots/{urllib.parse.quote(args.bot_id, safe='')}/export?format={eff_fmt}",
+        )
+        if 200 <= code < 300 and args.out:
+            out_p = Path(args.out).expanduser()
+            try:
+                out_p.write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
+            except OSError as exc:
+                print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                return 1
+            print(json.dumps({"ok": True, "written": str(out_p), "format": eff_fmt, "bytes": len(text)}))
+            return 0
+    elif cmd == "bot-clone":
+        code, text = _http_call(
+            args.url,
+            f"/api/bots/{urllib.parse.quote(args.bot_id, safe='')}/clone",
+            method="POST",
+            body={"name": args.name, "project_path": args.cwd},
+        )
     elif cmd == "watch":
         import time as _time
         interval = max(0.2, float(args.interval or 3.0))

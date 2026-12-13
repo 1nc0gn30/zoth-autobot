@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from governor import GovernorPolicy
+from governor import GovernorPolicy, _build_injectable_bot_context
 import git_enricher
 import lifecycle
 import synthesizer
@@ -896,20 +896,41 @@ def _fetch_remote_bot_detail(bot_id: str) -> dict[str, Any] | None:
     return None
 
 
-def get_unified_bots(*, force_refresh: bool = False) -> dict[str, Any]:
-    """Merge live Zoth Bot OS bots + local AutoBot catalog (deduplicated by strict slug)."""
-    state = load_state()
+def _sanitize_multiline_prompt(raw: Any, *, max_len: int = 3200) -> str:
+    """Sanitize a multi-line bot system prompt while preserving paragraph/bullet line breaks."""
+    lines: list[str] = []
+    for ln in str(raw or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cleaned = sanitize_prompt_fragment(ln, max_len=320, untrusted=False)
+        if cleaned or (lines and lines[-1] != ""):
+            lines.append(cleaned)
+    out = "\n".join(lines).strip()
+    return out[:max_len].strip()
+
+
+def _sanitize_hex_color(raw: Any, fallback: str) -> str:
+    s = str(raw or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{3,8}", s):
+        return s
+    return fallback
+
+
+def get_unified_bots(*, force_refresh: bool = False, state: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Merge live Zoth Bot OS bots + local AutoBot catalog (deduplicated by strict slug, suppressing Trash)."""
+    st = state if isinstance(state, dict) else load_state()
+    deleted_ids = {strict_slugify(str(k)) for k in (st.get("deleted_bots") or {}).keys() if str(k or "").strip()}
+    deleted_ids.discard("")
     bot_os_online, remote_bots = fetch_bot_os_bots(force=force_refresh)
     merged: dict[str, dict[str, Any]] = {}
     for b in remote_bots:
-        bid = strict_slugify(str(b.get("id") or b.get("name") or ""))
-        if not bid:
+        raw_remote_id = str(b.get("id") or "")
+        bid = strict_slugify(raw_remote_id or str(b.get("name") or ""))
+        if not bid or bid in deleted_ids:
             continue
-        merged[bid] = {**b, "id": bid, "source": "zoth-bot-os"}
-    for bid, b in (state.get("local_bots") or {}).items():
+        merged[bid] = {**b, "id": bid, "remote_id": raw_remote_id or bid, "source": "zoth-bot-os"}
+    for bid, b in (st.get("local_bots") or {}).items():
         if isinstance(b, dict):
             clean_bid = strict_slugify(str(bid))
-            if not clean_bid:
+            if not clean_bid or clean_bid in deleted_ids:
                 continue
             if clean_bid in merged:
                 merged[clean_bid] = {
@@ -1093,7 +1114,7 @@ def forge_or_evolve_bot(
             )
             record = {
                 **(existing_local or {}),
-                **enriched_bp,
+                **{k: v for k, v in enriched_bp.items() if k != "fresh_memories"},
                 "id": bot_id,
                 "pinned_memories": merged_pinned,
                 "memory_count": len(merged_pinned),
@@ -1393,19 +1414,25 @@ def consolidate_duplicate_bots(keep_id: str, absorb_id: str, *, sync_to_bot_os: 
     }
 
 
-def list_deleted_bots() -> list[dict[str, Any]]:
+def list_deleted_bots(*, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Return soft-deleted / archived bots newest-first."""
-    state = load_state()
-    raw = state.get("deleted_bots") or {}
+    st = state if isinstance(state, dict) else load_state()
+    raw = st.get("deleted_bots") or {}
     items = [v for v in raw.values() if isinstance(v, dict)]
     items.sort(key=lambda x: str(x.get("deleted_at") or ""), reverse=True)
     return items
 
 
-def list_bot_activity(*, limit: int = 80, action: str = "", bot_id: str = "") -> list[dict[str, Any]]:
+def list_bot_activity(
+    *,
+    limit: int = 80,
+    action: str = "",
+    bot_id: str = "",
+    state: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Return recent bot lifecycle & runtime routing activity events newest-first."""
-    state = load_state()
-    raw = list(state.get("bot_activity") or [])
+    st = state if isinstance(state, dict) else load_state()
+    raw = list(st.get("bot_activity") or [])
     act_f = str(action or "").strip().upper()
     bid_f = strict_slugify(str(bot_id or "")) if bot_id else ""
     out: list[dict[str, Any]] = []
@@ -1474,6 +1501,10 @@ def create_custom_bot(
     *,
     sync_to_bot_os: bool = True,
     source_label: str = "custom_builder",
+    activity_action: str = "MADE",
+    ledger_event: str = "BOT_CREATED",
+    activity_detail: str = "",
+    extra_record_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create a custom bot from the Bot Builder UI/CLI/MCP, enrich workspace git/commands, and sync to :8190."""
     if not isinstance(spec, dict):
@@ -1487,7 +1518,7 @@ def create_custom_bot(
     if not bot_id:
         raise ValueError("Bot 'id' or 'name' must produce a valid slug")
 
-    arch_id = str(spec.get("archetype") or "systems_daemon").strip().lower()
+    arch_id = str(spec.get("archetype") or spec.get("archetype_id") or "systems_daemon").strip().lower()
     arch_obj = synthesizer.ARCHETYPES.get(arch_id) or synthesizer.ARCHETYPES.get("systems_daemon") or next(iter(synthesizer.ARCHETYPES.values()))
 
     ws_raw = sanitize_prompt_fragment(spec.get("project_path") or spec.get("workspace_path") or "", max_len=200, untrusted=False)
@@ -1537,7 +1568,7 @@ def create_custom_bot(
 
     raw_prompt = str(spec.get("system_prompt") or "").strip()
     if raw_prompt:
-        system_prompt = sanitize_prompt_fragment(raw_prompt, max_len=2800, untrusted=False)
+        system_prompt = _sanitize_multiline_prompt(raw_prompt, max_len=2800)
     else:
         p_lines = [
             f"You are the dedicated {arch_obj.label} bot for {raw_name} (memory tag: bot:{bot_id}).",
@@ -1568,8 +1599,8 @@ def create_custom_bot(
         "memory_tag": f"bot:{bot_id}",
         "default_engine": engine,
         "default_model": model,
-        "color": str(spec.get("color") or arch_obj.color),
-        "accent_color": str(spec.get("accent_color") or arch_obj.accent_color),
+        "color": _sanitize_hex_color(spec.get("color"), arch_obj.color),
+        "accent_color": _sanitize_hex_color(spec.get("accent_color"), arch_obj.accent_color),
         "keywords": keywords,
         "system_prompt": system_prompt,
         "verified_commands": verified_cmds,
@@ -1585,6 +1616,10 @@ def create_custom_bot(
         "route_count": 0,
         "runtimes_used": [],
     }
+    if extra_record_fields:
+        for ek, ev_val in extra_record_fields.items():
+            if ek not in {"id", "name", "memory_tag"}:
+                record[ek] = ev_val
 
     with _state_file_lock():
         state = _load_state_unlocked()
@@ -1597,11 +1632,11 @@ def create_custom_bot(
         state.setdefault("deleted_bots", {}).pop(bot_id, None)
         _push_bot_activity_unlocked(
             state,
-            action="MADE",
+            action=activity_action or "MADE",
             bot_id=bot_id,
             bot_name=raw_name,
             runtime=engine,
-            detail=f"Custom built ({arch_obj.label}) · {ws_raw or 'no workspace'}",
+            detail=activity_detail or f"Custom built ({arch_obj.label}) · {ws_raw or 'no workspace'}",
         )
         _save_state_unlocked(state)
 
@@ -1622,7 +1657,7 @@ def create_custom_bot(
             invalidate_bot_os_cache()
 
     ev = append_ledger({
-        "event": "BOT_CREATED",
+        "event": ledger_event or "BOT_CREATED",
         "bot_id": bot_id,
         "bot_name": raw_name,
         "archetype": arch_obj.label,
@@ -1632,7 +1667,7 @@ def create_custom_bot(
     })
     return {
         "ok": True,
-        "action": "BOT_CREATED",
+        "action": ledger_event or "BOT_CREATED",
         "bot": {**record, "synced_to_bot_os": synced},
         "synced_to_bot_os": synced,
         "bot_os_error": bot_os_error,
@@ -1660,11 +1695,12 @@ def update_bot(
         raise KeyError(f"Bot '{bid}' not found")
 
     # Hydrate full remote memories if only remote existed
+    remote_id = str(existing.get("remote_id") or bid)
     allow_remote = sync_to_bot_os and (
         os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
     )
     if allow_remote and existing.get("source") == "zoth-bot-os" and not existing.get("pinned_memories"):
-        det = _fetch_remote_bot_detail(bid)
+        det = _fetch_remote_bot_detail(remote_id)
         if det and det.get("pinned_memories"):
             existing = {**existing, "pinned_memories": det["pinned_memories"]}
 
@@ -1673,7 +1709,10 @@ def update_bot(
 
     with _state_file_lock():
         state = _load_state_unlocked()
-        base = dict((state.get("local_bots") or {}).get(bid) or existing)
+        local_entry = (state.get("local_bots") or {}).get(bid)
+        base = dict(local_entry or existing)
+        if isinstance(local_entry, dict) and existing.get("pinned_memories") and not base.get("pinned_memories"):
+            base["pinned_memories"] = list(existing["pinned_memories"])
         base["id"] = bid
 
         str_fields = {
@@ -1689,6 +1728,10 @@ def update_bot(
         for fk, max_l in str_fields.items():
             if fk in patch and patch[fk] is not None:
                 val = sanitize_prompt_fragment(patch[fk], max_len=max_l, untrusted=False)
+                if fk == "name" and not val:
+                    raise ValueError("Bot name cannot be empty")
+                if fk in {"color", "accent_color"}:
+                    val = _sanitize_hex_color(val, str(base.get(fk) or "#D4AF37"))
                 if fk == "domain":
                     val = val.replace("https://", "").replace("http://", "").strip("/")
                 if val != base.get(fk):
@@ -1702,7 +1745,7 @@ def update_bot(
                 changed.append("default_engine")
 
         if "system_prompt" in patch and patch["system_prompt"] is not None:
-            sp = sanitize_prompt_fragment(patch["system_prompt"], max_len=3200, untrusted=False)
+            sp = _sanitize_multiline_prompt(patch["system_prompt"], max_len=3200)
             if sp and sp != base.get("system_prompt"):
                 base["system_prompt"] = sp
                 changed.append("system_prompt")
@@ -1745,12 +1788,13 @@ def update_bot(
     synced = False
     bot_os_error = ""
     if allow_remote:
-        # Use FORGE_BOT payload so updated system_prompt is pushed to Bot OS too
+        # Use FORGE_BOT payload so updated system_prompt is pushed to Bot OS without duplicating pinned[0]
+        pinned_all = list(base.get("pinned_memories") or [])
         synced, _, bot_os_error, _, _ = _sync_bot_to_bot_os(
             bid,
             base,
             action="FORGE_BOT",
-            memories_to_push=list(base.get("pinned_memories") or [])[:4] if "pinned_memories" in changed else [],
+            memories_to_push=pinned_all[1:6] if "pinned_memories" in changed else [],
         )
         if synced:
             invalidate_bot_os_cache()
@@ -1790,8 +1834,9 @@ def delete_bot(
     allow_remote = sync_to_bot_os and (
         os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
     )
+    remote_id = str((existing or {}).get("remote_id") or bid)
     if existing is not None and allow_remote and existing.get("source") == "zoth-bot-os":
-        det = _fetch_remote_bot_detail(bid)
+        det = _fetch_remote_bot_detail(remote_id)
         if det and det.get("pinned_memories"):
             existing = {**existing, "pinned_memories": det["pinned_memories"]}
 
@@ -1803,6 +1848,8 @@ def delete_bot(
         state = _load_state_unlocked()
         local_rec = (state.get("local_bots") or {}).pop(bid, None)
         del_rec = (state.get("deleted_bots") or {}).get(bid)
+        if isinstance(local_rec, dict) and isinstance(existing, dict) and existing.get("pinned_memories") and not local_rec.get("pinned_memories"):
+            local_rec = {**local_rec, "pinned_memories": list(existing["pinned_memories"])}
         source_rec = local_rec if isinstance(local_rec, dict) else (existing if isinstance(existing, dict) else del_rec)
         if not isinstance(source_rec, dict):
             raise KeyError(f"Bot '{bid}' not found")
@@ -1832,7 +1879,7 @@ def delete_bot(
     delete_status = 0
     if allow_remote:
         delete_status, _ = _http_json(
-            f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(bid, safe='')}",
+            f"{_bot_os_base_url()}/api/bots/{urllib.parse.quote(remote_id, safe='')}",
             method="DELETE",
             timeout=2.0,
         )
@@ -1899,7 +1946,7 @@ def restore_bot(bot_id: str, *, sync_to_bot_os: bool = True) -> dict[str, Any]:
             bid,
             restored,
             action="FORGE_BOT",
-            memories_to_push=pinned[1:6],
+            memories_to_push=pinned[1:14],
         )
         if synced:
             invalidate_bot_os_cache()
@@ -1917,6 +1964,298 @@ def restore_bot(bot_id: str, *, sync_to_bot_os: bool = True) -> dict[str, Any]:
         "synced_to_bot_os": synced,
         "bot_os_error": bot_os_error,
         "ledger_event": ev,
+    }
+
+
+def _render_bot_bundle_markdown(bot_spec: dict[str, Any], injectable_ctx: str) -> str:
+    """Render a single portable bot bundle cleanly as Markdown with neutralized code fences."""
+    safe_prompt = str(bot_spec.get("system_prompt") or "").replace("```", "'''")
+    safe_ctx = str(injectable_ctx or "").replace("```", "'''")
+    safe_mems = [str(m).replace("```", "'''") for m in (bot_spec.get("pinned_memories") or [])]
+    safe_guards = [str(g).replace("```", "'''") for g in (bot_spec.get("guardrails") or [])]
+    safe_cmds = [str(c).replace("`", "") for c in (bot_spec.get("verified_commands") or [])]
+    safe_kws = [str(k).replace("`", "") for k in (bot_spec.get("keywords") or [])]
+
+    lines = [
+        f"# {bot_spec.get('name') or bot_spec.get('id') or 'Bot'} (`{bot_spec.get('memory_tag') or ''}`)",
+        "",
+        "- **Schema:** `zoth-autobot-bot/v1`",
+        f"- **Bot ID:** `{bot_spec.get('id') or ''}`",
+        f"- **Archetype:** {bot_spec.get('archetype_label') or bot_spec.get('role_title') or 'Specialist'} (`{bot_spec.get('archetype') or 'systems_daemon'}`)",
+        f"- **Default Engine / Model:** `{bot_spec.get('default_engine') or 'agy'}` / `{bot_spec.get('default_model') or ''}`",
+        f"- **Workspace:** `{bot_spec.get('project_path') or 'n/a'}`",
+        f"- **Domain:** `{bot_spec.get('domain') or 'n/a'}`",
+        f"- **Tagline:** {bot_spec.get('tagline') or ''}",
+    ]
+    if safe_kws:
+        lines.append("- **Keywords:** " + ", ".join(f"`{k}`" for k in safe_kws))
+    lines.extend([
+        "",
+        "## System Prompt",
+        "```text",
+        safe_prompt,
+        "```",
+    ])
+    if safe_mems:
+        lines.extend(["", "## Pinned Memories", *[f"- {m}" for m in safe_mems]])
+    if safe_guards:
+        lines.extend(["", "## Operating Guardrails", *[f"- {g}" for g in safe_guards]])
+    if safe_cmds:
+        lines.extend(["", "## Verified Command Gates", *[f"- `{c}`" for c in safe_cmds]])
+    if safe_ctx:
+        lines.extend([
+            "",
+            "## Injectable Runtime Context (AGY / Hermes / Muse)",
+            "```text",
+            safe_ctx,
+            "```",
+        ])
+    return "\n".join(lines) + "\n"
+
+
+def export_bot_bundle(bot_id: str) -> dict[str, Any]:
+    """Export a single bot as a portable zoth-autobot-bot/v1 JSON bundle + Markdown + injectable context."""
+    bid = strict_slugify(bot_id)
+    if not bid:
+        raise ValueError("Invalid bot_id")
+
+    unified = get_unified_bots(force_refresh=False)
+    target = next((b for b in unified["bots"] if b["id"] == bid), None)
+    if target is None:
+        target = next((b for b in list_deleted_bots() if b.get("id") == bid), None)
+    if not isinstance(target, dict):
+        raise KeyError(f"Bot '{bid}' not found")
+
+    allow_remote = os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    if allow_remote and target.get("source") == "zoth-bot-os" and not target.get("pinned_memories"):
+        det = _fetch_remote_bot_detail(bid)
+        if det and det.get("pinned_memories"):
+            target = {**target, "pinned_memories": det["pinned_memories"]}
+
+    bot_spec: dict[str, Any] = {
+        "id": bid,
+        "name": sanitize_prompt_fragment(target.get("name") or bid, max_len=80, untrusted=False),
+        "archetype": str(target.get("archetype") or "systems_daemon"),
+        "archetype_label": sanitize_prompt_fragment(target.get("archetype_label") or target.get("role_title") or "Specialist", max_len=80, untrusted=False),
+        "archetype_confidence": round(_safe_float(target.get("archetype_confidence"), 1.0), 3),
+        "role_title": sanitize_prompt_fragment(target.get("role_title") or target.get("archetype_label") or "Specialist", max_len=80, untrusted=False),
+        "tagline": sanitize_prompt_fragment(target.get("tagline") or "", max_len=140, untrusted=False),
+        "project_path": sanitize_prompt_fragment(target.get("project_path") or "", max_len=200, untrusted=False),
+        "domain": sanitize_prompt_fragment(target.get("domain") or "", max_len=120, untrusted=False),
+        "memory_tag": str(target.get("memory_tag") or f"bot:{bid}"),
+        "default_engine": str(target.get("default_engine") or "agy"),
+        "default_model": sanitize_prompt_fragment(target.get("default_model") or "", max_len=80, untrusted=False),
+        "color": str(target.get("color") or "#121B24")[:24],
+        "accent_color": str(target.get("accent_color") or "#34D399")[:24],
+        "keywords": [sanitize_prompt_fragment(k, max_len=50, untrusted=False) for k in (target.get("keywords") or [])[:16] if str(k or "").strip()],
+        "system_prompt": sanitize_prompt_fragment(target.get("system_prompt") or "", max_len=3200, untrusted=False),
+        "verified_commands": [sanitize_prompt_fragment(c, max_len=140, untrusted=False) for c in (target.get("verified_commands") or [])[:10] if str(c or "").strip()],
+        "guardrails": [sanitize_prompt_fragment(g, max_len=220, untrusted=False) for g in (target.get("guardrails") or [])[:12] if str(g or "").strip()],
+        "pinned_memories": [sanitize_prompt_fragment(m, max_len=260, untrusted=False) for m in (target.get("pinned_memories") or [])[:16] if str(m or "").strip()],
+        "created_at": str(target.get("created_at") or ""),
+        "updated_at": str(target.get("updated_at") or ""),
+    }
+    injectable_ctx = _build_injectable_bot_context(bot_spec)
+    markdown_text = _render_bot_bundle_markdown(bot_spec, injectable_ctx)
+    return {
+        "ok": True,
+        "schema": "zoth-autobot-bot/v1",
+        "exported_at": _now_iso(),
+        "bot": bot_spec,
+        "injectable_context": injectable_ctx,
+        "markdown": markdown_text,
+    }
+
+
+def import_bot_bundle(bundle: dict[str, Any], *, sync_to_bot_os: bool = True) -> dict[str, Any]:
+    """Validate and sanitize a zoth-autobot-bot/v1 or raw bot spec, creating/updating cleanly & logging IMPORTED."""
+    if not isinstance(bundle, dict):
+        raise ValueError("Bot import bundle must be a JSON object")
+
+    raw_schema = str(bundle.get("schema") or "").strip()
+    if raw_schema and raw_schema != "zoth-autobot-bot/v1":
+        raise ValueError(f"Unsupported bot bundle schema: {raw_schema}")
+
+    if "bot" in bundle:
+        if not isinstance(bundle["bot"], dict):
+            raise ValueError("bundle.bot must be a JSON object")
+        raw_spec = bundle["bot"]
+    else:
+        if raw_schema == "zoth-autobot-bot/v1":
+            raise ValueError("zoth-autobot-bot/v1 bundle requires a 'bot' object")
+        raw_spec = bundle
+
+    clean_name = sanitize_prompt_fragment(raw_spec.get("name") or "", max_len=80, untrusted=True).strip()
+    if not clean_name:
+        raise ValueError("Bot 'name' is required in import bundle")
+
+    for list_key in ("keywords", "pinned_memories", "guardrails", "verified_commands"):
+        val = raw_spec.get(list_key)
+        if val is not None and not isinstance(val, (list, str)):
+            raise ValueError(f"Field '{list_key}' must be a list or string")
+
+    raw_id = str(raw_spec.get("id") or clean_name).strip()
+    bot_id = strict_slugify(raw_id) or slugify(clean_name)
+    if not bot_id:
+        raise ValueError("Bot 'id' or 'name' must produce a valid slug")
+
+    existed_before = bot_id in (load_state().get("local_bots") or {})
+
+    sanitized_spec: dict[str, Any] = {
+        "id": bot_id,
+        "name": clean_name,
+        "archetype": str(raw_spec.get("archetype") or raw_spec.get("archetype_id") or "systems_daemon").strip().lower(),
+        "tagline": sanitize_prompt_fragment(raw_spec.get("tagline") or "", max_len=140, untrusted=True),
+        "project_path": sanitize_prompt_fragment(raw_spec.get("project_path") or raw_spec.get("workspace_path") or "", max_len=200, untrusted=True),
+        "domain": sanitize_prompt_fragment(raw_spec.get("domain") or "", max_len=120, untrusted=True),
+        "default_engine": str(raw_spec.get("default_engine") or "").strip().lower(),
+        "default_model": sanitize_prompt_fragment(raw_spec.get("default_model") or "", max_len=80, untrusted=True),
+        "color": sanitize_prompt_fragment(raw_spec.get("color") or "", max_len=24, untrusted=True),
+        "accent_color": sanitize_prompt_fragment(raw_spec.get("accent_color") or "", max_len=24, untrusted=True),
+        "keywords": raw_spec.get("keywords"),
+        "pinned_memories": raw_spec.get("pinned_memories"),
+        "guardrails": raw_spec.get("guardrails"),
+        "verified_commands": raw_spec.get("verified_commands"),
+    }
+    raw_sp = str(raw_spec.get("system_prompt") or "").strip()
+    if raw_sp:
+        sanitized_spec["system_prompt"] = sanitize_prompt_fragment(raw_sp, max_len=2800, untrusted=True)
+
+    res = create_custom_bot(
+        sanitized_spec,
+        sync_to_bot_os=sync_to_bot_os,
+        source_label="bot_import",
+        activity_action="IMPORTED",
+        ledger_event="BOT_IMPORTED",
+        activity_detail=f"Imported portable bot bundle ({'updated existing' if existed_before else 'new'}) · {sanitized_spec['project_path'] or 'no workspace'}",
+    )
+    return {
+        **res,
+        "schema": "zoth-autobot-bot/v1",
+        "replaced_existing": existed_before,
+    }
+
+
+def clone_bot(
+    bot_id: str,
+    *,
+    new_name: str = "",
+    project_path: str = "",
+    sync_to_bot_os: bool = True,
+) -> dict[str, Any]:
+    """Clone an existing bot into a new unique slug with copied prompt, memories, guardrails & commands."""
+    src_id = strict_slugify(bot_id)
+    if not src_id:
+        raise ValueError("Invalid bot_id")
+
+    unified = get_unified_bots(force_refresh=False)
+    src = next((b for b in unified["bots"] if b["id"] == src_id), None)
+    if src is None:
+        src = next((b for b in list_deleted_bots() if b.get("id") == src_id), None)
+    if not isinstance(src, dict):
+        raise KeyError(f"Bot '{src_id}' not found")
+
+    allow_remote = sync_to_bot_os and (
+        os.environ.get("ZOTH_AUTOBOT_TEST_MODE") != "1" or bool(os.environ.get("ZOTH_BOT_OS_URL"))
+    )
+    if allow_remote and src.get("source") == "zoth-bot-os" and not src.get("pinned_memories"):
+        det = _fetch_remote_bot_detail(src_id)
+        if det and det.get("pinned_memories"):
+            src = {**src, "pinned_memories": det["pinned_memories"]}
+
+    clean_new_name = sanitize_prompt_fragment(new_name, max_len=80, untrusted=False).strip()
+    if not clean_new_name:
+        clean_new_name = f"{src.get('name') or src_id} Copy"[:80]
+
+    state_snap = load_state()
+    taken_ids = {b["id"] for b in unified["bots"]} | set((state_snap.get("local_bots") or {}).keys())
+    taken_ids.add(src_id)
+
+    base_slug = strict_slugify(clean_new_name) or f"{src_id}-copy"
+    target_slug = base_slug
+    if target_slug in taken_ids:
+        cand_copy = f"{base_slug[:43]}-copy"
+        if cand_copy not in taken_ids:
+            target_slug = cand_copy
+        else:
+            for idx in range(2, 100):
+                suffix = f"-{idx}"
+                cand = f"{base_slug[: 48 - len(suffix)]}{suffix}"
+                if cand not in taken_ids:
+                    target_slug = cand
+                    break
+
+    target_ws = (
+        sanitize_prompt_fragment(project_path, max_len=200, untrusted=False).strip()
+        if str(project_path or "").strip()
+        else str(src.get("project_path") or "")
+    )
+    raw_prompt = str(src.get("system_prompt") or "")
+    cloned_prompt = raw_prompt.replace(f"bot:{src_id}", f"bot:{target_slug}") if raw_prompt else ""
+
+    clone_spec: dict[str, Any] = {
+        "id": target_slug,
+        "name": clean_new_name,
+        "archetype": str(src.get("archetype") or "systems_daemon"),
+        "tagline": str(src.get("tagline") or ""),
+        "project_path": target_ws,
+        "domain": str(src.get("domain") or ""),
+        "default_engine": str(src.get("default_engine") or "agy"),
+        "default_model": str(src.get("default_model") or ""),
+        "color": str(src.get("color") or ""),
+        "accent_color": str(src.get("accent_color") or ""),
+        "keywords": [k for k in (src.get("keywords") or []) if str(k or "").strip() and str(k).lower() != src_id],
+        "system_prompt": cloned_prompt,
+        "verified_commands": list(src.get("verified_commands") or []),
+        "guardrails": list(src.get("guardrails") or []),
+        "pinned_memories": list(src.get("pinned_memories") or []),
+    }
+
+    res = create_custom_bot(
+        clone_spec,
+        sync_to_bot_os=sync_to_bot_os,
+        source_label=f"clone:{src_id}",
+        activity_action="MADE",
+        ledger_event="BOT_CLONED",
+        activity_detail=f"Cloned from '{src.get('name') or src_id}' ({src_id}) -> {target_slug}",
+        extra_record_fields={"cloned_from": src_id},
+    )
+    return {
+        **res,
+        "cloned_from": src_id,
+    }
+
+
+def empty_trash() -> dict[str, Any]:
+    """Atomically clear all soft-deleted bots in Trash and record a TRASH_EMPTIED ledger + activity event."""
+    with _state_file_lock():
+        state = _load_state_unlocked()
+        deleted_map = state.get("deleted_bots") if isinstance(state.get("deleted_bots"), dict) else {}
+        purged_ids = sorted(str(k) for k in deleted_map.keys())
+        purged_count = len(purged_ids)
+        state["deleted_bots"] = {}
+        act_ev = _push_bot_activity_unlocked(
+            state,
+            action="TRASH_EMPTIED",
+            bot_id="trash",
+            bot_name="Trash",
+            detail=f"Emptied Trash ({purged_count} archived bot{'s' if purged_count != 1 else ''} permanently purged)",
+        )
+        _save_state_unlocked(state)
+
+    ledger_ev = append_ledger({
+        "event": "TRASH_EMPTIED",
+        "purged_count": purged_count,
+        "purged_ids": purged_ids[:50],
+    })
+    return {
+        "ok": True,
+        "action": "TRASH_EMPTIED",
+        "purged_count": purged_count,
+        "purged_ids": purged_ids,
+        "remaining": 0,
+        "activity_event": act_ev,
+        "ledger_event": ledger_ev,
     }
 
 

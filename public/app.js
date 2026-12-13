@@ -47,10 +47,17 @@
     studioView: 'active',
     botSearch: '',
     botEngineFilter: 'all',
+    botArchetypeFilter: 'all',
+    botSort: 'active',
+    botViewMode: 'cards',
+    botVisibleCount: 12,
     activityFilter: 'all',
     selectedBotId: null,
     botDossier: null,
+    dossierMediaFilter: 'all',
     editingBotId: null,
+    cloningBotId: null,
+    lastRouteContext: '',
     workspaces: [],
     backfillPreview: null,
     lightboxOpen: false,
@@ -74,6 +81,9 @@
     extractHermesProfile,
     clampPolicyThresholds,
     renderBlueprintMarkdownClient,
+    buildOfflineBotContext,
+    buildOfflineBotMarkdown,
+    offlineInspectWorkspace,
     buildOfflineHandoffBrief,
     renderLedgerCsv,
     OFFLINE_ARCHETYPES,
@@ -166,6 +176,23 @@
       }
       return { ok: false, offline: true, error: err?.message || 'Daemon unreachable' };
     }
+  }
+
+  async function fetchTextSafe(path) {
+    try {
+      const resp = await fetch(path, { headers: { Accept: 'text/markdown, text/plain, */*' } });
+      const text = await resp.text();
+      if (!resp.ok) {
+        return { ok: false, offline: resp.status >= 500 || resp.status === 404, error: `HTTP ${resp.status}`, text };
+      }
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, offline: true, error: err?.message || 'Daemon unreachable', text: '' };
+    }
+  }
+
+  function defaultBotPageSize() {
+    return state.botViewMode === 'table' ? 24 : 12;
   }
 
   function applyTheme(theme) {
@@ -909,6 +936,38 @@
     return `${n} B`;
   }
 
+  function populateBotArchetypeFilter() {
+    const sel = $('#bot-archetype-filter');
+    if (!sel) return;
+    const archs = state.overview?.archetypes || OFFLINE_ARCHETYPES || [];
+    const bots = state.overview?.bots || [];
+    const seenLabels = new Set();
+    const opts = ['<option value="all">Archetype: All</option>'];
+    for (const a of archs) {
+      if (!a?.id) continue;
+      seenLabels.add(String(a.label || '').toLowerCase());
+      opts.push(`<option value="${esc(a.id)}">${esc(a.label || a.id)}</option>`);
+    }
+    for (const b of bots) {
+      const lbl = String(b.archetype_label || '').trim();
+      if (lbl && !seenLabels.has(lbl.toLowerCase())) {
+        seenLabels.add(lbl.toLowerCase());
+        opts.push(`<option value="label:${esc(lbl.toLowerCase())}">${esc(lbl)}</option>`);
+      }
+    }
+    const nextHtml = opts.join('');
+    if (sel.dataset.renderedSig !== nextHtml) {
+      sel.innerHTML = nextHtml;
+      sel.dataset.renderedSig = nextHtml;
+    }
+    if (Array.from(sel.options).some((o) => o.value === state.botArchetypeFilter)) {
+      sel.value = state.botArchetypeFilter;
+    } else {
+      state.botArchetypeFilter = 'all';
+      sel.value = 'all';
+    }
+  }
+
   function renderBotStudio() {
     const ov = state.overview || {};
     const bots = ov.bots || [];
@@ -919,43 +978,172 @@
     if ($('#studio-count-activity')) $('#studio-count-activity').textContent = String(acts.length);
     if ($('#studio-count-trash')) $('#studio-count-trash').textContent = String(deleted.length);
 
+    populateBotArchetypeFilter();
+
+    $$('[data-bot-view]').forEach((btn) => {
+      const on = btn.dataset.botView === state.botViewMode;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+
     const fleet = $('#fleet-grid');
+    const pagBar = $('#fleet-pagination');
     if (fleet) {
       const q = String(state.botSearch || '').trim().toLowerCase();
       const engF = String(state.botEngineFilter || 'all').toLowerCase();
+      const archF = String(state.botArchetypeFilter || 'all').toLowerCase();
+      const archs = ov.archetypes || OFFLINE_ARCHETYPES || [];
+      const archObj = archs.find((a) => String(a.id || '').toLowerCase() === archF);
+      const archTargetLabel = archF.startsWith('label:')
+        ? archF.slice(6)
+        : String(archObj?.label || '').toLowerCase();
+
       const filtered = bots.filter((b) => {
         if (engF !== 'all' && String(b.default_engine || 'agy').toLowerCase() !== engF) return false;
+        if (archF !== 'all') {
+          const bArchId = String(b.archetype || b.archetype_id || '').toLowerCase();
+          const bArchLbl = String(b.archetype_label || b.role_title || '').toLowerCase();
+          const matchedId = !archF.startsWith('label:') && bArchId === archF;
+          const matchedLabel = Boolean(archTargetLabel) && bArchLbl === archTargetLabel;
+          if (!matchedId && !matchedLabel) return false;
+        }
         if (!q) return true;
         const hay = `${b.id || ''} ${b.name || ''} ${b.tagline || ''} ${b.project_path || ''} ${b.archetype_label || ''} ${(b.keywords || []).join(' ')}`.toLowerCase();
         return hay.includes(q);
       });
-      fleet.innerHTML = filtered.length
-        ? filtered.map((b) => {
-            const memCnt = Array.isArray(b.pinned_memories) ? b.pinned_memories.length : Number(b.memory_count || 0);
-            const routes = Number(b.route_count || 0);
-            const activeClass = state.selectedBotId === b.id ? ' style="border-color:var(--border-strong);"' : '';
-            const rts = Array.isArray(b.runtimes_used) && b.runtimes_used.length ? b.runtimes_used.map((r) => String(r).toUpperCase()).join('/') : String(b.default_engine || 'agy').toUpperCase();
-            return `
-              <article class="fleet-card"${activeClass}>
-                <div class="session-top">
-                  <strong>${esc(b.name)}</strong>
+
+      const memCountOf = (b) => (Array.isArray(b.pinned_memories) ? b.pinned_memories.length : Number(b.memory_count || 0));
+      const sortMode = String(state.botSort || 'active');
+      filtered.sort((a, b) => {
+        if (sortMode === 'name') {
+          return String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''));
+        }
+        if (sortMode === 'updated') {
+          const u = String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+          return u !== 0 ? u : String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''));
+        }
+        if (sortMode === 'memories') {
+          const m = memCountOf(b) - memCountOf(a);
+          if (m !== 0) return m;
+          const r = Number(b.route_count || 0) - Number(a.route_count || 0);
+          return r !== 0 ? r : String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''));
+        }
+        // default: 'active' (Most Routed / Active)
+        const r = Number(b.route_count || 0) - Number(a.route_count || 0);
+        if (r !== 0) return r;
+        const m = memCountOf(b) - memCountOf(a);
+        if (m !== 0) return m;
+        const u = String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+        return u !== 0 ? u : String(a.name || a.id || '').localeCompare(String(b.name || b.id || ''));
+      });
+
+      const baseSize = defaultBotPageSize();
+      const limit = Math.max(baseSize, Number(state.botVisibleCount || baseSize));
+      const visible = filtered.slice(0, limit);
+      const isTable = state.botViewMode === 'table';
+      fleet.classList.toggle('fleet-grid--table', isTable);
+
+      if (!visible.length) {
+        fleet.innerHTML = `<div class="empty-box">${bots.length ? 'No bots match your current filters.' : 'No bots registered yet. Run Corpus Backfill or click + Build Bot.'}</div>`;
+      } else if (isTable) {
+        const rowsHtml = visible.map((b) => {
+          const memCnt = memCountOf(b);
+          const routes = Number(b.route_count || 0);
+          const selCls = state.selectedBotId === b.id ? ' class="is-selected"' : '';
+          const engLabel = String(b.default_engine || 'agy').toUpperCase();
+          return `
+            <tr${selCls}>
+              <td>
+                <div class="fleet-table-name">
+                  <span>${esc(b.name || b.id)}</span>
                   <span class="runtime-tag ${b.synced_to_bot_os || b.source === 'zoth-bot-os' ? 'runtime-tag--active' : ''}">${esc(b.memory_tag || `bot:${b.id}`)}</span>
                 </div>
-                <div class="kpi-sub">${esc(b.tagline || b.archetype_label || 'Project Specialist Bot')}</div>
-                ${b.project_path ? `<div class="kpi-sub"><code>${esc(b.project_path)}</code></div>` : ''}
-                <div class="session-meta-row">
-                  <span>${esc(rts)} · ${memCnt} mem${memCnt === 1 ? '' : 's'}</span>
-                  <span>${routes ? `${routes} route${routes === 1 ? '' : 's'}` : esc(b.source || 'synced')}</span>
+                <div class="fleet-table-sub" title="${esc(b.tagline || b.archetype_label || '')}">${esc(b.archetype_label || b.tagline || 'Project Specialist Bot')}</div>
+              </td>
+              <td>${b.project_path ? `<code class="fleet-table-path" title="${esc(b.project_path)}">${esc(b.project_path)}</code>` : '<span class="kpi-sub">—</span>'}</td>
+              <td><span class="runtime-tag">${esc(engLabel)}</span></td>
+              <td class="fleet-table-num">${memCnt}</td>
+              <td class="fleet-table-num">${routes}</td>
+              <td>
+                <div class="fleet-table-actions">
+                  <button type="button" class="btn-primary btn-sm" data-inspect-bot="${esc(b.id)}">Inspect</button>
+                  <button type="button" class="btn-ghost btn-sm" data-edit-bot="${esc(b.id)}" aria-label="Edit ${esc(b.name || b.id)}">✎</button>
+                  <button type="button" class="btn-ghost btn-sm" data-delete-bot="${esc(b.id)}" data-bot-name="${esc(b.name || b.id)}" aria-label="Delete ${esc(b.name || b.id)}">🗑</button>
                 </div>
-                <div class="bot-card-actions">
-                  <button type="button" class="btn-primary btn-sm" data-inspect-bot="${esc(b.id)}">Inspect Work &amp; Media →</button>
-                  <button type="button" class="btn-ghost btn-sm" data-edit-bot="${esc(b.id)}">✎ Edit</button>
-                  <button type="button" class="btn-ghost btn-sm" data-delete-bot="${esc(b.id)}" data-bot-name="${esc(b.name)}">🗑 Delete</button>
-                </div>
-              </article>
-            `;
-          }).join('')
-        : `<div class="empty-box">${bots.length ? 'No bots match your search filter.' : 'No bots registered yet. Run Corpus Backfill or click + Build Bot.'}</div>`;
+              </td>
+            </tr>
+          `;
+        }).join('');
+        fleet.innerHTML = `
+          <div class="fleet-table-wrap">
+            <table class="fleet-table" aria-label="Active Bot Fleet">
+              <thead>
+                <tr>
+                  <th>Bot &amp; Archetype</th>
+                  <th>Workspace</th>
+                  <th>Engine</th>
+                  <th>Mems</th>
+                  <th>Routes</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      } else {
+        fleet.innerHTML = visible.map((b) => {
+          const memCnt = memCountOf(b);
+          const routes = Number(b.route_count || 0);
+          const activeClass = state.selectedBotId === b.id ? ' style="border-color:var(--border-strong);"' : '';
+          const rts = Array.isArray(b.runtimes_used) && b.runtimes_used.length
+            ? b.runtimes_used.map((r) => String(r).toUpperCase()).join('/')
+            : String(b.default_engine || 'agy').toUpperCase();
+          return `
+            <article class="fleet-card"${activeClass}>
+              <div class="session-top">
+                <strong>${esc(b.name)}</strong>
+                <span class="runtime-tag ${b.synced_to_bot_os || b.source === 'zoth-bot-os' ? 'runtime-tag--active' : ''}">${esc(b.memory_tag || `bot:${b.id}`)}</span>
+              </div>
+              <div class="kpi-sub">${esc(b.tagline || b.archetype_label || 'Project Specialist Bot')}</div>
+              ${b.project_path ? `<div class="kpi-sub"><code>${esc(b.project_path)}</code></div>` : ''}
+              <div class="session-meta-row">
+                <span>${esc(rts)} · ${memCnt} mem${memCnt === 1 ? '' : 's'}</span>
+                <span>${routes ? `${routes} route${routes === 1 ? '' : 's'}` : esc(b.source || 'synced')}</span>
+              </div>
+              <div class="bot-card-actions">
+                <button type="button" class="btn-primary btn-sm" data-inspect-bot="${esc(b.id)}">Inspect Work &amp; Media →</button>
+                <button type="button" class="btn-ghost btn-sm" data-edit-bot="${esc(b.id)}">✎ Edit</button>
+                <button type="button" class="btn-ghost btn-sm" data-delete-bot="${esc(b.id)}" data-bot-name="${esc(b.name)}">🗑 Delete</button>
+              </div>
+            </article>
+          `;
+        }).join('');
+      }
+
+      if (pagBar) {
+        if (!filtered.length) {
+          pagBar.classList.add('is-hidden');
+          pagBar.innerHTML = '';
+        } else {
+          pagBar.classList.remove('is-hidden');
+          const remaining = filtered.length - visible.length;
+          const step = baseSize;
+          const filterNote = filtered.length !== bots.length ? ` (filtered from ${bots.length})` : '';
+          const controls = remaining > 0
+            ? `<div class="ledger-tools">
+                 <button type="button" class="btn-ghost btn-sm" id="btn-bots-load-more">Load More (+${Math.min(step, remaining)})</button>
+                 <button type="button" class="btn-ghost btn-sm" id="btn-bots-show-all">Show All (${filtered.length})</button>
+               </div>`
+            : (filtered.length > baseSize
+              ? `<div class="ledger-tools"><button type="button" class="btn-ghost btn-sm" id="btn-bots-collapse">Show First ${baseSize}</button></div>`
+              : '');
+          pagBar.innerHTML = `
+            <span class="kpi-sub fleet-count-label">Showing 1–${visible.length} of ${filtered.length}${esc(filterNote)}</span>
+            ${controls}
+          `;
+        }
+      }
     }
 
     renderBotDossier();
@@ -963,12 +1151,15 @@
     renderDeletedBots();
   }
 
-  function renderBotDossier() {
+  function renderBotDossier({ force = false } = {}) {
     const host = $('#bot-dossier-panel');
     if (!host) return;
     if (!state.selectedBotId) {
       host.classList.add('is-hidden');
       host.innerHTML = '';
+      return;
+    }
+    if (!force && (state.editingBotId || state.cloningBotId) && host.contains(document.activeElement)) {
       return;
     }
     host.classList.remove('is-hidden');
@@ -984,6 +1175,7 @@
     const sessions = dos.linked_sessions || [];
     const actEvs = dos.activity || [];
     const isEditing = state.editingBotId === b.id;
+    const isCloning = state.cloningBotId === b.id;
 
     const editHtml = isEditing ? `
       <form class="dossier-panel" id="bot-edit-form" data-edit-bot-id="${esc(b.id)}">
@@ -1018,6 +1210,76 @@
       </form>
     ` : '';
 
+    const cloneHtml = isCloning ? `
+      <form class="dossier-panel" id="bot-clone-form" data-clone-bot-id="${esc(b.id)}">
+        <div class="section-head" style="margin-bottom:4px;">
+          <div class="eyebrow">CLONE BOT · POST /API/BOTS/${esc(b.id)}/CLONE</div>
+          <button type="button" class="btn-ghost btn-sm" id="btn-cancel-bot-clone">Cancel</button>
+        </div>
+        <div class="bot-builder-grid">
+          <label class="field"><span class="field-label">New Bot Name *</span><input type="text" id="bc-name" class="input-field" value="${esc(`${b.name || b.id} Copy`)}" required maxlength="80"></label>
+          <label class="field"><span class="field-label">Workspace Path</span><input type="text" id="bc-path" class="input-field" value="${esc(b.project_path || '')}" placeholder="~/NullAITech/new-project"></label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="submit" class="btn-primary btn-sm">⧉ Create Clone</button>
+        </div>
+      </form>
+    ` : '';
+
+    const pinnedMems = Array.isArray(b.pinned_memories) ? b.pinned_memories.filter(Boolean) : [];
+    const guardrails = Array.isArray(b.guardrails) ? b.guardrails.filter(Boolean) : [];
+    const verifiedCmds = Array.isArray(b.verified_commands) ? b.verified_commands.filter(Boolean) : [];
+    const kws = Array.isArray(b.keywords) ? b.keywords.filter(Boolean) : [];
+
+    const brainSummaryHtml = `
+      <details class="dossier-panel dossier-brain-panel" id="dossier-brain-panel" open>
+        <summary class="dossier-brain-summary">
+          <span class="dossier-brain-summary-left">
+            <span class="dossier-brain-caret" aria-hidden="true">▸</span>
+            <span class="eyebrow">BOT BRAIN SUMMARY · SYSTEM PROMPT, MEMORIES, GUARDRAILS &amp; COMMANDS</span>
+          </span>
+          <span class="kpi-sub">${pinnedMems.length} mem${pinnedMems.length === 1 ? '' : 's'} · ${guardrails.length} guardrail${guardrails.length === 1 ? '' : 's'} · ${verifiedCmds.length} cmd${verifiedCmds.length === 1 ? '' : 's'}</span>
+        </summary>
+        <div class="dossier-brain-body">
+          <div>
+            <div class="session-top" style="margin-bottom:6px;">
+              <span class="eyebrow">SYSTEM PROMPT</span>
+              <span class="runtime-tag">${esc(String(b.default_engine || 'agy').toUpperCase())}${b.default_model ? ` · ${esc(b.default_model)}` : ''}</span>
+            </div>
+            <pre class="dossier-prompt-pre">${esc(b.system_prompt || 'No custom system prompt stored — inherits archetype specialist directives.')}</pre>
+            ${kws.length ? `<div class="touched-files-wrap" style="margin-top:8px;">${kws.slice(0, 14).map((k) => `<span class="file-chip">#${esc(k)}</span>`).join('')}</div>` : ''}
+          </div>
+
+          <div>
+            <div class="eyebrow" style="margin-bottom:6px;">VERIFIED COMMANDS (1-CLICK COPY)</div>
+            ${verifiedCmds.length
+              ? `<div class="cmd-copy-row">${verifiedCmds.map((cmd) => `
+                  <button type="button" class="cmd-copy-chip" data-copy-cmd="${esc(cmd)}" title="Click to copy command">
+                    <code>${esc(cmd)}</code>
+                    <span class="cmd-copy-hint" aria-hidden="true">Copy</span>
+                  </button>
+                `).join('')}</div>`
+              : '<div class="kpi-sub">No verified commands configured yet. Use Edit Bot to add build/test gates.</div>'}
+          </div>
+
+          <div class="dossier-brain-grid">
+            <div class="dossier-brain-block">
+              <div class="eyebrow">PINNED MEMORIES (${pinnedMems.length})</div>
+              ${pinnedMems.length
+                ? `<ul class="dossier-bullet-list">${pinnedMems.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>`
+                : '<div class="kpi-sub">No pinned memories recorded yet.</div>'}
+            </div>
+            <div class="dossier-brain-block">
+              <div class="eyebrow">OPERATING GUARDRAILS (${guardrails.length})</div>
+              ${guardrails.length
+                ? `<ul class="dossier-bullet-list dossier-bullet-list--guard">${guardrails.map((gr) => `<li>${esc(gr)}</li>`).join('')}</ul>`
+                : '<div class="kpi-sub">No custom guardrails configured yet.</div>'}
+            </div>
+          </div>
+        </div>
+      </details>
+    `;
+
     const commits = g.recent_commits || [];
     const touched = g.touched_files || [];
 
@@ -1038,21 +1300,48 @@
       ? `<div class="touched-files-wrap">${touched.slice(0, 16).map((f) => `<span class="file-chip">${esc(f.path)} (${Number(f.count || f.touches || 1)}×)</span>`).join('')}</div>`
       : '';
 
-    const mediaHtml = mediaItems.length
-      ? `<div class="media-gallery-grid">${mediaItems.slice(0, 20).map((it) => {
+    const mediaKinds = ['all', 'image', 'video', 'audio', 'build', 'doc'];
+    const activeMediaKind = mediaKinds.includes(state.dossierMediaFilter) ? state.dossierMediaFilter : 'all';
+    const filteredMedia = activeMediaKind === 'all'
+      ? mediaItems
+      : mediaItems.filter((it) => String(it.kind || '').toLowerCase() === activeMediaKind);
+
+    const mediaFilterBarHtml = `
+      <div class="filter-pills dossier-media-pills" id="dossier-media-filter-bar" role="group" aria-label="Filter bot media by kind">
+        ${mediaKinds.map((k) => {
+          const cnt = k === 'all'
+            ? mediaItems.length
+            : Number(mediaCounts[k] ?? mediaItems.filter((it) => String(it.kind || '').toLowerCase() === k).length);
+          const on = activeMediaKind === k;
+          const label = k === 'all' ? 'All' : k;
+          return `<button type="button" class="filter-pill ${on ? 'is-active' : ''}" data-media-filter="${esc(k)}" aria-pressed="${on ? 'true' : 'false'}">${esc(label)}${cnt ? ` (${cnt})` : ''}</button>`;
+        }).join('')}
+      </div>
+    `;
+
+    function safeMediaUrl(u) {
+      const s = String(u || '').trim();
+      return s.startsWith('/api/bots/') ? s : '#';
+    }
+
+    const mediaHtml = filteredMedia.length
+      ? `<div class="media-gallery-grid">${filteredMedia.slice(0, 24).map((it) => {
           const isImg = it.kind === 'image';
-          const thumb = isImg
-            ? `<img class="media-thumb-img" src="${esc(it.preview_url)}" alt="${esc(it.name)} produced by ${esc(b.name || b.id)}" loading="lazy">`
+          const safeUrl = safeMediaUrl(it.preview_url);
+          const thumb = isImg && safeUrl !== '#'
+            ? `<img class="media-thumb-img" src="${esc(safeUrl)}" alt="${esc(it.name || 'artifact')} produced by ${esc(b.name || b.id)}" loading="lazy">`
             : `<div class="media-thumb-badge">${esc((it.ext || it.kind || 'FILE').replace('.', '').toUpperCase())}</div>`;
           return `
-            <button type="button" class="media-thumb-card" data-media-url="${esc(it.preview_url)}" data-media-name="${esc(it.rel_path || it.name)}" data-media-kind="${esc(it.kind)}">
+            <button type="button" class="media-thumb-card" data-media-url="${esc(safeUrl)}" data-media-name="${esc(it.rel_path || it.name)}" data-media-kind="${esc(it.kind)}">
               ${thumb}
               <span class="media-thumb-name" title="${esc(it.rel_path)}">${esc(it.name)}</span>
               <span class="media-thumb-meta">${esc(it.kind)} · ${esc(formatBytes(it.size_bytes))}</span>
             </button>
           `;
         }).join('')}</div>`
-      : '<div class="kpi-sub">No images, videos, audio, builds, or PDFs detected in this workspace yet.</div>';
+      : `<div class="kpi-sub">${activeMediaKind === 'all'
+          ? 'No images, videos, audio, builds, or PDFs detected in this workspace yet.'
+          : `No ${esc(activeMediaKind)} artifacts detected in this workspace.`}</div>`;
 
     const linkedHtml = sessions.length
       ? sessions.map((s) => `
@@ -1085,19 +1374,26 @@
           <h3 class="section-title">${esc(b.name || b.id)} <code style="font-size:12px;">${esc(b.project_path || 'no workspace')}</code></h3>
         </div>
         <div class="ledger-tools">
+          <button type="button" class="btn-ghost btn-sm" data-dossier-copy-context="${esc(b.id)}">📋 Copy Context</button>
+          <button type="button" class="btn-ghost btn-sm" data-dossier-export-md="${esc(b.id)}">↓ Export .md</button>
+          <button type="button" class="btn-ghost btn-sm" data-dossier-export-json="${esc(b.id)}">↓ Export .json</button>
+          <button type="button" class="btn-ghost btn-sm" data-dossier-clone="${esc(b.id)}">${isCloning ? 'Hide Clone' : '⧉ Clone'}</button>
           <button type="button" class="btn-ghost btn-sm" data-edit-bot="${esc(b.id)}">${isEditing ? 'Hide Editor' : '✎ Edit Bot'}</button>
           <button type="button" class="btn-ghost btn-sm" id="btn-close-dossier">✕ Close</button>
         </div>
       </div>
 
       ${editHtml}
+      ${cloneHtml}
 
       <div class="dossier-stats-grid">
         <div class="dossier-stat"><div class="eyebrow">RECENT COMMITS</div><div class="dossier-stat-val">${commits.length}</div><div class="kpi-sub">${Number(g.dirty_count || 0)} dirty file(s)</div></div>
-        <div class="dossier-stat"><div class="eyebrow">TOUCHED FILES</div><div class="dossier-stat-val">${touched.length}</div><div class="kpi-sub">${(g.manifests || []).slice(0, 3).join(', ') || 'tracked paths'}</div></div>
-        <div class="dossier-stat"><div class="eyebrow">MEDIA &amp; ARTIFACTS</div><div class="dossier-stat-val">${mediaItems.length}</div><div class="kpi-sub">${Object.entries(mediaCounts).map(([k, v]) => `${v} ${k}`).join(' · ') || 'images / video / builds'}</div></div>
-        <div class="dossier-stat"><div class="eyebrow">MEMORIES &amp; ROUTES</div><div class="dossier-stat-val">${(b.pinned_memories || []).length} / ${Number(b.route_count || 0)}</div><div class="kpi-sub">${sessions.length} live session(s)</div></div>
+        <div class="dossier-stat"><div class="eyebrow">TOUCHED FILES</div><div class="dossier-stat-val">${touched.length}</div><div class="kpi-sub">${esc((g.manifests || []).slice(0, 3).join(', ')) || 'tracked paths'}</div></div>
+        <div class="dossier-stat"><div class="eyebrow">MEDIA &amp; ARTIFACTS</div><div class="dossier-stat-val">${mediaItems.length}</div><div class="kpi-sub">${Object.entries(mediaCounts).map(([k, v]) => `${Number(v) || 0} ${esc(k)}`).join(' · ') || 'images / video / builds'}</div></div>
+        <div class="dossier-stat"><div class="eyebrow">MEMORIES &amp; ROUTES</div><div class="dossier-stat-val">${pinnedMems.length} / ${Number(b.route_count || 0)}</div><div class="kpi-sub">${sessions.length} live session(s)</div></div>
       </div>
+
+      ${brainSummaryHtml}
 
       <div class="dossier-two-col">
         <div class="dossier-panel">
@@ -1106,7 +1402,10 @@
           ${touchedHtml}
         </div>
         <div class="dossier-panel">
-          <div class="eyebrow">MEDIA &amp; ARTIFACTS PRODUCED (${mediaItems.length})</div>
+          <div class="dossier-media-head">
+            <div class="eyebrow">MEDIA &amp; ARTIFACTS PRODUCED (${filteredMedia.length}${activeMediaKind !== 'all' ? `/${mediaItems.length}` : ''})</div>
+            ${mediaFilterBarHtml}
+          </div>
           ${mediaHtml}
         </div>
       </div>
@@ -1155,8 +1454,13 @@
 
   function renderDeletedBots() {
     const grid = $('#deleted-bots-grid');
-    if (!grid) return;
+    const emptyBtn = $('#btn-empty-trash');
     const deleted = state.overview?.deleted_bots || [];
+    if (emptyBtn) {
+      emptyBtn.disabled = deleted.length === 0;
+      emptyBtn.textContent = deleted.length ? `🗑 Empty Trash (${deleted.length})` : '🗑 Empty Trash';
+    }
+    if (!grid) return;
     if (!deleted.length) {
       grid.innerHTML = '<div class="empty-box">Trash is empty — zero deleted bots.</div>';
       return;
@@ -1236,8 +1540,11 @@
   }
 
   async function loadBotDossier(botId, { edit = false } = {}) {
+    const changed = state.selectedBotId !== botId;
     state.selectedBotId = botId;
     state.editingBotId = edit ? botId : null;
+    state.cloningBotId = null;
+    if (changed) state.dossierMediaFilter = 'all';
     switchStudioView('active');
     renderBotStudio();
 
@@ -1252,7 +1559,7 @@
           linked_sessions: [],
           activity: (state.overview?.bot_activity || []).filter((e) => e.bot_id === botId),
         };
-        renderBotDossier();
+        renderBotDossier({ force: true });
       }
       return;
     }
@@ -1260,7 +1567,7 @@
     const res = await api(`/api/bots/${encodeURIComponent(botId)}/detail`);
     if (res && res.ok) {
       state.botDossier = res;
-      renderBotDossier();
+      renderBotDossier({ force: true });
       $('#bot-dossier-panel')?.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
     } else {
       toast(`Could not load bot dossier: ${res?.error || 'unknown error'}`);
@@ -1273,14 +1580,20 @@
     const title = $('#lightbox-title');
     const link = $('#lightbox-open-link');
     if (!lb || !body) return;
+    const rawUrl = String(url || '').trim();
+    const safeUrl = rawUrl.startsWith('/api/bots/') ? rawUrl : '';
+    if (!safeUrl) {
+      toast('Blocked unsafe media URL');
+      return;
+    }
     if (title) title.textContent = name || 'Media Preview';
-    if (link) link.href = url;
+    if (link) link.href = safeUrl;
     if (kind === 'image') {
-      body.innerHTML = `<img src="${esc(url)}" alt="${esc(name || 'Bot media artifact')}">`;
+      body.innerHTML = `<img src="${esc(safeUrl)}" alt="${esc(name || 'Bot media artifact')}">`;
     } else if (kind === 'video') {
-      body.innerHTML = `<video controls src="${esc(url)}"></video>`;
+      body.innerHTML = `<video controls src="${esc(safeUrl)}"></video>`;
     } else if (kind === 'audio') {
-      body.innerHTML = `<audio controls src="${esc(url)}" style="width:100%;"></audio>`;
+      body.innerHTML = `<audio controls src="${esc(safeUrl)}" style="width:100%;"></audio>`;
     } else {
       body.innerHTML = `<div class="empty-box">Binary artifact <code>${esc(name)}</code> — click <strong>Open Raw ↗</strong> to download or inspect.</div>`;
     }
@@ -1356,7 +1669,7 @@
         host: 'local workstation',
         is_local: true,
         online: true,
-        version: ov.version || '4.0.0',
+        version: ov.version || '4.1.0',
         mode: ov.policy?.mode || 'copilot',
         sessions: Number(ov.summary?.total_sessions || 0),
         active: Number(ov.summary?.active_sessions || 0),
@@ -1378,7 +1691,7 @@
       <article class="fleet-card">
         <div class="session-top">
           <strong>${esc(n.host || n.peer_url)}</strong>
-          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.0.0')}` : 'OFFLINE'}</span>
+          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.1.0')}` : 'OFFLINE'}</span>
         </div>
         <div class="kpi-sub"><code>${esc(n.peer_url)}</code>${n.is_local ? ' · local' : ` · ${Number(n.latency_ms || 0).toFixed(1)}ms`}</div>
         ${n.online
@@ -1680,7 +1993,10 @@
     if (ov && ov.ok) {
       state.offlineMode = false;
       state.overview = ov;
-      state.replayCache = {};
+      const keepReplay = state.replayOpenFor && state.replayCache[state.replayOpenFor]
+        ? { [state.replayOpenFor]: state.replayCache[state.replayOpenFor] }
+        : {};
+      state.replayCache = keepReplay;
       if (!state.simPolicyTouched && ov.policy) {
         syncSimPolicyOverridesFromLive(ov.policy);
       }
@@ -2985,7 +3301,7 @@
       toast(ok ? `Copied Solana tip address: ${SOL_TIP.slice(0, 10)}…` : SOL_TIP);
     });
 
-    /* v4.0.0 — Bot Fleet Studio, Dossier, Media Lightbox, Trash, Builder, Auto-Router & Backfill */
+    /* v4.0.0 & v4.1.0 — Bot Fleet Studio, Scalable Controls, Dossier Brain, Media Lightbox, Trash, Builder, Auto-Router & Backfill */
     $$('.studio-subtab').forEach((btn) => {
       btn.addEventListener('click', () => switchStudioView(btn.dataset.studioView));
     });
@@ -2995,14 +3311,126 @@
       $('#bb-name')?.focus();
     });
 
+    $('#btn-import-bot')?.addEventListener('click', () => {
+      $('#import-bot-file')?.click();
+    });
+
+    $('#import-bot-file')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const importBtn = $('#btn-import-bot');
+      if (importBtn) importBtn.disabled = true;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON object');
+
+        const applyOfflineImport = () => {
+          const raw = (parsed.bot && typeof parsed.bot === 'object') ? parsed.bot : parsed;
+          const name = String(raw.name || raw.id || '').trim();
+          if (!name) throw new Error('Bot bundle missing name or id');
+          const id = safeToken(String(raw.id || name.toLowerCase().replace(/\s+/g, '-')), 'imported-bot');
+          const rec = {
+            ...raw,
+            id,
+            name,
+            memory_tag: raw.memory_tag || `bot:${id}`,
+            default_engine: ['agy', 'hermes', 'muse'].includes(raw.default_engine) ? raw.default_engine : 'agy',
+            pinned_memories: Array.isArray(raw.pinned_memories) ? raw.pinned_memories : [],
+            guardrails: Array.isArray(raw.guardrails) ? raw.guardrails : [],
+            verified_commands: Array.isArray(raw.verified_commands) ? raw.verified_commands : [],
+            keywords: Array.isArray(raw.keywords) ? raw.keywords : [id],
+            updated_at: new Date().toISOString(),
+            source: raw.source || 'imported-preview',
+          };
+          if (state.overview) {
+            state.overview.bots = [rec, ...(state.overview.bots || []).filter((x) => x.id !== id)];
+            state.overview.bot_activity = [
+              { id: `ba_${Date.now()}`, ts: new Date().toISOString(), action: 'MADE', bot_id: id, bot_name: name, runtime: rec.default_engine, detail: 'Imported bot JSON bundle (preview)' },
+              ...(state.overview.bot_activity || []),
+            ];
+          }
+          switchStudioView('active');
+          renderBotStudio();
+          loadBotDossier(id, { edit: false });
+          toast(`Imported bot '${name}' (preview)`);
+        };
+
+        if (state.offlineMode) {
+          applyOfflineImport();
+          return;
+        }
+        const res = await api('/api/bots/import', { method: 'POST', body: { bundle: parsed } });
+        if (res?.offline) {
+          applyOfflineImport();
+          return;
+        }
+        if (res && res.ok) {
+          const importedBot = res.bot || {};
+          toast(`Imported bot '${importedBot.name || importedBot.id || 'bot'}'${res.synced_to_bot_os ? ' & synced :8190' : ''}`);
+          switchStudioView('active');
+          await refreshAll(true);
+          if (importedBot.id) await loadBotDossier(importedBot.id, { edit: false });
+        } else {
+          toast(`Import rejected: ${res?.message || res?.error || 'invalid bot bundle'}`);
+        }
+      } catch (err) {
+        toast(`Invalid bot JSON: ${err?.message || 'parse error'}`);
+      } finally {
+        if (importBtn) importBtn.disabled = false;
+      }
+    });
+
     $('#bot-search')?.addEventListener('input', (e) => {
       state.botSearch = e.target.value || '';
+      state.botVisibleCount = defaultBotPageSize();
       renderBotStudio();
     });
 
     $('#bot-engine-filter')?.addEventListener('change', (e) => {
       state.botEngineFilter = e.target.value || 'all';
+      state.botVisibleCount = defaultBotPageSize();
       renderBotStudio();
+    });
+
+    $('#bot-archetype-filter')?.addEventListener('change', (e) => {
+      state.botArchetypeFilter = e.target.value || 'all';
+      state.botVisibleCount = defaultBotPageSize();
+      renderBotStudio();
+    });
+
+    $('#bot-sort')?.addEventListener('change', (e) => {
+      state.botSort = e.target.value || 'active';
+      state.botVisibleCount = defaultBotPageSize();
+      renderBotStudio();
+    });
+
+    $$('[data-bot-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.botView === 'table' ? 'table' : 'cards';
+        if (state.botViewMode === mode) return;
+        state.botViewMode = mode;
+        state.botVisibleCount = defaultBotPageSize();
+        renderBotStudio();
+      });
+    });
+
+    $('#fleet-pagination')?.addEventListener('click', (e) => {
+      if (e.target.closest('#btn-bots-load-more')) {
+        state.botVisibleCount = Number(state.botVisibleCount || defaultBotPageSize()) + defaultBotPageSize();
+        renderBotStudio();
+        return;
+      }
+      if (e.target.closest('#btn-bots-show-all')) {
+        state.botVisibleCount = Math.max(1000, (state.overview?.bots || []).length);
+        renderBotStudio();
+        return;
+      }
+      if (e.target.closest('#btn-bots-collapse')) {
+        state.botVisibleCount = defaultBotPageSize();
+        renderBotStudio();
+      }
     });
 
     $('#activity-filter-bar')?.addEventListener('click', (e) => {
@@ -3027,24 +3455,154 @@
       if (editBtn) {
         const bid = editBtn.dataset.editBot;
         const alreadyOpen = state.selectedBotId === bid && state.editingBotId === bid;
+        state.cloningBotId = null;
         await loadBotDossier(bid, { edit: !alreadyOpen });
+        return;
+      }
+      const cloneToggleBtn = e.target.closest('[data-dossier-clone]');
+      if (cloneToggleBtn) {
+        const bid = cloneToggleBtn.dataset.dossierClone;
+        state.editingBotId = null;
+        state.cloningBotId = state.cloningBotId === bid ? null : bid;
+        renderBotDossier({ force: true });
+        if (state.cloningBotId) $('#bc-name')?.focus();
+        return;
+      }
+      if (e.target.closest('#btn-cancel-bot-clone')) {
+        state.cloningBotId = null;
+        renderBotDossier({ force: true });
         return;
       }
       if (e.target.closest('#btn-close-dossier')) {
         state.selectedBotId = null;
         state.botDossier = null;
         state.editingBotId = null;
+        state.cloningBotId = null;
+        state.dossierMediaFilter = 'all';
         renderBotStudio();
         return;
       }
       if (e.target.closest('#btn-cancel-bot-edit')) {
         state.editingBotId = null;
-        renderBotDossier();
+        renderBotDossier({ force: true });
+        return;
+      }
+      const copyCtxBtn = e.target.closest('[data-dossier-copy-context]');
+      if (copyCtxBtn) {
+        const bot = state.botDossier?.bot || (state.overview?.bots || []).find((x) => x.id === copyCtxBtn.dataset.dossierCopyContext);
+        if (bot) {
+          const ctxText = state.botDossier?.injectable_context || (buildOfflineBotContext ? buildOfflineBotContext(bot) : '');
+          const ok = await copyTextSafe(ctxText);
+          toast(ok ? `Copied <ZOTH_AUTOBOT_ACTIVE_BOT> context for '${bot.name || bot.id}'` : 'Clipboard unavailable — copy context from Bot Brain');
+        }
+        return;
+      }
+      const expMdBtn = e.target.closest('[data-dossier-export-md]');
+      if (expMdBtn) {
+        const bid = expMdBtn.dataset.dossierExportMd;
+        const bot = state.botDossier?.bot || (state.overview?.bots || []).find((x) => x.id === bid);
+        const slug = safeToken(bid, 'bot');
+        expMdBtn.disabled = true;
+        try {
+          let mdText = '';
+          if (!state.offlineMode) {
+            const resp = await fetchTextSafe(`/api/bots/${encodeURIComponent(bid)}/export?format=md`);
+            if (resp.ok && resp.text) mdText = resp.text;
+          }
+          if (!mdText && bot) {
+            mdText = buildOfflineBotMarkdown ? buildOfflineBotMarkdown(bot) : renderBlueprintMarkdownClient(bot);
+          }
+          if (mdText) {
+            triggerDownload(`${slug}-bot.md`, mdText, 'text/markdown;charset=utf-8');
+            toast(`Exported Markdown card for '${bot?.name || bid}'`);
+          } else {
+            toast('Unable to export bot Markdown');
+          }
+        } finally {
+          expMdBtn.disabled = false;
+        }
+        return;
+      }
+      const expJsonBtn = e.target.closest('[data-dossier-export-json]');
+      if (expJsonBtn) {
+        const bid = expJsonBtn.dataset.dossierExportJson;
+        const bot = state.botDossier?.bot || (state.overview?.bots || []).find((x) => x.id === bid);
+        const slug = safeToken(bid, 'bot');
+        expJsonBtn.disabled = true;
+        try {
+          let bundle = null;
+          if (!state.offlineMode) {
+            const resp = await api(`/api/bots/${encodeURIComponent(bid)}/export?format=json`);
+            if (resp && resp.ok !== false && !resp.offline) bundle = resp;
+          }
+          if (!bundle && bot) {
+            bundle = {
+              ok: true,
+              schema: 'zoth-autobot-bot/v1',
+              version: '4.1.0',
+              exported_at: new Date().toISOString(),
+              bot,
+            };
+          }
+          if (bundle) {
+            triggerDownload(`${slug}-bot.json`, JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
+            toast(`Exported JSON bundle for '${bot?.name || bid}'`);
+          } else {
+            toast('Unable to export bot JSON');
+          }
+        } finally {
+          expJsonBtn.disabled = false;
+        }
+        return;
+      }
+      const copyCmdBtn = e.target.closest('[data-copy-cmd]');
+      if (copyCmdBtn) {
+        const cmd = copyCmdBtn.dataset.copyCmd || '';
+        if (cmd) {
+          const ok = await copyTextSafe(cmd);
+          toast(ok ? `Copied command: ${cmd}` : cmd);
+        }
+        return;
+      }
+      const mediaFilterBtn = e.target.closest('[data-media-filter]');
+      if (mediaFilterBtn) {
+        state.dossierMediaFilter = mediaFilterBtn.dataset.mediaFilter || 'all';
+        renderBotDossier({ force: true });
         return;
       }
       const mediaBtn = e.target.closest('[data-media-url]');
       if (mediaBtn) {
         openMediaLightbox(mediaBtn.dataset.mediaUrl, mediaBtn.dataset.mediaName, mediaBtn.dataset.mediaKind);
+        return;
+      }
+      const emptyTrashBtn = e.target.closest('#btn-empty-trash');
+      if (emptyTrashBtn) {
+        const deletedList = state.overview?.deleted_bots || [];
+        if (!deletedList.length) return;
+        const count = deletedList.length;
+        if (state.offlineMode) {
+          state.overview.deleted_bots = [];
+          renderBotStudio();
+          toast(`Emptied ${count} bot${count === 1 ? '' : 's'} from Trash (preview)`);
+          return;
+        }
+        emptyTrashBtn.disabled = true;
+        try {
+          const res = await api('/api/bots/trash/empty', { method: 'POST', body: {} });
+          if (res?.offline) {
+            state.overview.deleted_bots = [];
+            renderBotStudio();
+            toast(`Emptied ${count} bot${count === 1 ? '' : 's'} from Trash (preview)`);
+          } else if (res && res.ok) {
+            const purged = Number(res.purged_count ?? res.emptied_count ?? res.deleted_count ?? count);
+            toast(`Emptied ${purged} bot${purged === 1 ? '' : 's'} from Trash`);
+            await refreshAll(true);
+          } else {
+            toast(`Empty Trash failed: ${res?.error || res?.message || 'unknown error'}`);
+          }
+        } finally {
+          renderDeletedBots();
+        }
         return;
       }
       const delBtn = e.target.closest('[data-delete-bot]');
@@ -3097,7 +3655,7 @@
         try {
           const res = await api(`/api/bots/${encodeURIComponent(bid)}/restore`, { method: 'POST', body: {} });
           if (res && res.ok) {
-            toast(`Restored '${res.bot?.name || bid}' and synced to :8190`);
+            toast(`Restored '${res.bot?.name || bid}'${res.synced_to_bot_os ? ' & synced to :8190' : ''}`);
             await refreshAll(true);
           } else {
             toast(`Restore failed: ${res?.error || 'unknown error'}`);
@@ -3132,6 +3690,72 @@
     });
 
     $('#bot-fleet-studio-card')?.addEventListener('submit', async (e) => {
+      const cloneForm = e.target.closest('#bot-clone-form');
+      if (cloneForm) {
+        e.preventDefault();
+        const bid = cloneForm.dataset.cloneBotId;
+        const newName = ($('#bc-name')?.value || '').trim();
+        const newPath = ($('#bc-path')?.value || '').trim();
+        if (!newName) {
+          toast('New bot name is required');
+          return;
+        }
+        const applyOfflineClone = () => {
+          const src = state.botDossier?.bot || (state.overview?.bots || []).find((x) => x.id === bid);
+          if (!src || !state.overview) return;
+          const baseSlug = safeToken(newName.toLowerCase().replace(/\s+/g, '-'), `${bid}-copy`);
+          let newId = baseSlug;
+          let suffix = 2;
+          while ((state.overview.bots || []).some((x) => x.id === newId)) {
+            newId = `${baseSlug}-${suffix++}`;
+          }
+          const cloned = {
+            ...src,
+            id: newId,
+            name: newName,
+            project_path: newPath || src.project_path || '',
+            memory_tag: `bot:${newId}`,
+            route_count: 0,
+            updated_at: new Date().toISOString(),
+            source: 'cloned-preview',
+          };
+          state.overview.bots.unshift(cloned);
+          state.overview.bot_activity = [
+            { id: `ba_${Date.now()}`, ts: new Date().toISOString(), action: 'MADE', bot_id: newId, bot_name: newName, runtime: cloned.default_engine || 'agy', detail: `Cloned from '${src.name || bid}' (preview)` },
+            ...(state.overview.bot_activity || []),
+          ];
+          state.cloningBotId = null;
+          renderBotStudio();
+          loadBotDossier(newId, { edit: false });
+          toast(`Cloned '${src.name || bid}' → '${newName}' (preview)`);
+        };
+        if (state.offlineMode) {
+          applyOfflineClone();
+          return;
+        }
+        const btn = cloneForm.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await api(`/api/bots/${encodeURIComponent(bid)}/clone`, {
+            method: 'POST',
+            body: { name: newName, project_path: newPath },
+          });
+          if (res?.offline) {
+            applyOfflineClone();
+          } else if (res && res.ok) {
+            state.cloningBotId = null;
+            toast(`Cloned bot → '${res.bot?.name || newName}'${res.synced_to_bot_os ? ' & synced :8190' : ''}`);
+            await refreshAll(true);
+            if (res.bot?.id) await loadBotDossier(res.bot.id, { edit: false });
+          } else {
+            toast(`Clone failed: ${res?.error || res?.message || 'unknown error'}`);
+          }
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+        return;
+      }
+
       const editForm = e.target.closest('#bot-edit-form');
       if (!editForm) return;
       e.preventDefault();
@@ -3151,9 +3775,22 @@
       };
       if (state.offlineMode) {
         const b = (state.overview?.bots || []).find((x) => x.id === bid);
-        if (b) Object.assign(b, { ...patch, pinned_memories: patch.pinned_memories.split('\n').filter(Boolean) });
+        if (b) {
+          Object.assign(b, {
+            ...patch,
+            keywords: patch.keywords ? patch.keywords.split(',').map((s) => s.trim()).filter(Boolean) : [],
+            pinned_memories: patch.pinned_memories ? patch.pinned_memories.split('\n').map((s) => s.trim()).filter(Boolean) : [],
+            guardrails: patch.guardrails ? patch.guardrails.split('\n').map((s) => s.trim()).filter(Boolean) : [],
+            verified_commands: patch.verified_commands ? patch.verified_commands.split('\n').map((s) => s.trim()).filter(Boolean) : [],
+            updated_at: new Date().toISOString(),
+          });
+          if (state.botDossier && state.botDossier.bot?.id === bid) {
+            state.botDossier.bot = b;
+          }
+        }
         state.editingBotId = null;
         renderBotStudio();
+        renderBotDossier({ force: true });
         toast(`Updated '${patch.name || bid}' (preview)`);
         return;
       }
@@ -3193,28 +3830,68 @@
       }
     });
 
-    $('#btn-bb-harvest')?.addEventListener('click', () => {
+    $('#btn-bb-harvest')?.addEventListener('click', async (e) => {
       const ws = ($('#bb-workspace-path')?.value || $('#bb-workspace-select')?.value || '').trim();
       if (!ws) {
         toast('Select a local workspace or enter a path first');
         return;
       }
-      const base = ws.replace(/\/+$/, '').split('/').pop() || 'custom-bot';
-      const nice = base.replace(/[-_]+/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
-      if ($('#bb-name')) $('#bb-name').value = nice;
-      const w = state.workspaces.find((x) => x.path === ws || x.name === base);
-      if (w) {
-        const man = (w.manifests || []).join(', ');
-        if ($('#bb-tagline')) $('#bb-tagline').value = `Dedicated specialist for ${nice}${man ? ` (${man})` : ''}`;
-        if ($('#bb-keywords')) $('#bb-keywords').value = [base, ...(w.manifests || [])].join(', ');
+      const btn = e.currentTarget;
+      const prevTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Inspecting…';
+      try {
+        let info = null;
+        if (!state.offlineMode) {
+          const res = await api(`/api/workspaces/inspect?path=${encodeURIComponent(ws)}`);
+          if (res && res.ok) {
+            info = res;
+          }
+        }
+        if (!info) {
+          info = offlineInspectWorkspace ? offlineInspectWorkspace(ws, state.workspaces) : null;
+        }
+        if (!info) {
+          toast(`Could not inspect workspace ${ws}`);
+          return;
+        }
+        if ($('#bb-name') && info.suggested_name) $('#bb-name').value = info.suggested_name;
+        if ($('#bb-archetype') && info.recommended_archetype_id) {
+          const archSel = $('#bb-archetype');
+          if (Array.from(archSel.options).some((o) => o.value === info.recommended_archetype_id)) {
+            archSel.value = info.recommended_archetype_id;
+          }
+        }
+        if ($('#bb-engine') && ['agy', 'hermes', 'muse'].includes(info.recommended_engine)) {
+          $('#bb-engine').value = info.recommended_engine;
+        }
+        if ($('#bb-model') && info.recommended_model) $('#bb-model').value = info.recommended_model;
+        if ($('#bb-tagline') && info.suggested_tagline) $('#bb-tagline').value = info.suggested_tagline;
+        if ($('#bb-keywords') && Array.isArray(info.suggested_keywords)) {
+          $('#bb-keywords').value = info.suggested_keywords.join(', ');
+        }
+        if ($('#bb-commands') && Array.isArray(info.inferred_commands)) {
+          $('#bb-commands').value = info.inferred_commands.join('\n');
+        }
+        if ($('#bb-memories') && Array.isArray(info.starter_memories)) {
+          $('#bb-memories').value = info.starter_memories.join('\n');
+        }
+        const branchTxt = info.branch ? `branch ${info.branch}` : 'local repo';
+        const stackTxt = Array.isArray(info.manifests) && info.manifests.length
+          ? info.manifests.slice(0, 3).join(', ')
+          : 'inferred stack';
+        toast(`Auto-filled from ${info.slug || ws} (${branchTxt} · ${stackTxt}${info.offline ? ' · preview' : ''})`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevTxt;
       }
-      toast(`Populated builder fields from ${ws}`);
     });
 
     $('#bot-builder-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const spec = {
         name: ($('#bb-name')?.value || '').trim(),
+        archetype: $('#bb-archetype')?.value || 'systems_daemon',
         archetype_id: $('#bb-archetype')?.value || 'systems_daemon',
         default_engine: $('#bb-engine')?.value || 'agy',
         default_model: ($('#bb-model')?.value || '').trim(),
@@ -3288,6 +3965,35 @@
       }
     });
 
+    const ROUTE_PRESETS = {
+      autobot: {
+        runtime: 'agy',
+        workspace: '~/NullAITech/zoth-autobot',
+        prompt: 'Fix SSE reconnect and Bot Studio export endpoints in server.py',
+      },
+      vr: {
+        runtime: 'muse',
+        workspace: '~/NullAITech/emberfall-vr',
+        prompt: 'Compile Unity Meta Quest OpenXR haptics and GLSL shaders with 60fps benchmarks',
+      },
+      qa: {
+        runtime: 'hermes',
+        workspace: '',
+        prompt: 'How do I sort a Python dictionary by value without mutating the original?',
+      },
+    };
+
+    $$('[data-route-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = ROUTE_PRESETS[btn.dataset.routePreset];
+        if (!p) return;
+        if ($('#rt-runtime')) $('#rt-runtime').value = p.runtime;
+        if ($('#rt-workspace')) $('#rt-workspace').value = p.workspace;
+        if ($('#rt-prompt')) $('#rt-prompt').value = p.prompt;
+        $('#route-test-form')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      });
+    });
+
     $('#route-test-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const rt = $('#rt-runtime')?.value || 'agy';
@@ -3302,33 +4008,48 @@
         res = offlineRoutePrompt(prompt, ws, rt, state.overview?.bots || []);
       } else {
         res = await api('/api/route', { method: 'POST', body: { prompt, workspace_path: ws, runtime: rt, turn_count: 3, mutation_count: 2 } });
+        if (res?.offline) {
+          res = offlineRoutePrompt(prompt, ws, rt, state.overview?.bots || []);
+        }
       }
       const out = $('#route-test-result');
       if (!out) return;
       out.classList.remove('is-hidden');
       if (!res || !res.ok) {
+        state.lastRouteContext = '';
         out.innerHTML = `<div class="kpi-sub" style="color:var(--danger);">Route check failed: ${esc(res?.error || 'unknown')}</div>`;
         return;
       }
       const act = String(res.action || 'NO_BOT_NEEDED');
       const badgeMap = { USE_EXISTING_BOT: 'ROUTE_EXISTING', EVOLVE_EXISTING_BOT: 'EVOLVE_BOT', FORGE_NEW_BOT: 'FORGE_BOT', NO_BOT_NEEDED: 'HOLD_OBSERVE' };
+      state.lastRouteContext = String(res.injectable_context || '');
       out.innerHTML = `
         <div class="session-top">
           <div>
             <span class="decision-badge decision-badge--${safeToken(badgeMap[act] || 'HOLD_OBSERVE')}">${esc(act)}</span>
             <strong style="margin-left:8px;">Confidence ${Math.round(Number(res.confidence || 0) * 100)}%</strong>
           </div>
-          ${res.matched_bot ? `<button type="button" class="btn-ghost btn-sm" data-inspect-bot="${esc(res.matched_bot.id)}">Inspect ${esc(res.matched_bot.name)} →</button>` : ''}
+          <div class="ledger-tools">
+            ${state.lastRouteContext ? '<button type="button" class="btn-ghost btn-sm" id="btn-copy-route-context">📋 Copy Injectable Context</button>' : ''}
+            ${res.matched_bot ? `<button type="button" class="btn-ghost btn-sm" data-inspect-bot="${esc(res.matched_bot.id)}">Inspect ${esc(res.matched_bot.name)} →</button>` : ''}
+          </div>
         </div>
         <div class="kpi-sub">${esc(res.reason || '')}</div>
-        ${res.injectable_context ? `<pre class="route-context-pre">${esc(res.injectable_context)}</pre>` : ''}
+        ${state.lastRouteContext ? `<pre class="route-context-pre">${esc(state.lastRouteContext)}</pre>` : ''}
       `;
       if (!state.offlineMode && res.matched_bot) {
         await refreshAll(false);
       }
     });
 
-    $('#route-test-result')?.addEventListener('click', (e) => {
+    $('#route-test-result')?.addEventListener('click', async (e) => {
+      if (e.target.closest('#btn-copy-route-context')) {
+        if (state.lastRouteContext) {
+          const ok = await copyTextSafe(state.lastRouteContext);
+          toast(ok ? 'Copied injectable bot context to clipboard' : 'Clipboard unavailable — select context block manually');
+        }
+        return;
+      }
       const btn = e.target.closest('[data-inspect-bot]');
       if (btn) loadBotDossier(btn.dataset.inspectBot, { edit: false });
     });

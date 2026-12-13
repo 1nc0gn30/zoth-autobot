@@ -11,7 +11,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot">
   <meta property="og:image" content="https://zoth.nullai.tech/og-autobot.png">
-  <meta property="og:image:alt" content="Zoth AutoBot v4.0.0 Context-Window Equilibrium Governor, Auto-Router &amp; Bot Fleet Studio">
+  <meta property="og:image:alt" content="Zoth AutoBot v4.1.0 Context-Window Equilibrium Governor, Auto-Router &amp; Bot Fleet Studio">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@1nc0gn30">
   <meta name="twitter:creator" content="@1nc0gn30">
@@ -48,7 +48,7 @@
         "image": "https://zoth.nullai.tech/og-autobot.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
-        "softwareVersion": "4.0.0",
+        "softwareVersion": "4.1.0",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -102,7 +102,7 @@
           <div class="brand-lockup">
             <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
             <div>
-              <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v4.0.0</span></h1>
+              <h1 class="brand-title">ZOTH AUTOBOT <span class="ver-badge">v4.1.0</span></h1>
               <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
             </div>
           </div>
@@ -401,6 +401,8 @@
             </div>
             <div class="ledger-tools">
               <span class="live-pill" id="bot-os-bridge-pill">Checking :8190…</span>
+              <button type="button" class="btn-ghost btn-sm" id="btn-import-bot">↑ Import Bot (.json)</button>
+              <input type="file" id="import-bot-file" accept=".json,application/json" class="sr-only-input" tabindex="-1" aria-hidden="true">
               <button type="button" class="btn-primary btn-sm" id="btn-open-builder">+ Build Bot</button>
             </div>
           </div>
@@ -422,19 +424,33 @@
 
           <!-- SUB-VIEW 1: ACTIVE BOTS + DOSSIER INSPECTOR -->
           <div class="studio-pane" id="studio-panel-active">
-            <div class="radar-toolbar" style="margin-top:12px;">
-              <input type="search" id="bot-search" class="input-field radar-search-input" placeholder="Search bots by name, repo path, archetype, or keyword…" aria-label="Search active bots">
-              <select id="bot-engine-filter" class="input-field radar-sort-select" aria-label="Filter bots by engine">
+            <div class="bot-studio-toolbar">
+              <input type="search" id="bot-search" class="input-field bot-search-input" placeholder="Search bots by name, repo path, archetype, or keyword…" aria-label="Search active bots">
+              <select id="bot-engine-filter" class="input-field bot-filter-select" aria-label="Filter bots by engine">
                 <option value="all">Engine: All</option>
                 <option value="agy">AGY</option>
                 <option value="hermes">Hermes</option>
                 <option value="muse">Meta Muse</option>
               </select>
+              <select id="bot-archetype-filter" class="input-field bot-filter-select" aria-label="Filter bots by archetype">
+                <option value="all">Archetype: All</option>
+              </select>
+              <select id="bot-sort" class="input-field bot-filter-select" aria-label="Sort active bots">
+                <option value="active">Sort: Most Routed / Active</option>
+                <option value="updated">Sort: Recently Updated</option>
+                <option value="memories">Sort: Most Memories</option>
+                <option value="name">Sort: Name A → Z</option>
+              </select>
+              <div class="view-seg" role="group" aria-label="Bot list view mode">
+                <button type="button" class="view-seg-btn is-active" data-bot-view="cards" aria-pressed="true">Cards</button>
+                <button type="button" class="view-seg-btn" data-bot-view="table" aria-pressed="false">Compact Table</button>
+              </div>
             </div>
 
             <div id="bot-dossier-panel" class="bot-dossier is-hidden" aria-live="polite"></div>
 
             <div class="fleet-grid" id="fleet-grid"></div>
+            <div class="fleet-pagination-bar is-hidden" id="fleet-pagination" aria-live="polite"></div>
           </div>
 
           <!-- SUB-VIEW 2: ACTIVITY FEED -->
@@ -455,7 +471,10 @@
 
           <!-- SUB-VIEW 3: DELETED / TRASH WITH RESTORE -->
           <div class="studio-pane is-hidden" id="studio-panel-trash">
-            <div class="kpi-sub" style="margin:10px 0;">Soft-deleted bots stay in Trash with their full prompt, workspace path, and memories until you restore or permanently purge them.</div>
+            <div class="trash-toolbar">
+              <div class="kpi-sub">Soft-deleted bots stay in Trash with their full prompt, workspace path, and memories until you restore or permanently purge them.</div>
+              <button type="button" class="btn-danger btn-sm" id="btn-empty-trash" disabled>🗑 Empty Trash</button>
+            </div>
             <div class="fleet-grid" id="deleted-bots-grid">
               <div class="empty-box">Trash is empty — zero deleted bots.</div>
             </div>
@@ -565,7 +584,14 @@
           <div class="integration-grid" id="integration-grid"></div>
 
           <form class="route-test-box" id="route-test-form" aria-label="Test Auto-Detect Bot Router">
-            <div class="eyebrow" style="margin-bottom:6px;">LIVE AUTO-ROUTE PROBE · POST /API/ROUTE (WHEN TO USE VS MAKE A BOT)</div>
+            <div class="route-test-head">
+              <div class="eyebrow" style="margin-bottom:0;">LIVE AUTO-ROUTE PROBE · POST /API/ROUTE (WHEN TO USE VS MAKE A BOT)</div>
+              <div class="route-preset-chips" role="group" aria-label="Auto-Route quick test presets">
+                <button type="button" class="filter-pill route-preset-chip" data-route-preset="autobot">Test: zoth-autobot</button>
+                <button type="button" class="filter-pill route-preset-chip" data-route-preset="vr">Test: VR Repo</button>
+                <button type="button" class="filter-pill route-preset-chip" data-route-preset="qa">Test: General Q&amp;A</button>
+              </div>
+            </div>
             <div class="route-test-row">
               <select id="rt-runtime" class="input-field" style="flex:0 0 130px;" aria-label="Target runtime">
                 <option value="agy">AGY</option>

@@ -1,16 +1,18 @@
-# Zoth AutoBot (`zoth-autobot` · v4.0.0)
+# Zoth AutoBot (`zoth-autobot` · v4.1.0)
 
 [![Zoth AutoBot CI](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml/badge.svg)](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-v4.0.0-D4AF37)
+![Version](https://img.shields.io/badge/version-v4.1.0-D4AF37)
 ![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399)
 ![MCP](https://img.shields.io/badge/MCP-18%20stdio%20tools-60A5FA)
 ![License](https://img.shields.io/badge/license-MIT-A78BFA)
 
 ![Zoth AutoBot Control Surface Preview](public/og-autobot.png)
 
-Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot Fleet Studio** for **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** — deciding **when** to use, evolve, forge, or withhold a dedicated project bot, wiring native MCP + skill auto-detection into all 3 runtimes, harvesting full conversation history, and inspecting every bot's git commits, touched files, media artifacts, activity timeline, Trash/Restore, and Custom Bot Builder.
+Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot Fleet Studio** for **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** — deciding **when** to use, evolve, forge, or withhold a dedicated project bot, wiring native MCP + skill auto-detection into all 3 runtimes, harvesting full conversation history, and managing every bot's git commits, touched files, media artifacts, activity timeline, Workspace Auto-Harvest, portable Bot Export/Import/Clone, Compact Table & Pagination, Trash/Restore/Empty Trash, and Custom Bot Builder.
 
-**Zero over-botting. Zero under-botting. Zero third-party Python or JS runtime dependencies. `<5ms` warm scans across all 3 runtimes + multi-profile Hermes DBs. `0.37ms` live incremental tail updates. 100% Free & Open-Access.**
+**Documentation:** [Architecture Reference (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Multi-Runtime Integration Guide (`docs/INTEGRATION_GUIDE.md`)](docs/INTEGRATION_GUIDE.md) · [Changelog (`CHANGELOG.md`)](CHANGELOG.md) · [Engineering Roadmap (`ROADMAP.md`)](ROADMAP.md) · [Security Policy (`SECURITY.md`)](SECURITY.md)
+
+**Zero over-botting. Zero under-botting. Zero third-party Python or JS runtime dependencies. `<8ms` warm scans across all 3 runtimes + multi-profile Hermes DBs. `0.37ms` live incremental tail updates. 100% Free & Open-Access.**
 
 ### Quickstart (Zero Dependencies)
 
@@ -38,12 +40,12 @@ python3 mcp_server.py
 ---
 
 - **Standalone Workstation:** `http://127.0.0.1:8192` (plus full client-side Browser Preview engine for static Netlify deployments)
-- **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool`)
+- **Zoth Studio v2 Route:** `http://127.0.0.1:3000/tools/zoth-autobot` (`?embed=1&theme=dark|light` + `ZothAutoBotGodModeTool` with live 3-runtime Integration Readiness badges & inline Auto-Route Probe)
 - **Systemd User Unit:** `~/.config/systemd/user/zoth-autobot.service` (`TimeoutStopSec=10`, `MemoryMax=256M`, `TasksMax=64`, `~40 MB` RSS)
-- **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, and `watch` live monitor
+- **Global CLI:** `zoth-autobot` (`~/.local/bin/zoth-autobot`, `/usr/local/bin/zoth-autobot`, and ZothOS chroot) with JSON default, `--table` terminal UI, `--local` offline mode, `bot-export`/`bot-import`/`bot-clone`, and `watch` live monitor
 - **MCP Stdio Server:** `mcp_server.py` (JSON-RPC 2.0, **18 tools** + `ping` + strict notification compliance)
-- **Multi-Runtime Integration & Auto-Router:** `runtime_integrator.py` + `POST /api/route` / `autobot_route_bot` wire MCP + skills/rules directly into **AGY**, **Hermes (main + all profiles)**, and **Meta Muse Code** so agents automatically detect `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED`
-- **Bot Fleet Studio & Full-History Backfill:** Tab 03 (`/?tab=fleet`) exposes Bot Work Dossiers (recent git commits, touched files, inline workspace media gallery with SVG CSP sandbox), filterable Bot Activity Feed (`MADE/UPDATED/EVOLVED/ROUTED/DELETED/RESTORED/MERGED`), Trash with 1-click Restore, interactive Custom Bot Builder with repo auto-harvest, and full-history multi-runtime corpus backfill (`backfill.py`)
+- **Multi-Runtime Integration & Auto-Router:** `runtime_integrator.py` + `POST /api/route` / `autobot_route_bot` wire MCP + skills/rules directly into **AGY**, **Hermes (main + all profiles)**, and **Meta Muse Code** so agents automatically detect `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED` — see [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md)
+- **Bot Fleet Studio & Full-History Backfill (`v4.1.0`):** Tab 03 (`/?tab=fleet`) exposes Compact Table & Pagination for large synced fleets, Bot Work Dossiers (recent git commits, touched files, inline workspace media gallery with SVG CSP sandbox), filterable Bot Activity Feed (`MADE/UPDATED/EVOLVED/ROUTED/DELETED/RESTORED/MERGED`), Trash with 1-click Restore & Empty Trash, portable Bot Export/Import/Clone, interactive Custom Bot Builder with Workspace Auto-Harvest, and full-history multi-runtime corpus backfill (`backfill.py`)
 - **Context Handoff Briefs:** 1-click secret-redacted, prompt-injection-sanitized Markdown/JSON handoff briefs (`GET /api/handoff-brief/<id>`, `zoth-autobot brief`, `autobot_handoff_brief`, Tab 01 `📋 Brief` + offline fallback)
 - **Observability & Federation:** Zero-dependency Prometheus/OpenMetrics (`GET /metrics`), SSE transition alerts (`GET /api/alerts` + `event: alert`), TOCTOU-free pinned-IP loopback/LAN/Tailscale signed alert webhooks (`notify.py`, HMAC-SHA256 + optional `notify-send`), multi-host Tailscale/LAN peer fleet aggregation (`peers.py`, `GET /api/peers`, up to 8 nodes), and portable state backup/restore (`zoth-autobot backup` / `restore`)
 - **Live Bridges:** Non-destructive sync with **Zoth Bot OS** (`http://127.0.0.1:8190/api/bots`) and TTL-cached continuity recall from **Chronicle Vault** (`http://127.0.0.1:8161/api/continuity/recall`)
@@ -110,11 +112,12 @@ python3 mcp_server.py
 | `GET /api/bots/<id>/media?file=...` | Workspace-confined media preview endpoint (rejects traversal/symlinks; serves SVG with `Content-Security-Policy: sandbox`) |
 | `GET /api/bots/deleted` | Soft-deleted bots currently in Trash with 1-click restore metadata |
 | `GET /api/bots/activity?action=...&bot_id=...` | Filterable global bot lifecycle & auto-routing activity feed (`MADE`, `UPDATED`, `EVOLVED`, `ROUTED`, `DELETED`, `RESTORED`, `MERGED`) |
-| `POST /api/bots/create` | Create a custom specialist bot from the Bot Builder & sync to Zoth Bot OS (`:8190`) |
+| `POST /api/bots/create` | Create a custom specialist bot from the Bot Builder (with Workspace Auto-Harvest) & sync to Zoth Bot OS (`:8190`) |
 | `POST /api/bots/<id>/update` | Edit an existing bot's identity, prompt, memories, guardrails, engine, or commands & sync to `:8190` |
-| `POST /api/bots/<id>/delete` | Soft-delete a bot to Trash (or permanently purge with `hard_delete: true`) |
+| `POST /api/bots/<id>/delete` | Soft-delete a bot to Trash (or permanently purge with `hard_delete: true`); supports Empty Trash bulk cleanup |
 | `POST /api/bots/<id>/restore` | Restore a soft-deleted bot from Trash and re-sync to Zoth Bot OS |
-| `GET /api/workspaces` | List valid confined local project repositories for the Custom Bot Builder |
+| `Bot Export / Import / Clone` | Portable per-bot JSON export, validated import, and 1-click bot cloning (`zoth-autobot bot-export` / `bot-import` / `bot-clone` + Tab 03 controls) |
+| `GET /api/workspaces` | List valid confined local project repositories and run Workspace Auto-Harvest for the Custom Bot Builder |
 | `GET /api/integrations` / `POST /api/integrations/install` | Check or non-destructively wire native AutoBot MCP + skills/rules across AGY, Hermes (+ profiles) & Meta Muse Code |
 | `POST /api/route` | Auto-detect `USE_EXISTING_BOT`, `EVOLVE_EXISTING_BOT`, `FORGE_NEW_BOT`, or `NO_BOT_NEEDED` with injectable bot context |
 | `POST /api/backfill` | Cluster historical AGY + multi-profile Hermes + Meta Muse Code sessions by project (dry-run preview or `--apply` batch forge/evolve) |
@@ -146,6 +149,9 @@ zoth-autobot backfill --days 180 --require-workspace --apply --table
 zoth-autobot route "Fix WebSocket reconnect in server.py" --cwd ~/NullAITech/zoth-autobot --runtime agy --table
 zoth-autobot bot-detail zoth-autobot
 zoth-autobot bot-activity --table
+zoth-autobot bot-export zoth-autobot --out zoth-autobot.bot.json
+zoth-autobot bot-import zoth-autobot.bot.json
+zoth-autobot bot-clone zoth-autobot --name "Zoth AutoBot Staging"
 zoth-autobot bot-delete <bot_id> && zoth-autobot bot-restore <bot_id>
 
 # Global CLI (JSON default; pass --table for aligned terminal output or --local for offline execution)

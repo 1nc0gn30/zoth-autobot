@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.0.0 — Full-History AGY, Multi-Profile Hermes & Meta Muse Code Corpus Backfill Engine.
+Zoth AutoBot v4.1.0 — Full-History AGY, Multi-Profile Hermes & Meta Muse Code Corpus Backfill Engine.
 
 Scans historical conversations across all 3 AI runtimes, clusters sessions by canonical project
 family, aggregates multi-session telemetry (turns, writes, commands, pitfalls, files), runs each
@@ -177,8 +177,9 @@ def _aggregate_cluster_snapshot(
             for k, v in s.stack_signals.items():
                 if isinstance(v, (int, float)):
                     stack_totals[str(k)] = round(stack_totals.get(str(k), 0.0) + float(v), 3)
-        if s.domain and s.domain.lower() not in {"ts.net", "localhost", "127.0.0.1"}:
-            domains[s.domain.lower()] += 1
+        dom_clean = str(s.domain or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/").split("/", 1)[0]
+        if dom_clean and dom_clean not in governor._ROUTE_UMBRELLA_DOMAINS:
+            domains[dom_clean] += 1
 
     fam_members = _merge_unique(
         [[canonical_slug], *[list(s.family_members or []) for s in ordered]],
@@ -346,7 +347,7 @@ def run_corpus_backfill(
             session_memory={"dwell_ticks": max(pol.min_dwell_ticks, len(members)), "decision": "INCUBATING"},
             recurrence_count=len(members),
             cross_agent_runtimes=runtimes if len(runtimes) >= 2 else None,
-            snoozed_entities={},
+            snoozed_entities=state.get("snoozed_entities") or {},
             recent_spawn_timestamps=[],
         )
 
@@ -452,6 +453,8 @@ def run_corpus_backfill(
                     applied_summary["evolved"].append(entry)
                 else:
                     applied_summary["forged"].append(entry)
+                if isinstance(res.get("bot"), dict):
+                    existing_bots.append(res["bot"])
                 cand["applied"] = True
                 cand["applied_action"] = act
                 cand["synced_to_bot_os"] = bool(res.get("synced_to_bot_os"))

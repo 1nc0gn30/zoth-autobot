@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.0.0 — Native Multi-Runtime Integrator for Antigravity (AGY), Hermes Agent & Meta Muse Code.
+Zoth AutoBot v4.1.0 — Native Multi-Runtime Integrator for Antigravity (AGY), Hermes Agent & Meta Muse Code.
 
 Non-destructively wires Zoth AutoBot's 18-tool stdio MCP server and standing auto-detection rules/skills
 directly into all three local agent runtimes so every runtime automatically detects:
@@ -11,16 +11,21 @@ directly into all three local agent runtimes so every runtime automatically dete
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import shutil
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 MCP_SERVER_KEY = "zoth-autobot"
 AUTOBOT_URL = "http://127.0.0.1:8192"
+_STATUS_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_STATUS_CACHE_TTL_SEC = 30.0
 
 _STANDING_RULE_MD = """# Zoth AutoBot — Autonomous Bot Auto-Detection & Routing Protocol
 
@@ -93,11 +98,32 @@ def _backup_file_once(path: Path) -> str:
         return ""
 
 
-def _write_text_atomic(path: Path, content: str) -> None:
+def _write_text_atomic(path: Path, content: str, *, default_mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f"{path.suffix}.tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    orig_mode = default_mode
+    try:
+        if path.exists():
+            orig_mode = path.stat().st_mode & 0o777
+    except OSError:
+        orig_mode = default_mode
+    tmp = path.with_suffix(f"{path.suffix}.tmp.{os.getpid()}.{threading.get_ident()}")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, orig_mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp, orig_mode)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _merge_json_mcp(path: Path, *, binary_path: str, dry_run: bool) -> dict[str, Any]:
@@ -137,7 +163,19 @@ def _merge_json_mcp(path: Path, *, binary_path: str, dry_run: bool) -> dict[str,
 
 
 def _yaml_has_autobot_mcp(text: str) -> bool:
-    return bool(re.search(r"(?m)^\s{2}zoth-autobot:\s*$", text)) and "mcp" in text
+    try:
+        import yaml  # type: ignore
+        parsed = yaml.safe_load(text)
+        if isinstance(parsed, dict):
+            ms = parsed.get("mcp_servers")
+            return isinstance(ms, dict) and isinstance(ms.get(MCP_SERVER_KEY), dict)
+    except ImportError:
+        pass
+    except Exception:
+        return False
+    # Fallback regex check scoped under mcp_servers:
+    m = re.search(r"(?m)^mcp_servers:\s*(?:#.*)?\n((?:[ \t]+.*\n?)*)", text)
+    return bool(m and re.search(r"(?m)^[ \t]+zoth-autobot:\s*(?:#.*)?$", m.group(1)))
 
 
 def _merge_hermes_yaml_mcp(path: Path, *, binary_path: str, dry_run: bool) -> dict[str, Any]:
@@ -148,34 +186,67 @@ def _merge_hermes_yaml_mcp(path: Path, *, binary_path: str, dry_run: bool) -> di
     if _yaml_has_autobot_mcp(raw):
         return {"path": str(path), "ok": True, "changed": False, "status": "already_configured"}
 
-    cmd, args = _mcp_command_args(binary_path)
-    args_yaml = "\n".join(f"      - {a}" for a in args)
-    block = f"  {MCP_SERVER_KEY}:\n    command: {cmd}\n    args:\n{args_yaml}\n"
+    prior_keys: set[str] = set()
+    yaml_mod: Any = None
+    try:
+        import yaml as _yaml  # type: ignore
+        yaml_mod = _yaml
+        parsed_before = yaml_mod.safe_load(raw)
+        if isinstance(parsed_before, dict) and isinstance(parsed_before.get("mcp_servers"), dict):
+            prior_keys = set(parsed_before["mcp_servers"].keys())
+    except ImportError:
+        yaml_mod = None
+    except Exception as exc:
+        return {"path": str(path), "ok": False, "error": f"yaml_parse_error: {exc}"}
 
-    if re.search(r"(?m)^mcp_servers:\s*\{\s*\}\s*$", raw):
-        updated = re.sub(r"(?m)^mcp_servers:\s*\{\s*\}\s*$", f"mcp_servers:\n{block.rstrip()}", raw, count=1)
-    elif re.search(r"(?m)^mcp_servers:\s*$", raw):
-        updated = re.sub(r"(?m)^mcp_servers:\s*$", f"mcp_servers:\n{block.rstrip()}", raw, count=1)
+    cmd, args = _mcp_command_args(binary_path)
+    cmd_q = json.dumps(cmd)
+
+    def _build_block(indent: str) -> str:
+        sub = indent + "  "
+        arr = "\n".join(f"{sub}  - {json.dumps(a)}" for a in args)
+        return f"{indent}{MCP_SERVER_KEY}:\n{sub}command: {cmd_q}\n{sub}args:\n{arr}\n"
+
+    # Match any top-level mcp_servers: declaration (empty {}, null/~, comment, inline flow map, or block map)
+    m_empty = re.search(r"(?m)^mcp_servers:\s*(?:\{\s*\}|null|~)?\s*(?:#[^\n]*)?$", raw)
+    m_inline = re.search(r"(?m)^mcp_servers:\s*\{[^\n]+\}\s*(?:#[^\n]*)?$", raw)
+
+    if m_inline is not None and m_empty is None and yaml_mod is not None:
+        # Expand inline flow map cleanly so prior servers are preserved
+        parsed_cur = yaml_mod.safe_load(raw)
+        cur_ms = dict((parsed_cur.get("mcp_servers") or {}) if isinstance(parsed_cur, dict) else {})
+        cur_ms[MCP_SERVER_KEY] = {"command": cmd, "args": args}
+        dumped_ms = yaml_mod.safe_dump({"mcp_servers": cur_ms}, sort_keys=False).rstrip("\n")
+        updated = re.sub(r"(?m)^mcp_servers:\s*\{[^\n]+\}\s*(?:#[^\n]*)?$", lambda _m: dumped_ms, raw, count=1)
+    elif m_empty is not None:
+        # Detect existing child indentation under mcp_servers: (e.g. 2 vs 4 spaces)
+        after = raw[m_empty.end():]
+        m_child = re.search(r"^\n([ ]+)\S", after)
+        indent = m_child.group(1) if m_child else "  "
+        block = _build_block(indent).rstrip("\n")
+        updated = raw[: m_empty.start()] + f"mcp_servers:\n{block}" + raw[m_empty.end():]
     else:
+        block = _build_block("  ")
         sep = "" if raw.endswith("\n") else "\n"
         updated = f"{raw}{sep}\nmcp_servers:\n{block}"
 
-    # Validate YAML syntax when PyYAML is available in the environment
-    try:
-        import yaml  # type: ignore
-        parsed = yaml.safe_load(updated)
-        if not isinstance(parsed, dict) or MCP_SERVER_KEY not in (parsed.get("mcp_servers") or {}):
-            return {"path": str(path), "ok": False, "error": "yaml_validation_failed"}
-    except ImportError:
-        pass
-    except Exception as exc:
-        return {"path": str(path), "ok": False, "error": f"yaml_parse_error: {exc}"}
+    # Validate YAML syntax and ensure ALL pre-existing mcp_servers keys survived
+    if yaml_mod is not None:
+        try:
+            parsed = yaml_mod.safe_load(updated)
+            ms_after = parsed.get("mcp_servers") if isinstance(parsed, dict) else None
+            if not isinstance(ms_after, dict) or MCP_SERVER_KEY not in ms_after:
+                return {"path": str(path), "ok": False, "error": "yaml_validation_failed"}
+            if not prior_keys.issubset(set(ms_after.keys())):
+                return {"path": str(path), "ok": False, "error": "yaml_prior_keys_lost"}
+        except Exception as exc:
+            return {"path": str(path), "ok": False, "error": f"yaml_parse_error: {exc}"}
 
     if dry_run:
         return {"path": str(path), "ok": True, "changed": True, "status": "would_update"}
 
     bak = _backup_file_once(path)
-    _write_text_atomic(path, updated)
+    _write_text_atomic(path, updated, default_mode=0o600)
     return {"path": str(path), "ok": True, "changed": True, "status": "updated", "backup": bak}
 
 
@@ -188,18 +259,31 @@ def _ensure_markdown_file(path: Path, content: str, *, dry_run: bool) -> dict[st
             pass
     if dry_run:
         return {"path": str(path), "ok": True, "changed": True, "status": "would_write"}
-    _write_text_atomic(path, content)
+    _write_text_atomic(path, content, default_mode=0o644)
     return {"path": str(path), "ok": True, "changed": True, "status": "written"}
+
+
+def invalidate_integration_cache() -> None:
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE.clear()
 
 
 def get_integration_status(
     *,
     home_dir: Path | None = None,
     binary_path: str | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Inspect live MCP & auto-detection rule/skill integration status across AGY, Hermes & Meta Muse Code."""
     home = (home_dir or Path.home()).expanduser()
     bin_path = binary_path or resolve_autobot_binary()
+    cache_key = (str(home), bin_path)
+    now_m = time.monotonic()
+    if not force:
+        with _STATUS_CACHE_LOCK:
+            hit = _STATUS_CACHE.get(cache_key)
+            if hit is not None and (now_m - hit[0]) < _STATUS_CACHE_TTL_SEC:
+                return copy.deepcopy(hit[1])
 
     # 1. Antigravity (AGY)
     agy_mcp_path = home / ".gemini" / "config" / "mcp_config.json"
@@ -293,7 +377,7 @@ def get_integration_status(
             },
         },
     }
-    return {
+    result = {
         "ok": True,
         "binary_path": bin_path,
         "daemon_url": AUTOBOT_URL,
@@ -302,6 +386,11 @@ def get_integration_status(
         "total_runtimes": len(runtimes),
         "runtimes": runtimes,
     }
+    with _STATUS_CACHE_LOCK:
+        if len(_STATUS_CACHE) > 16:
+            _STATUS_CACHE.clear()
+        _STATUS_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    return result
 
 
 def install_runtime_integrations(
@@ -357,7 +446,8 @@ def install_runtime_integrations(
         ]
         results["muse"] = {"ok": all(s.get("ok") for s in m_steps), "steps": m_steps}
 
-    status_after = get_integration_status(home_dir=home, binary_path=bin_path)
+    invalidate_integration_cache()
+    status_after = get_integration_status(home_dir=home, binary_path=bin_path, force=True)
     return {
         "ok": all(v.get("ok") for v in results.values()),
         "dry_run": bool(dry_run),

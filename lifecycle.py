@@ -11,11 +11,17 @@ Prevents long-term bot sprawl by:
 
 from __future__ import annotations
 
+import copy
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 from synthesizer import strict_slugify
+
+_HYGIENE_CACHE_LOCK = threading.Lock()
+_HYGIENE_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_HYGIENE_CACHE_TTL_SEC = 10.0
 
 _GENERIC_IDENTITY_TOKENS = frozenset({
     "bot", "api", "app", "web", "os", "pro", "studio", "v2", "v3",
@@ -145,6 +151,62 @@ def _bot_memory_count(bot: dict[str, Any]) -> int:
     return len(_as_list(bot.get("pinned_memories")))
 
 
+def _precompute_bot_features(b: dict[str, Any]) -> tuple[str, str, str, frozenset[str], int, int]:
+    bid = strict_slugify(str(b.get("id") or b.get("name") or ""))
+    path = str(b.get("project_path") or "").strip().rstrip("/").lower()
+    dom = str(b.get("domain") or "").strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+    toks = set(_token_set(bid)) | set(_token_set(str(b.get("name") or "")))
+    for kw in _as_list(b.get("keywords")):
+        toks |= _token_set(str(kw))
+    mem = _bot_memory_count(b)
+    src_rank = 1 if b.get("source") == "zoth-bot-os" else 0
+    return bid, path, dom, frozenset(toks), mem, src_rank
+
+
+def _fast_pair_similarity(
+    fa: tuple[str, str, str, frozenset[str], int, int],
+    fb: tuple[str, str, str, frozenset[str], int, int],
+) -> tuple[float, list[str]]:
+    id_a, path_a, dom_a, tok_a, _, _ = fa
+    id_b, path_b, dom_b, tok_b, _, _ = fb
+    if id_a and id_b and id_a == id_b:
+        return 1.0, ["Identical bot slug"]
+    reasons: list[str] = []
+    score = 0.0
+    distinct_workspaces = bool(
+        path_a
+        and path_b
+        and path_a != path_b
+        and not path_a.startswith(path_b + "/")
+        and not path_b.startswith(path_a + "/")
+    )
+    if path_a and path_b:
+        if path_a == path_b:
+            score = max(score, 0.94)
+            reasons.append("Identical workspace path")
+        elif path_a.startswith(path_b + "/") or path_b.startswith(path_a + "/"):
+            score = max(score, 0.72)
+            reasons.append("Nested monorepo workspace path")
+    if dom_a and dom_b and dom_a == dom_b and dom_a not in _UMBRELLA_DOMAINS and not distinct_workspaces:
+        score = max(score, 0.95)
+        reasons.append(f"Shared domain ({dom_a})")
+    if tok_a and tok_b:
+        inter = tok_a & tok_b
+        if inter:
+            union_len = len(tok_a) + len(tok_b) - len(inter)
+            jacc = len(inter) / max(1, union_len)
+            min_len = min(len(tok_a), len(tok_b))
+            if len(inter) >= 2 or (len(inter) == 1 and min_len == 1):
+                tok_sim = max(jacc, (len(inter) / max(1, min_len)) * 0.78)
+            else:
+                tok_sim = jacc
+            if tok_sim > score:
+                score = tok_sim
+            if tok_sim >= 0.45:
+                reasons.append(f"Shared identity tokens: {', '.join(sorted(inter)[:4])}")
+    return round(min(1.0, score), 3), reasons
+
+
 def audit_fleet_hygiene(
     bots: list[dict[str, Any]],
     *,
@@ -156,24 +218,45 @@ def audit_fleet_hygiene(
     now_ts = now if now is not None else time.time()
     clean_bots = [b for b in (bots or []) if isinstance(b, dict)]
 
+    feats = [_precompute_bot_features(b) for b in clean_bots]
+    cache_key: tuple[Any, ...] | None = None
+    if now is None:
+        cache_key = (
+            round(float(dormant_days), 2),
+            round(float(duplicate_threshold), 3),
+            tuple(
+                (f[0], f[1], f[2], f[4], f[5], str(b.get("updated_at") or b.get("last_used_at") or ""))
+                for f, b in zip(feats, clean_bots)
+            ),
+        )
+        now_m = time.monotonic()
+        with _HYGIENE_CACHE_LOCK:
+            hit = _HYGIENE_CACHE.get(cache_key)
+            if hit is not None and (now_m - hit[0]) < _HYGIENE_CACHE_TTL_SEC:
+                return copy.deepcopy(hit[1])
+
     duplicate_pairs: list[dict[str, Any]] = []
-    for i in range(len(clean_bots)):
-        for j in range(i + 1, len(clean_bots)):
-            a, b = clean_bots[i], clean_bots[j]
-            id_a = strict_slugify(str(a.get("id") or a.get("name") or ""))
-            id_b = strict_slugify(str(b.get("id") or b.get("name") or ""))
-            if not id_a or not id_b or id_a == id_b:
+    n_bots = len(clean_bots)
+    for i in range(n_bots):
+        fa = feats[i]
+        if not fa[0]:
+            continue
+        for j in range(i + 1, n_bots):
+            fb = feats[j]
+            if not fb[0] or fa[0] == fb[0]:
                 continue
-            sim, reasons = pairwise_bot_similarity(a, b)
+            sim, reasons = _fast_pair_similarity(fa, fb)
             if sim >= duplicate_threshold:
-                # Recommend keeping the bot with more memories or synced to Bot OS
-                a_rank = (_bot_memory_count(a), 1 if a.get("source") == "zoth-bot-os" else 0)
-                b_rank = (_bot_memory_count(b), 1 if b.get("source") == "zoth-bot-os" else 0)
+                a, b = clean_bots[i], clean_bots[j]
+                a_rank = (fa[4], fa[5])
+                b_rank = (fb[4], fb[5])
                 keep, absorb = (a, b) if a_rank >= b_rank else (b, a)
+                keep_id = fa[0] if keep is a else fb[0]
+                absorb_id = fb[0] if keep is a else fa[0]
                 duplicate_pairs.append({
-                    "keep_id": keep.get("id") or strict_slugify(str(keep.get("name") or "")),
+                    "keep_id": keep.get("id") or keep_id,
                     "keep_name": keep.get("name") or keep.get("id"),
-                    "absorb_id": absorb.get("id") or strict_slugify(str(absorb.get("name") or "")),
+                    "absorb_id": absorb.get("id") or absorb_id,
                     "absorb_name": absorb.get("name") or absorb.get("id"),
                     "similarity": sim,
                     "reasons": reasons,
@@ -181,9 +264,9 @@ def audit_fleet_hygiene(
 
     dormant_bots: list[dict[str, Any]] = []
     low_memory_bots: list[dict[str, Any]] = []
-    for b in clean_bots:
+    for b, f in zip(clean_bots, feats):
         age = _parse_iso_age_days(b.get("last_used_at") or b.get("updated_at") or b.get("created_at"), now_ts)
-        mem_count = _bot_memory_count(b)
+        mem_count = f[4]
         if age is not None and age >= dormant_days and mem_count <= 2:
             dormant_bots.append({
                 "id": b.get("id"),
@@ -206,7 +289,7 @@ def audit_fleet_hygiene(
     health_score = max(10, min(100, 100 - penalty))
     grade = "OPTIMAL" if health_score >= 90 else ("HEALTHY" if health_score >= 75 else ("ATTENTION" if health_score >= 55 else "BLOATED"))
 
-    return {
+    result = {
         "ok": True,
         "fleet_count": len(clean_bots),
         "health_score": health_score,
@@ -218,6 +301,12 @@ def audit_fleet_hygiene(
         "low_memory_count": len(low_memory_bots),
         "low_memory_bots": low_memory_bots[:8],
     }
+    if cache_key is not None:
+        with _HYGIENE_CACHE_LOCK:
+            if len(_HYGIENE_CACHE) > 8:
+                _HYGIENE_CACHE.clear()
+            _HYGIENE_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+    return result
 
 
 def merge_bot_records(primary: dict[str, Any], secondary: dict[str, Any]) -> dict[str, Any]:

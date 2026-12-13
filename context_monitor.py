@@ -1733,8 +1733,10 @@ def scan_hermes_sessions(
     # Only scan profiles automatically when using default HERMES_DB_PATH or an explicit profiles_root
     eff_profiles = profiles_root if profiles_root is not None else (HERMES_PROFILES_ROOT if include_profiles and db_path == HERMES_DB_PATH else None)
     if include_profiles and eff_profiles is not None and eff_profiles.is_dir():
-        per_prof_lim = max(2, min(limit, 4))
-        for prof_name, prof_db in discover_hermes_profile_dbs(eff_profiles, max_age_sec=max_age_sec)[:6]:
+        disc_profiles = discover_hermes_profile_dbs(eff_profiles, max_age_sec=max_age_sec)
+        max_profs = len(disc_profiles) if limit >= 50 else 6
+        per_prof_lim = max(4, min(limit, max(20, limit // max(1, len(disc_profiles))))) if limit >= 50 else max(2, min(limit, 4))
+        for prof_name, prof_db in disc_profiles[:max_profs]:
             if prof_db.resolve() == db_path.resolve():
                 continue
             all_snaps.extend(

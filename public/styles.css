@@ -2321,6 +2321,7 @@ pre {
   border-top: 1px solid var(--border-subtle);
 }
 .bot-dossier {
+  scroll-margin-top: 112px;
   margin: 12px 0 16px;
   padding: 16px;
   border-radius: 14px;
@@ -2631,4 +2632,412 @@ pre {
 @media (max-width: 640px) {
   .bot-builder-grid { grid-template-columns: 1fr; }
   .studio-subtab { min-height: 44px; }
+}
+
+/* v4.1.0 — Scalable Bot Fleet Controls, Compact Table, Dossier Brain, Media Filters & Route Presets */
+.btn-danger:disabled,
+.btn-ghost:disabled,
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bot-studio-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 12px;
+}
+
+.bot-search-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+  min-height: 36px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+}
+
+.bot-filter-select {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 132px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.view-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.view-seg-btn {
+  border: none;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.view-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.view-seg-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.fleet-grid.fleet-grid--table {
+  display: block;
+}
+
+.fleet-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-surface);
+}
+
+.fleet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 680px;
+}
+
+.fleet-table thead th {
+  text-align: left;
+  padding: 9px 12px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: var(--bg-well);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.fleet-table tbody td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+  color: var(--text-primary);
+}
+
+.fleet-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.fleet-table tbody tr:hover {
+  background: var(--bg-elevated);
+}
+
+.fleet-table tbody tr.is-selected {
+  background: var(--accent-dim);
+}
+
+.fleet-table-name {
+  font-family: 'Space Grotesk', sans-serif;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fleet-table-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-table-path {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.fleet-table-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.fleet-table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.fleet-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.fleet-count-label {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bot Dossier Brain Summary & Command Copy Chips */
+.dossier-brain-panel {
+  gap: 0;
+}
+
+.dossier-brain-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  padding: 2px 0;
+}
+
+.dossier-brain-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dossier-brain-caret {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  color: var(--accent);
+  display: inline-block;
+  width: 12px;
+  transition: transform 140ms ease;
+}
+
+.dossier-brain-panel[open] .dossier-brain-caret {
+  transform: rotate(90deg);
+}
+
+.dossier-brain-summary-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dossier-brain-body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dossier-prompt-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 190px;
+  overflow-y: auto;
+}
+
+.dossier-brain-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dossier-brain-block {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dossier-bullet-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.dossier-bullet-list--guard li {
+  color: var(--text-secondary);
+}
+
+.cmd-copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cmd-copy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-well);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.cmd-copy-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.cmd-copy-chip code {
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+.cmd-copy-hint {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.dossier-media-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dossier-media-pills {
+  gap: 5px;
+}
+
+.dossier-media-pills .filter-pill {
+  padding: 3px 8px;
+  font-size: 10.5px;
+}
+
+.trash-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.route-test-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.route-preset-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.route-preset-chip {
+  padding: 4px 9px;
+  font-size: 11px;
+}
+
+.route-preset-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+@media (max-width: 900px) {
+  .dossier-brain-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .view-seg-btn,
+  .cmd-copy-chip,
+  .dossier-media-pills .filter-pill,
+  .route-preset-chip {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .bot-studio-toolbar {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .bot-filter-select,
+  .bot-search-input {
+    width: 100%;
+    min-height: 44px;
+  }
+  .view-seg {
+    width: 100%;
+    justify-content: stretch;
+  }
+  .view-seg-btn {
+    flex: 1 1 50%;
+  }
 }

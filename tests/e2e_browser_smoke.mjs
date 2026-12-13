@@ -181,38 +181,86 @@ async function main() {
     await sleep(400);
     const analyticsCards = await evalVal(`document.querySelectorAll('#analytics-grid .analytics-card').length`);
     assert.equal(analyticsCards, 4, `Expected 4 analytics cards in Tab 03, got ${analyticsCards}`);
+    const studioControlsOk = await evalVal(`Boolean(document.querySelector('#bot-archetype-filter') && document.querySelector('#bot-sort') && document.querySelector('[data-bot-view="cards"]') && document.querySelector('[data-bot-view="table"]') && document.querySelector('#btn-import-bot') && document.querySelector('#fleet-pagination'))`);
+    assert.equal(studioControlsOk, true, 'Missing v4.1.0 scalable Bot Fleet Studio controls');
     const botCards = await evalVal(`document.querySelectorAll('#fleet-grid .fleet-card').length`);
     assert.ok(botCards >= 1, `Expected >= 1 bot card in Tab 03 Bot Fleet Studio, got ${botCards}`);
+    assert.ok(botCards <= 12, `Expected default paginated Cards view <= 12 cards, got ${botCards}`);
+
+    // 4a. Toggle Cards <-> Compact Table view and verify table rows & zero overflow
+    await evalVal(`document.querySelector('[data-bot-view="table"]')?.click()`);
+    await sleep(200);
+    const tableRows = await evalVal(`document.querySelectorAll('#fleet-grid table.fleet-table tbody tr').length`);
+    assert.ok(tableRows >= 1, `Expected >= 1 row in Compact Table view, got ${tableRows}`);
+    const tableOverflow = await evalVal(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.equal(tableOverflow, 0, `Horizontal overflow in Compact Table view: ${tableOverflow}px`);
+    await evalVal(`document.querySelector('[data-bot-view="cards"]')?.click()`);
+    await sleep(200);
+
     const integCards = await evalVal(`document.querySelectorAll('#integration-grid .fleet-card').length`);
     assert.equal(integCards, 3, `Expected 3 runtime integration cards (AGY/Hermes/Muse), got ${integCards}`);
-    // Inspect first bot dossier
+
+    // 4b. Inspect first bot dossier & verify Brain Summary, Header Actions & Media Filters
     await evalVal(`document.querySelector('[data-inspect-bot]')?.click()`);
     await sleep(600);
-    const dossierOpen = await evalVal(`!document.querySelector('#bot-dossier-panel')?.classList.contains('is-hidden')`);
-    assert.equal(dossierOpen, true, 'Bot Work & Media Dossier did not open');
+    const dossierCheck = await evalVal(`({
+      open: !document.querySelector('#bot-dossier-panel')?.classList.contains('is-hidden'),
+      hasCopyCtx: Boolean(document.querySelector('[data-dossier-copy-context]')),
+      hasExportMd: Boolean(document.querySelector('[data-dossier-export-md]')),
+      hasExportJson: Boolean(document.querySelector('[data-dossier-export-json]')),
+      hasClone: Boolean(document.querySelector('[data-dossier-clone]')),
+      hasEdit: Boolean(document.querySelector('#bot-dossier-panel [data-edit-bot]')),
+      hasBrain: Boolean(document.querySelector('#dossier-brain-panel')),
+      mediaPills: document.querySelectorAll('#dossier-media-filter-bar [data-media-filter]').length,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    })`);
+    assert.equal(dossierCheck.open, true, 'Bot Work & Media Dossier did not open');
+    assert.equal(dossierCheck.hasCopyCtx, true, 'Dossier missing Copy Context button');
+    assert.equal(dossierCheck.hasExportMd, true, 'Dossier missing Export .md button');
+    assert.equal(dossierCheck.hasExportJson, true, 'Dossier missing Export .json button');
+    assert.equal(dossierCheck.hasClone, true, 'Dossier missing Clone button');
+    assert.equal(dossierCheck.hasEdit, true, 'Dossier missing Edit Bot button');
+    assert.equal(dossierCheck.hasBrain, true, 'Dossier missing Bot Brain Summary panel');
+    assert.equal(dossierCheck.mediaPills, 6, `Expected 6 media filter pills, got ${dossierCheck.mediaPills}`);
+    assert.equal(dossierCheck.overflow, 0, `Horizontal overflow with Bot Dossier open: ${dossierCheck.overflow}px`);
+    await evalVal(`document.querySelector('[data-dossier-copy-context]')?.click()`);
+    await evalVal(`document.querySelector('#dossier-media-filter-bar [data-media-filter="image"]')?.click()`);
+    await sleep(150);
     await evalVal(`document.querySelector('#btn-close-dossier')?.click()`);
     await sleep(150);
-    // Test Activity Feed, Trash, and Bot Builder sub-tabs
+
+    // Test Activity Feed, Trash (with Empty Trash button), and Bot Builder sub-tabs
     await evalVal(`document.querySelector('[data-studio-view="activity"]')?.click()`);
     await sleep(150);
     assert.equal(await evalVal(`!document.querySelector('#studio-panel-activity')?.classList.contains('is-hidden')`), true, 'Activity Feed sub-tab did not open');
     await evalVal(`document.querySelector('[data-studio-view="trash"]')?.click()`);
     await sleep(150);
-    assert.equal(await evalVal(`!document.querySelector('#studio-panel-trash')?.classList.contains('is-hidden')`), true, 'Trash sub-tab did not open');
+    assert.equal(await evalVal(`!document.querySelector('#studio-panel-trash')?.classList.contains('is-hidden') && Boolean(document.querySelector('#btn-empty-trash'))`), true, 'Trash sub-tab or Empty Trash button missing');
     await evalVal(`document.querySelector('[data-studio-view="builder"]')?.click()`);
     await sleep(150);
-    assert.equal(await evalVal(`Boolean(document.querySelector('#bot-builder-form') && document.querySelector('#bb-name'))`), true, 'Custom Bot Builder form missing');
+    assert.equal(await evalVal(`Boolean(document.querySelector('#bot-builder-form') && document.querySelector('#bb-name') && document.querySelector('#btn-bb-harvest'))`), true, 'Custom Bot Builder form missing');
     await evalVal(`document.querySelector('[data-studio-view="active"]')?.click()`);
     await sleep(150);
-    // Test live Auto-Route form
-    await evalVal(`(() => {
-      const p = document.querySelector('#rt-prompt');
-      if (p) p.value = 'How do I format dates in Python?';
-      document.querySelector('#route-test-form')?.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
-    })()`);
+
+    // 4c. Test Auto-Route Quick Presets & Copy Injectable Context button
+    const routePresetsCount = await evalVal(`document.querySelectorAll('[data-route-preset]').length`);
+    assert.equal(routePresetsCount, 3, `Expected 3 Auto-Route quick presets, got ${routePresetsCount}`);
+    await evalVal(`document.querySelector('[data-route-preset="autobot"]')?.click()`);
+    await sleep(500);
+    const routeAutobot = await evalVal(`({
+      visible: !document.querySelector('#route-test-result')?.classList.contains('is-hidden'),
+      hasPre: Boolean(document.querySelector('#route-test-result .route-context-pre')),
+      hasCopyBtn: Boolean(document.querySelector('#btn-copy-route-context')),
+    })`);
+    assert.equal(routeAutobot.visible, true, 'Auto-Route autobot preset did not render result');
+    if (routeAutobot.hasPre) {
+      assert.equal(routeAutobot.hasCopyBtn, true, 'Missing Copy Injectable Context button when context is present');
+      await evalVal(`document.querySelector('#btn-copy-route-context')?.click()`);
+    }
+    await evalVal(`document.querySelector('[data-route-preset="qa"]')?.click()`);
     await sleep(450);
     const routeVisible = await evalVal(`!document.querySelector('#route-test-result')?.classList.contains('is-hidden')`);
-    assert.equal(routeVisible, true, 'Auto-Route probe result did not render');
+    assert.equal(routeVisible, true, 'Auto-Route Q&A preset result did not render');
     const peerNodes = await evalVal(`document.querySelectorAll('#peer-fleet-grid .fleet-card').length`);
     assert.ok(peerNodes >= 1, `Expected >= 1 peer node card in Tab 03, got ${peerNodes}`);
     const archCards = await evalVal(`document.querySelectorAll('#archetype-grid .fleet-card').length`);
@@ -232,8 +280,18 @@ async function main() {
     const doctorItems = await evalVal(`document.querySelectorAll('#doctor-grid .doctor-item').length`);
     assert.ok(doctorItems >= 3, `Expected >= 3 doctor check cards, got ${doctorItems}`);
 
-    // 6. Mobile viewport (390px) overflow check across Radar tab
+    // 6. Tablet (820px) & Mobile (390px) overflow checks across Fleet Studio & Radar
+    await send('Emulation.setDeviceMetricsOverride', { width: 820, height: 1024, deviceScaleFactor: 1, mobile: false });
+    await evalVal(`document.querySelector('[data-tab="fleet"]')?.click()`);
+    await sleep(300);
+    const tabletOverflow = await evalVal(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.equal(tabletOverflow, 0, `Tablet (820px) horizontal overflow on Tab 03: ${tabletOverflow}px`);
+
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await evalVal(`document.querySelector('[data-bot-view="table"]')?.click()`);
+    await sleep(250);
+    const mobFleetOverflow = await evalVal(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.equal(mobFleetOverflow, 0, `Mobile (390px) horizontal overflow on Tab 03 Table view: ${mobFleetOverflow}px`);
     await evalVal(`document.querySelector('[data-tab="radar"]')?.click()`);
     await sleep(350);
     const mobOverflow = await evalVal(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
@@ -250,6 +308,8 @@ async function main() {
       museDecision,
       archCards,
       desktopOverflow: init.overflow,
+      tabletOverflow,
+      mobileFleetOverflow: mobFleetOverflow,
       mobileOverflow: mobOverflow,
       consoleErrors: 0,
       pageErrors: 0,

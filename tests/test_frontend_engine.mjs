@@ -244,7 +244,7 @@ test('v3.3.0: offlineSimulate() penalizes novelty on matched_existing & buildOff
   assert.ok(dedupe.verdict.axes.novelty < 0.5, `Expected axN < 0.5 when matched_existing, got ${dedupe.verdict.axes.novelty}`);
 
   const bundle = eng.buildOfflineBundle();
-  assert.equal(bundle.overview.version, '4.0.0');
+  assert.equal(bundle.overview.version, '4.1.0');
   const sumBurn = bundle.overview.sessions.reduce((a, s) => a + Number(s.context_window?.velocity_per_min || 0), 0);
   assert.equal(bundle.timeline.fleet_burn_tok_per_min, Math.round(sumBurn));
   assert.equal(bundle.calibration.breakdown.overbot_guards.total, 4);
@@ -270,4 +270,67 @@ test('v4.0.0: offlineRoutePrompt() detects USE_EXISTING_BOT, FORGE_NEW_BOT & NO_
 
   const forge = eng.offlineRoutePrompt('Build custom Rust QUIC relay in ~/NullAITech/quantum-relay-x', '~/NullAITech/quantum-relay-x', 'muse', bundle.overview.bots);
   assert.equal(forge.action, 'FORGE_NEW_BOT');
+});
+
+test('v4.1.0: buildOfflineBotContext() emits <ZOTH_AUTOBOT_ACTIVE_BOT> block & sanitizes attributes', () => {
+  const ctx = eng.buildOfflineBotContext({
+    id: 'zoth-autobot',
+    name: 'Zoth "Auto" Bot',
+    archetype_label: 'Systems & Daemon Architect',
+    memory_tag: 'bot:zoth-autobot',
+    project_path: '~/NullAITech/zoth-autobot',
+    domain: 'zoth.nullai.tech',
+    system_prompt: 'Keep local daemon fast and zero-dep.',
+    verified_commands: ['pytest -q', 'bandit -ll -q *.py'],
+    pinned_memories: ['Port 8192 loopback default'],
+    guardrails: ['Never replace daemon with static http.server'],
+  });
+  assert.ok(ctx.startsWith('<ZOTH_AUTOBOT_ACTIVE_BOT id="zoth-autobot" name="Zoth \'Auto\' Bot" archetype="Systems & Daemon Architect">'));
+  assert.ok(ctx.includes('Memory tag: bot:zoth-autobot'));
+  assert.ok(ctx.includes('Workspace: ~/NullAITech/zoth-autobot'));
+  assert.ok(ctx.includes('Domain: https://zoth.nullai.tech/'));
+  assert.ok(ctx.includes('System directives:\nKeep local daemon fast and zero-dep.'));
+  assert.ok(ctx.includes('Verified commands: pytest -q | bandit -ll -q *.py'));
+  assert.ok(ctx.includes('Pinned memories:\n- Port 8192 loopback default'));
+  assert.ok(ctx.includes('Operating guardrails:\n- Never replace daemon with static http.server'));
+  assert.ok(ctx.endsWith('</ZOTH_AUTOBOT_ACTIVE_BOT>'));
+
+  const minimal = eng.buildOfflineBotContext({});
+  assert.ok(minimal.includes('<ZOTH_AUTOBOT_ACTIVE_BOT'));
+  assert.ok(minimal.endsWith('</ZOTH_AUTOBOT_ACTIVE_BOT>'));
+});
+
+test('v4.1.0: buildOfflineBotMarkdown() & offlineInspectWorkspace() support offline export and builder harvest', () => {
+  const md = eng.buildOfflineBotMarkdown({
+    id: 'war-of-zoth',
+    name: 'War of Zoth',
+    archetype_label: 'Game & Simulation Engineer',
+    memory_tag: 'bot:war-of-zoth',
+    default_engine: 'agy',
+    default_model: 'claude-opus-5-5-high',
+    project_path: '~/NullAITech/war-of-zoth',
+    keywords: ['unity', 'shader'],
+    system_prompt: 'Guard 60fps ```budget```',
+    pinned_memories: ['Frame budget <= 16.6ms'],
+    guardrails: ['Never break ```GLSL``` passes'],
+    verified_commands: ['pytest -q'],
+  });
+  assert.ok(md.includes('# War of Zoth (`bot:war-of-zoth`)'));
+  assert.ok(md.includes('## Operating Guardrails'));
+  assert.ok(md.includes('## Injectable Runtime Context'));
+  assert.ok(md.includes('<ZOTH_AUTOBOT_ACTIVE_BOT id="war-of-zoth"'));
+  // Only the two intentional code blocks (text + xml) should use triple backticks
+  assert.equal((md.match(/```/g) || []).length, 4);
+
+  const insp = eng.offlineInspectWorkspace('~/NullAITech/emberfall-vr', [
+    { name: 'emberfall-vr', path: '~/NullAITech/emberfall-vr', branch: 'feat/openxr', manifests: ['package.json', 'pyproject.toml'] },
+  ]);
+  assert.equal(insp.ok, true);
+  assert.equal(insp.slug, 'emberfall-vr');
+  assert.equal(insp.suggested_name, 'Emberfall Vr');
+  assert.equal(insp.branch, 'feat/openxr');
+  assert.equal(insp.recommended_archetype_id, 'game_sim');
+  assert.ok(insp.inferred_commands.includes('npm run build'));
+  assert.ok(insp.inferred_commands.includes('pytest -q'));
+  assert.ok(insp.starter_memories.length >= 2);
 });

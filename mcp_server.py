@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.0.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v4.1.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
 Exposes all 18 Zoth AutoBot context-window equilibrium governor, routing, bot studio,
 and corpus backfill tools directly to Antigravity (AGY), Hermes, Meta Muse Code, or any
@@ -50,7 +50,7 @@ import runtime_integrator
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.0.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.1.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -256,16 +256,33 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "autobot_bot_studio",
-        "description": "Manage the Bot Fleet Studio: inspect a bot's touched git files, media artifacts & recent sessions ('detail'), view lifecycle activity ('activity') or Trash ('deleted'), list workspaces ('workspaces'), or create/update/delete/restore bots.",
+        "description": "Manage the Bot Fleet Studio: inspect a bot's touched git files, media artifacts & recent sessions ('detail'), view lifecycle activity ('activity') or Trash ('deleted'), empty Trash ('empty_trash'), list/inspect workspaces ('workspaces', 'inspect_workspace'), export/clone bots ('export', 'clone'), or create/update/delete/restore bots.",
         "inputSchema": {
             "type": "object",
             "required": ["mode"],
             "properties": {
                 "mode": {
                     "type": "string",
-                    "enum": ["list", "detail", "activity", "deleted", "workspaces", "integrations", "create", "update", "delete", "restore"],
+                    "enum": [
+                        "list",
+                        "detail",
+                        "activity",
+                        "deleted",
+                        "workspaces",
+                        "inspect_workspace",
+                        "integrations",
+                        "create",
+                        "update",
+                        "delete",
+                        "restore",
+                        "export",
+                        "clone",
+                        "empty_trash",
+                    ],
                 },
                 "bot_id": {"type": "string", "default": ""},
+                "workspace_path": {"type": "string", "default": "", "description": "Workspace directory for mode='inspect_workspace' or optional target workspace for mode='clone'"},
+                "new_name": {"type": "string", "default": "", "description": "Optional name for cloned bot when mode='clone'"},
                 "spec": {"type": "object", "description": "Bot creation or update fields when mode is create or update"},
                 "reason": {"type": "string", "default": ""},
                 "hard_delete": {"type": "boolean", "default": False},
@@ -580,8 +597,28 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             return {"ok": True, "count": len(items), "activity": items}
         if mode == "workspaces":
             return {"ok": True, "workspaces": bot_activity.list_available_workspaces()}
+        if mode == "inspect_workspace":
+            ws_path = str(args.get("workspace_path") or args.get("path") or "").strip()
+            if not ws_path:
+                raise ValueError("workspace_path is required for mode='inspect_workspace'")
+            return bot_activity.inspect_workspace_for_builder(ws_path)
         if mode == "integrations":
             return runtime_integrator.get_integration_status()
+        if mode == "export":
+            if not bid:
+                raise ValueError("bot_id is required for mode='export'")
+            return bridge.export_bot_bundle(bid)
+        if mode == "clone":
+            if not bid:
+                raise ValueError("bot_id is required for mode='clone'")
+            return bridge.clone_bot(
+                bid,
+                new_name=str(args.get("new_name") or args.get("name") or ""),
+                project_path=str(args.get("workspace_path") or args.get("project_path") or ""),
+                sync_to_bot_os=pol.sync_to_bot_os,
+            )
+        if mode == "empty_trash":
+            return bridge.empty_trash()
         if mode == "detail":
             if not bid:
                 raise ValueError("bot_id is required for mode='detail'")

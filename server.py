@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v3.3.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
+Zoth AutoBot v4.1.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
 
 Zero-dependency Python 3 stdlib ThreadingHTTPServer with:
   - Single-flight serialized background AGY, Hermes & Meta Muse Code context-window watcher
@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "4.0.0"
+VERSION = "4.1.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -860,12 +860,42 @@ class AutoBotEngine:
         with self._lock:
             return self._verdicts_by_id.get(session_id)
 
+    @staticmethod
+    def _compact_bot_card(b: dict[str, Any]) -> dict[str, Any]:
+        """Project full bot record to compact Fleet Studio card fields so /api/overview stays well below 1 MiB."""
+        mems = b.get("pinned_memories")
+        mem_cnt = len(mems) if isinstance(mems, list) else int(b.get("memory_count") or 0)
+        return {
+            "id": b.get("id", ""),
+            "name": b.get("name", ""),
+            "tagline": b.get("tagline", ""),
+            "project_path": b.get("project_path", ""),
+            "domain": b.get("domain", ""),
+            "memory_tag": b.get("memory_tag") or f"bot:{b.get('id', '')}",
+            "archetype": b.get("archetype", ""),
+            "archetype_label": b.get("archetype_label") or b.get("role_title") or "",
+            "role_title": b.get("role_title") or b.get("archetype_label") or "",
+            "default_engine": b.get("default_engine", "agy"),
+            "default_model": b.get("default_model", ""),
+            "keywords": list(b.get("keywords") or [])[:12],
+            "memory_count": mem_cnt,
+            "route_count": int(b.get("route_count") or 0),
+            "runtimes_used": list(b.get("runtimes_used") or [])[:6],
+            "source": b.get("source", "zoth-autobot"),
+            "synced_to_bot_os": bool(b.get("synced_to_bot_os") or b.get("source") == "zoth-bot-os"),
+            "created_at": b.get("created_at", ""),
+            "updated_at": b.get("updated_at", ""),
+            "last_used_at": b.get("last_used_at", ""),
+            "deleted_at": b.get("deleted_at", ""),
+            "delete_reason": b.get("delete_reason", ""),
+        }
+
     def build_overview(self, *, force_refresh: bool = False, persist_state: bool = True) -> dict[str, Any]:
         verdicts = self.get_sessions(force_refresh=force_refresh, persist_state=persist_state)
         state = bridge.load_state()
         pol = governor.GovernorPolicy.from_dict(state.get("policy"))
-        # Reuse cached Bot OS bots (already refreshed if force_refresh triggered a scan above)
-        bots_info = bridge.get_unified_bots(force_refresh=False)
+        # Reuse already-loaded state & cached Bot OS bots (avoids 4x redundant flock + JSON reads)
+        bots_info = bridge.get_unified_bots(force_refresh=False, state=state)
         counts = dict(Counter(v["decision"] for v in verdicts))
         rt_counts = dict(Counter(v["runtime"] for v in verdicts))
         active_count = sum(1 for v in verdicts if v.get("is_active"))
@@ -949,8 +979,8 @@ class AutoBotEngine:
                 "bot_os_online": bots_info["bot_os_online"],
                 "vault_online": vault_online,
             },
-            "deleted_bots": bridge.list_deleted_bots()[:30],
-            "bot_activity": bridge.list_bot_activity(limit=40),
+            "deleted_bots": [self._compact_bot_card(d) for d in bridge.list_deleted_bots(state=state)[:30]],
+            "bot_activity": bridge.list_bot_activity(limit=40, state=state),
             "integrations": runtime_integrator.get_integration_status(),
             "policy": state["policy"],
             "calibration": state["calibration"],
@@ -960,7 +990,7 @@ class AutoBotEngine:
                 for a in synthesizer.ARCHETYPES.values()
             ],
             "sessions": verdicts,
-            "bots": bots_info["bots"],
+            "bots": [self._compact_bot_card(b) for b in bots_info["bots"]],
             "ledger": bridge.read_ledger(limit=25),
             "timestamp": round(time.time(), 2),
         }
@@ -1055,13 +1085,16 @@ class AutoBotHandler(BaseHTTPRequestHandler):
 
     def _send_headers(self, status: int, content_type: str, length: int | None = None, extra: dict[str, str] | None = None) -> None:
         self.send_response(status)
+        extra_low = {k.lower() for k in (extra or {}).keys()}
         self.send_header("Content-Type", content_type)
         self.send_header("X-Content-Type-Options", "nosniff")
-        # Allow local Zoth Studio (:3000) iframe embedding while blocking external clickjacking
-        self.send_header("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000")
+        if "content-security-policy" not in extra_low:
+            # Allow local Zoth Studio (:3000) iframe embedding while blocking external clickjacking
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        self.send_header("Cache-Control", "no-store")
+        if "cache-control" not in extra_low:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Vary", "Origin")
         origin = self.headers.get("Origin", "")
         if origin and is_allowed_origin(origin):
@@ -1350,11 +1383,71 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/workspaces":
-                self._send_json({"ok": True, "workspaces": bot_activity.list_available_workspaces()}, head_only=head_only)
+                raw_lim = qs.get("limit", ["80"])[0]
+                try:
+                    ws_lim = max(1, min(200, int(raw_lim)))
+                except ValueError:
+                    ws_lim = 80
+                self._send_json({"ok": True, "workspaces": bot_activity.list_available_workspaces(limit=ws_lim)}, head_only=head_only)
+                return
+
+            if path == "/api/workspaces/inspect":
+                raw_ws = (qs.get("path", [""])[0] or "").strip()
+                if not raw_ws:
+                    self._send_json(
+                        {"ok": False, "error": "workspace_path_required", "message": "Query parameter 'path' is required"},
+                        HTTPStatus.BAD_REQUEST,
+                        head_only=head_only,
+                    )
+                    return
+                inspected = bot_activity.inspect_workspace_for_builder(raw_ws)
+                if not inspected.get("ok"):
+                    st_err = (
+                        HTTPStatus.FORBIDDEN
+                        if inspected.get("error") == "workspace_outside_allowed_roots"
+                        else HTTPStatus.BAD_REQUEST
+                    )
+                    self._send_json(inspected, st_err, head_only=head_only)
+                    return
+                self._send_json(inspected, head_only=head_only)
                 return
 
             if path == "/api/integrations":
                 self._send_json(runtime_integrator.get_integration_status(), head_only=head_only)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/export"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/export")]).strip("/")
+                fmt = (qs.get("format", ["json"])[0] or "json").strip().lower()
+                try:
+                    bundle = bridge.export_bot_bundle(raw_bid)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": "invalid_bot_id", "message": str(exc)}, HTTPStatus.BAD_REQUEST, head_only=head_only)
+                    return
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND, head_only=head_only)
+                    return
+                safe_fname = synthesizer.slugify(str((bundle.get("bot") or {}).get("id") or raw_bid or "bot"))
+                if fmt == "md":
+                    raw_exp = str(bundle["markdown"]).encode("utf-8")
+                    self._send_headers(
+                        int(HTTPStatus.OK),
+                        "text/markdown; charset=utf-8",
+                        len(raw_exp),
+                        extra={"Content-Disposition": f'attachment; filename="{safe_fname}-bot.md"'},
+                    )
+                    if not head_only:
+                        self.wfile.write(raw_exp)
+                    return
+                raw_exp = json.dumps(bundle, ensure_ascii=False, indent=2).encode("utf-8")
+                self._send_headers(
+                    int(HTTPStatus.OK),
+                    "application/json; charset=utf-8",
+                    len(raw_exp),
+                    extra={"Content-Disposition": f'attachment; filename="{safe_fname}-bot.json"'},
+                )
+                if not head_only:
+                    self.wfile.write(raw_exp)
                 return
 
             if path.startswith("/api/bots/") and path.endswith("/detail"):
@@ -1389,16 +1482,18 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 if not target_bot:
                     self._send_json({"ok": False, "error": "bot_not_found"}, HTTPStatus.NOT_FOUND, head_only=head_only)
                     return
-                resolved_pair = bot_activity.resolve_safe_bot_media_path(target_bot, rel_file)
-                if resolved_pair is None:
+                media_res = bot_activity.read_safe_bot_media(target_bot, rel_file, head_only=head_only)
+                if media_res is None:
                     self._send_json({"ok": False, "error": "media_not_found_or_denied"}, HTTPStatus.NOT_FOUND, head_only=head_only)
                     return
-                fpath, mime = resolved_pair
-                raw_bytes = fpath.read_bytes()
+                raw_bytes, mime, byte_len, fname = media_res
                 extra_h = {"Cache-Control": "private, max-age=60"}
                 if mime == "image/svg+xml":
-                    extra_h["Content-Security-Policy"] = "sandbox"
-                self._send_headers(int(HTTPStatus.OK), mime, len(raw_bytes), extra=extra_h)
+                    extra_h["Content-Security-Policy"] = "default-src 'none'; sandbox"
+                elif mime in {"application/pdf", "application/vnd.android.package-archive", "application/octet-stream"}:
+                    safe_dl = re.sub(r"[^A-Za-z0-9._-]+", "_", fname) or "artifact"
+                    extra_h["Content-Disposition"] = f'attachment; filename="{safe_dl}"'
+                self._send_headers(int(HTTPStatus.OK), mime, byte_len, extra=extra_h)
                 if not head_only:
                     self.wfile.write(raw_bytes)
                 return
@@ -1588,13 +1683,17 @@ class AutoBotHandler(BaseHTTPRequestHandler):
 
             self._serve_static(path, head_only=head_only)
         except Exception as exc:
-            self._send_json({"ok": False, "error": "internal_error", "message": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR, head_only=head_only)
+            sys.stderr.write(f"[zoth-autobot] GET internal_error on {self.path}: {exc}\n")
+            self._send_json({"ok": False, "error": "internal_error", "message": "Internal server error"}, HTTPStatus.INTERNAL_SERVER_ERROR, head_only=head_only)
 
     def do_POST(self) -> None:
         if not self._check_csrf_post():
             return
         try:
             parsed = urllib.parse.urlparse(self.path)
+            if "\x00" in parsed.path or "\x00" in urllib.parse.unquote(parsed.path):
+                self._send_json({"ok": False, "error": "invalid_path"}, HTTPStatus.BAD_REQUEST)
+                return
             path = parsed.path.rstrip("/")
             body = self._read_json_body()
 
@@ -1829,6 +1928,41 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 self._send_json(res, HTTPStatus.CREATED)
                 return
 
+            if path == "/api/bots/import":
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                bundle = body.get("bundle") if isinstance(body.get("bundle"), dict) else body
+                res = bridge.import_bot_bundle(
+                    bundle,
+                    sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                )
+                ENGINE.scan_and_evaluate(allow_autonomous=False)
+                self._send_json(res, HTTPStatus.CREATED)
+                return
+
+            if path == "/api/bots/trash/empty":
+                res = bridge.empty_trash()
+                ENGINE.scan_and_evaluate(allow_autonomous=False)
+                self._send_json(res)
+                return
+
+            if path.startswith("/api/bots/") and path.endswith("/clone"):
+                raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/clone")]).strip("/")
+                state = bridge.load_state()
+                pol = governor.GovernorPolicy.from_dict(state.get("policy"))
+                try:
+                    res = bridge.clone_bot(
+                        raw_bid,
+                        new_name=str(body.get("name") or body.get("new_name") or ""),
+                        project_path=str(body.get("project_path") or body.get("workspace_path") or ""),
+                        sync_to_bot_os=bool(body.get("sync_to_bot_os", pol.sync_to_bot_os)),
+                    )
+                    ENGINE.scan_and_evaluate(allow_autonomous=False)
+                    self._send_json(res, HTTPStatus.CREATED)
+                except KeyError as exc:
+                    self._send_json({"ok": False, "error": "bot_not_found", "message": str(exc)}, HTTPStatus.NOT_FOUND)
+                return
+
             if path.startswith("/api/bots/") and path.endswith("/update"):
                 raw_bid = urllib.parse.unquote(path[len("/api/bots/"):-len("/update")]).strip("/")
                 state = bridge.load_state()
@@ -1880,15 +2014,19 @@ class AutoBotHandler(BaseHTTPRequestHandler):
             if path == "/api/route":
                 state = bridge.load_state()
                 pol = governor.GovernorPolicy.from_dict(state.get("policy"))
-                existing = bridge.get_unified_bots()["bots"]
+                existing = bridge.get_unified_bots(state=state)["bots"]
+                raw_tc = body.get("turn_count")
+                raw_mc = body.get("mutation_count")
+                tc = max(1, min(50, int(3 if raw_tc is None or isinstance(raw_tc, bool) else raw_tc)))
+                mc = max(0, min(50, int(2 if raw_mc is None or isinstance(raw_mc, bool) else raw_mc)))
                 routed = governor.route_prompt_to_bot(
                     str(body.get("prompt") or ""),
                     workspace_path=str(body.get("workspace_path") or body.get("cwd") or ""),
                     runtime=str(body.get("runtime") or "agy"),
                     existing_bots=existing,
                     policy=pol,
-                    turn_count=int(body.get("turn_count") or 3),
-                    mutation_count=int(body.get("mutation_count") or 2),
+                    turn_count=tc,
+                    mutation_count=mc,
                 )
                 if (
                     bool(body.get("record_usage", True))
@@ -1912,14 +2050,21 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 pol = governor.GovernorPolicy.from_dict(state.get("policy"))
                 do_apply = bool(body.get("apply", False))
                 raw_slugs = body.get("selected_slugs")
-                sel_slugs = [str(x) for x in raw_slugs] if isinstance(raw_slugs, list) else None
+                sel_slugs = [str(x)[:80] for x in raw_slugs[:200]] if isinstance(raw_slugs, list) else None
+
+                def _safe_bf_int(key: str, default: int, lo: int, hi: int) -> int:
+                    v = body.get(key)
+                    if v is None or isinstance(v, bool):
+                        return default
+                    return max(lo, min(hi, int(v)))
+
                 res = backfill.run_corpus_backfill(
-                    agy_limit=max(0, min(1500, int(body.get("agy_limit", 250)))),
-                    hermes_limit=max(0, min(4000, int(body.get("hermes_limit", 400)))),
-                    muse_limit=max(0, min(500, int(body.get("muse_limit", 150)))),
-                    max_age_days=max(0, min(3650, int(body.get("max_age_days", 90)))),
-                    min_sessions=max(1, min(10, int(body.get("min_sessions", 1)))),
-                    min_mutations=max(0, min(20, int(body.get("min_mutations", 2)))),
+                    agy_limit=_safe_bf_int("agy_limit", 250, 0, 1500),
+                    hermes_limit=_safe_bf_int("hermes_limit", 400, 0, 4000),
+                    muse_limit=_safe_bf_int("muse_limit", 150, 0, 500),
+                    max_age_days=_safe_bf_int("max_age_days", 90, 0, 3650),
+                    min_sessions=_safe_bf_int("min_sessions", 1, 1, 10),
+                    min_mutations=_safe_bf_int("min_mutations", 2, 0, 20),
                     require_existing_workspace=bool(body.get("require_existing_workspace", body.get("require_workspace", False))),
                     apply=do_apply,
                     selected_slugs=sel_slugs,
@@ -1952,7 +2097,8 @@ class AutoBotHandler(BaseHTTPRequestHandler):
         except (_BadRequestError, ValueError, TypeError) as exc:
             self._send_json({"ok": False, "error": "bad_request", "message": str(exc)}, HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._send_json({"ok": False, "error": "internal_error", "message": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            sys.stderr.write(f"[zoth-autobot] POST internal_error on {self.path}: {exc}\n")
+            self._send_json({"ok": False, "error": "internal_error", "message": "Internal server error"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
 def create_server(host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> QuietThreadingHTTPServer:

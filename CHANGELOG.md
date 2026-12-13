@@ -2,6 +2,22 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [4.1.0] — 2026-12-13
+
+### Workspace Auto-Harvest, Bot Export/Import/Clone, Compact Table & Pagination, Empty Trash, Architecture Docs & Studio Live Auto-Route
+- **Bot Fleet Studio Scale & Portability (`v4.1.0`)**:
+  - **Workspace Auto-Harvest:** One-click confined local repository inspection inside the Custom Bot Builder pre-filling archetype, manifests, branch metadata, verified build/test commands, and pinned memories.
+  - **Bot Export / Import / Clone:** Portable per-bot JSON export (`zoth-autobot bot-export`), validated import (`zoth-autobot bot-import`), and 1-click clone (`zoth-autobot bot-clone`) synced cleanly to Zoth Bot OS (`:8190`) and tracked in the Bot Activity Feed.
+  - **Compact Table & Pagination:** Toggleable Card / Compact Table fleet layout with pagination controls in Tab 03 (`/?tab=fleet`) for fast scanning and bulk management across large synced fleets (`76+` bots).
+  - **Empty Trash:** Safe bulk permanent purge action in Tab 03 Trash alongside individual 1-click Restore.
+- **Architecture & Multi-Runtime Integration Documentation (`ARCHITECTURE.md`, `docs/INTEGRATION_GUIDE.md`, `prompts/motion_graphics_showreel.md`)**:
+  - Added [`ARCHITECTURE.md`](ARCHITECTURE.md) with GitHub-compatible Mermaid dataflow and auto-routing sequence diagrams, a 5-row Security Boundary Table, and a complete Module Map across all 15 Python modules and 4 core frontend files.
+  - Added [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md) with copy-paste setup & verification steps for Antigravity (AGY), Hermes Agent (main + profiles), Meta Muse Code, safe Corpus Backfill, Bot Fleet Studio Export/Import/Clone, and Tailscale/LAN Peer Federation.
+  - Updated [`prompts/motion_graphics_showreel.md`](prompts/motion_graphics_showreel.md) to the `v4.1.0` 15-second launch film storyboard.
+- **Zoth Studio v2 Live Auto-Route & Integration Readiness (`zoth-studio-v2`)**:
+  - Added **Live Auto-Route & Integration Readiness** card in `ZothAutoBotGodModeTool.jsx` displaying live 3-runtime readiness badges (`AGY`, `Hermes + profiles`, `Meta Muse Code`) plus an inline `POST /api/route` Auto-Route Probe (with deterministic offline fallback) and `bot-export`/`bot-clone` CLI snippets.
+  - Synced `v4.1.0` version and metadata across `ZothAutoBotGodModeTool.jsx`, `toolsData.js`, `toolsDocumentation.js`, and `site.js`.
+
 ## [4.0.0] — 2026-12-13
 
 ### Multi-Runtime Auto-Routing (AGY + Hermes + Muse), Full-History Corpus Backfill, Bot Fleet Studio, Media Gallery & Custom Bot Builder
