@@ -1,23 +1,29 @@
-# Zoth AutoBot (`zoth-autobot` · v4.2.0)
+<div align="center">
+
+# Zoth AutoBot (`v4.2.0`)
+
+Context-window governor, multi-runtime auto-router & Bot Fleet Studio deciding when to use, evolve, forge, or withhold a project bot across **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code**.
 
 [![Zoth AutoBot CI](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml/badge.svg)](https://github.com/1nc0gn30/zoth-autobot/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-v4.2.0-D4AF37)
-![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399)
-![MCP](https://img.shields.io/badge/MCP-18%20stdio%20tools-60A5FA)
-![License](https://img.shields.io/badge/license-MIT-A78BFA)
+![Version](https://img.shields.io/badge/version-v4.2.0-D4AF37?style=flat-square)
+![Python](https://img.shields.io/badge/python-3.10%2B%20stdlib%20only-34D399?style=flat-square)
+![MCP](https://img.shields.io/badge/MCP-18%20stdio%20tools-60A5FA?style=flat-square)
+![License](https://img.shields.io/badge/license-MIT-A78BFA?style=flat-square)
 
 ![Zoth AutoBot v4.2.0 15-Second Launch Showreel](docs/media/zoth-autobot-showreel.gif)
+
+| Warm scan | Live tail update | MCP tools | Third-party deps |
+| --- | --- | --- | --- |
+| `<8 ms` | `0.37 ms` | 18 | 0 |
+
+</div>
 
 > **▶ Full-Resolution 60fps Launch Showreel (`-14.0 LUFS` Audio):** [`docs/media/zoth-autobot-showreel.mp4`](docs/media/zoth-autobot-showreel.mp4) (`1280×720`, `15.0s`, `2.05 MB`) · **Live Showcase:** [`https://zoth.nullai.tech/autobot`](https://zoth.nullai.tech/autobot) · **Local Showcase:** `http://127.0.0.1:8192/showcase`
 > **Live UI Walkthrough Videos:** [Bot Fleet Studio & Auto-Router (`demo-fleet-studio.mp4`)](docs/media/demo-fleet-studio.mp4) · [Live Agent Radar, Ivory Light & 9/9 Proof Lab (`demo-live-radar-lab.mp4`)](docs/media/demo-live-radar-lab.mp4)
 
-Context-window-aware **Autonomous Bot Governor, Multi-Runtime Auto-Router & Bot Fleet Studio** for **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code** — deciding **when** to use, evolve, forge, or withhold a dedicated project bot, wiring native MCP + skill auto-detection into all 3 runtimes, harvesting full conversation history, and managing every bot's git commits, touched files, media artifacts, activity timeline, Workspace Auto-Harvest, portable Bot Export/Import/Clone, Compact Table & Pagination, Trash/Restore/Empty Trash, and Custom Bot Builder.
-
 **Documentation:** [Architecture Reference (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Multi-Runtime Integration Guide (`docs/INTEGRATION_GUIDE.md`)](docs/INTEGRATION_GUIDE.md) · [Changelog (`CHANGELOG.md`)](CHANGELOG.md) · [Engineering Roadmap (`ROADMAP.md`)](ROADMAP.md) · [Security Policy (`SECURITY.md`)](SECURITY.md)
 
-**Zero over-botting. Zero under-botting. Zero third-party Python or JS runtime dependencies. `<8ms` warm scans across all 3 runtimes + multi-profile Hermes DBs. `0.37ms` live incremental tail updates. 100% Free & Open-Access.**
-
-### Quickstart (Zero Dependencies)
+## 30-Second Quickstart
 
 ```bash
 git clone https://github.com/1nc0gn30/zoth-autobot.git
@@ -26,21 +32,35 @@ cd zoth-autobot
 # 1. Start the local Control Surface, /showcase page & SSE daemon on http://127.0.0.1:8192
 python3 server.py
 
-# 2. Run operational self-diagnostics & 9-scenario mathematical equilibrium proofs
+# 2. Run self-diagnostics and the 9-scenario equilibrium proof suite
 python3 cli.py --local doctor --table
 python3 cli.py --local calibration
 
-# 3. Wire native MCP + auto-routing rules/skills into AGY, Hermes (+ all profiles) & Meta Muse Code
+# 3. Wire MCP + routing rules/skills into AGY, Hermes (+ all profiles), and Muse
 python3 cli.py --local integrate --apply --table
 
-# 4. Scan full AGY + Hermes + Muse history and synthesize missing project bots
+# 4. Scan history and synthesize missing project bots (dry-run preview)
 python3 cli.py --local backfill --days 180 --require-workspace --table
 
-# 5. Connect the 18-tool JSON-RPC 2.0 stdio MCP server to any MCP client
+# 5. Serve the 18-tool JSON-RPC 2.0 stdio server to any MCP client
 python3 mcp_server.py
 ```
 
----
+## Request Flow
+
+```mermaid
+flowchart LR
+    AGY["AGY transcripts<br/>transcript.jsonl"] --> MON["context_monitor.py<br/>incremental tail parse"]
+    HER["Hermes state.db<br/>main + profiles"] --> MON
+    MUS["Muse sessions<br/>session.jsonl"] --> MON
+    MON --> GOV["governor.py<br/>5-axis Schmitt-trigger"]
+    GOV --> SYN["synthesizer.py<br/>8 archetypes, redaction fence"]
+    GOV --> BR["bridge.py<br/>atomic state, fleet, trash"]
+    SYN --> SRV["server.py :8192<br/>UI, /showcase, SSE, Range MP4"]
+    BR --> SRV
+    SRV --> CLI["cli.py / zoth-autobot"]
+    BR --> MCP["mcp_server.py<br/>18 stdio tools"]
+```
 
 ## Example Videos & Live UI Walkthroughs
 
@@ -189,25 +209,22 @@ PASS     ZothOS CLI Wrapper Parity            3/3 wrappers byte-identical & exec
 
 ## What It Does & How It Works
 
-1. **Multi-Runtime Context Window Monitor (`context_monitor.py`)**:
-   - Inspects live **Antigravity (AGY)** (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`), **multi-profile Hermes** (`~/.hermes/state.db` + active `~/.hermes/profiles/*/state.db` read-only with WAL awareness, `PRAGMA table_info` schema introspection, `api_call_count` active-context normalization, and `messages.compacted` tracking), and **Meta Muse Code** (`~/.local/share/muse/sessions/*/*/*/*/session.jsonl` + `tui-history.jsonl` + PID verification).
-   - Uses `os.scandir()` directory indexing (`_AGY_DIR_INDEX`, `_MUSE_DIR_INDEX`), literal-dot `memchr`-anchored matchers, `read_file` dump isolation, and offset-based incremental JSONL tail parsing (`_AGY_INCR_CACHE`, `_MUSE_INCR_CACHE`):
-     - Cold 3-runtime + multi-profile scan: **`~988ms`** (down from `6,327ms` baseline)
-     - Warm 3-runtime + multi-profile scan: **`~7.5–8.2ms`** (`126×–298×` speedup)
-     - Live 1.2 MB JSONL tail-append parse: **`~0.6ms`** (`48×–134×` speedup)
-   - Clusters monorepo & sibling product families (`hatch + hatchvb-api + hatch-admin -> hatchvb`) and flags worker subagents (`is_subagent`) to suppress parallel bot sprawl.
+1. **Multi-runtime context monitor (`context_monitor.py`)**:
+   - Reads live **Antigravity (AGY)** (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`), **multi-profile Hermes** (`~/.hermes/state.db` + `~/.hermes/profiles/*/state.db`, read-only with WAL awareness and `messages.compacted` tracking), and **Meta Muse Code** (`~/.local/share/muse/sessions/*/*/*/*/session.jsonl` + `tui-history.jsonl` with PID verification).
+   - Uses `os.scandir()` directory indexes, literal-dot anchored matchers, and offset-based incremental JSONL tail parsing: **~988 ms** cold 3-runtime scan (down from `6,327 ms` baseline), **~7.5–8.2 ms** warm scan, **~0.6 ms** live 1.2 MB tail-append parse.
+   - Clusters monorepo and sibling product families and flags worker subagents (`is_subagent`) to limit parallel bot sprawl.
 
-2. **5-Axis Schmitt-Trigger Equilibrium Governor (`governor.py`)**:
-   - **G — Entity Gravity & Shannon Focus:** Blocks 1-turn Q&A noise, exact 50/50 2-repo ties, and multi-repo sweeps (`< 45%` share).
-   - **D — Sustained Commitment Depth:** Weights file writes, builds, and deploys 3× over reads plus cross-session recurrence.
-   - **W — Context Compaction Horizon:** Dampens premature `< 4%` windows, peaks in `15%–68%`, and fires **Pre-Compaction Rescue** at `>= 68%` occupancy or post-compaction resets.
-   - **F — Friction & Specialization ROI:** Measures stack density and resolved tool errors where dedicated guardrails prevent repeat loops.
-   - **N — Anti-Bloat Deduplication & Hysteresis:** Deduplicates against live Zoth Bot OS bots (`ROUTE_EXISTING` / `EVOLVE_BOT` with post-forge idempotency), enforces strict `release < incubate < spawn` hysteresis, dwell caps, hourly budgets, cooldowns, and symmetric `[0.55, 0.88]` calibration.
-   - Supports chronological **Trajectory Replay** (`replay_session_trajectory`), **5%–95% Fill & Spawn-Gate Sensitivity Sweeps** (`sweep_threshold_sensitivity`), and a deterministic **9-scenario mathematical proof suite** (`9/9`, `100%` accuracy, `0%` FP / `0%` FN in `~12ms`).
+2. **5-axis Schmitt-trigger equilibrium governor (`governor.py`)**:
+   - **G — Entity Gravity & Shannon Focus:** blocks 1-turn Q&A noise, exact 50/50 2-repo ties, and multi-repo sweeps under `45%` share.
+   - **D — Sustained Commitment Depth:** weights file writes, builds, and deploys 3x over reads plus cross-session recurrence.
+   - **W — Context Compaction Horizon:** dampens windows under `4%`, peaks in `15%–68%`, and fires **Pre-Compaction Rescue** at `>= 68%` occupancy or post-compaction resets.
+   - **F — Friction & Specialization ROI:** measures stack density and resolved tool errors where dedicated guardrails stop repeat loops.
+   - **N — Anti-bloat deduplication & hysteresis:** deduplicates against live Zoth Bot OS bots (`ROUTE_EXISTING` / `EVOLVE_BOT` with post-forge idempotency) and enforces `release < incubate < spawn` hysteresis, dwell caps, hourly budgets, cooldowns, and symmetric `[0.55, 0.88]` calibration.
+   - Ships trajectory replay plus a deterministic **9-scenario proof suite** (`9/9`, `100%` accuracy, `0%` FP / `0%` FN in `~12 ms`).
 
-3. **Prompt-Injection-Safe 8-Archetype Synthesizer (`synthesizer.py` + `git_enricher.py`)**:
-   - Sanitizes untrusted telemetry (redacting `sk-`, `ghp_`, `AKIA`, `Bearer`, URL creds, PEM keys; stripping ANSI/control chars and backticks; neutralizing override directives) and fences session evidence outside `Operating invariants:`.
-   - Enriches local workspace repos (confined to `WORKSPACE_ROOT` with symlink escape blocking, bounded parent `.git` lookup, single `git status --porcelain=v1 -b` fork, hooks/fsmonitor disabled) across 8 archetypes: `Mobile Native Engineer`, `Systems & Daemon Architect`, `Full-Stack Web & Growth Operator`, `Game & Simulation Engineer`, `Security & Sentinel Auditor`, `AI Agent & Memory Orchestrator`, `Content & Distribution Engine`, and `Product & Client Operations Lead`.
+3. **Injection-safe 8-archetype synthesizer (`synthesizer.py` + `git_enricher.py`)**:
+   - Sanitizes untrusted telemetry (redacts `sk-`, `ghp_`, `AKIA`, `Bearer`, URL credentials, PEM keys; strips ANSI/control characters and backticks; neutralizes override directives) and fences session evidence outside `Operating invariants:`.
+   - Enriches workspace repos confined to `WORKSPACE_ROOT` (symlink escape blocking, bounded parent `.git` lookup, single `git status --porcelain=v1 -b` fork) across 8 archetypes: `Mobile Native Engineer`, `Systems & Daemon Architect`, `Full-Stack Web & Growth Operator`, `Game & Simulation Engineer`, `Security & Sentinel Auditor`, `AI Agent & Memory Orchestrator`, `Content & Distribution Engine`, `Product & Client Operations Lead`.
 
 4. **Atomic State, Signed Sovereign Webhooks, Prometheus Metrics & Diagnostics (`bridge.py` + `notify.py` + `lifecycle.py` + `diagnostics.py` + `server.py`)**:
    - Cross-process `fcntl.flock` (`data/.state.lock`) + `fsync()` + key-scoped atomic commits eliminate lost-update TOCTOU races and idle 6-second SSD churn.
@@ -216,9 +233,50 @@ PASS     ZothOS CLI Wrapper Parity            3/3 wrappers byte-identical & exec
    - Hardened HTTP/SSE daemon with strict `urlparse` CORS allowlist, `POST` CSRF enforcement (`415`/`403`), 2 MB body cap (`413`), NUL-byte rejection (`400`), 64-subscriber SSE cap with transition `event: alert` broadcasts, `GET /metrics` Prometheus exposition, RFC 9110 `Accept-Ranges: bytes` / `206 Partial Content` media streaming, `SIGTERM` graceful shutdown, and `CSP frame-ancestors` for Studio embedding.
    - Operational `diagnostics.py` powers 9-point `doctor` self-checks and repeatable `benchmark` latency/RSS measurements.
 
----
+## CLI & API
 
-## REST, SSE & Observability API (`127.0.0.1:8192`)
+Global CLI defaults to JSON; add `--table` for aligned terminal output or `--local` for offline execution without the daemon.
+
+| Command | Purpose |
+| --- | --- |
+| `zoth-autobot status` | Query daemon health (`GET /health` equivalent) |
+| `zoth-autobot scan [--runtime all\|agy\|hermes\|muse]` | Scan and evaluate live context windows |
+| `zoth-autobot timeline [--runtime ...] [--limit 24]` | Compaction Horizon timeline and burn rate |
+| `zoth-autobot handoffs` | Active cross-runtime handoff clusters |
+| `zoth-autobot continuity <q> [--project slug]` | Chronicle Vault open loops for a project |
+| `zoth-autobot simulate --prompt ... --fill 0.62` | What-If 5-axis run with axis breakdown |
+| `zoth-autobot sweep --prompt ... --runtime muse` | 5%–95% fill curve + 0.55–0.85 gate sweep |
+| `zoth-autobot replay <session_id>` | Step-by-step trajectory replay |
+| `zoth-autobot calibration` | 9-scenario Over-Bot / Under-Bot proof suite |
+| `zoth-autobot doctor [--table]` | 9-point operational self-diagnostic |
+| `zoth-autobot benchmark [--iterations 3]` | Cold, warm, tail-append, calibration timings |
+| `zoth-autobot audit` | Fleet health (`0–100`) + duplicate pairs |
+| `zoth-autobot bots [--table]` | Unified local + Zoth Bot OS registry |
+| `zoth-autobot bot-detail <bot_id>` | Dossier: commits, files, media, sessions |
+| `zoth-autobot bot-activity [--action ...]` | Filterable lifecycle and routing feed |
+| `zoth-autobot bot-export <bot_id> [--out file]` | Portable single-bot bundle (`md`/`json`) |
+| `zoth-autobot bot-clone <bot_id> --name ...` | Clone prompt, memories, guardrails |
+| `zoth-autobot bot-delete <bot_id> [--hard]` | Move to Trash (or purge with `--hard`) |
+| `zoth-autobot bot-restore <bot_id>` | Restore from Trash, re-sync to `:8190` |
+| `zoth-autobot route "prompt" --cwd ... --runtime agy` | Return `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED` |
+| `zoth-autobot integrate --apply` | Write MCP + rules/skills into AGY, Hermes, Muse |
+| `zoth-autobot backfill --days 180 [--apply]` | Cluster history; forge/evolve with `--apply` |
+| `zoth-autobot forge <session_id>` | Forge or evolve a bot from a session |
+| `zoth-autobot export <session_id> md` | Fence-safe Markdown/JSON blueprint |
+| `zoth-autobot brief <session_id> [--md\|--json]` | Sanitized Context Handoff Brief |
+| `zoth-autobot policy copilot` | Show/switch mode: `observe` / `copilot` / `autonomous` |
+| `zoth-autobot ledger --type forge --limit 25` | Decision and calibration audit ledger |
+| `zoth-autobot alerts [--test-webhook URL]` | Transition alerts + signed webhook probe |
+| `zoth-autobot watch --interval 3` | Live terminal monitor with transition alerts |
+| `zoth-autobot metrics` | Prometheus `0.0.4` exposition text |
+| `zoth-autobot analytics` | Block rate, precision, runtime/archetype split |
+| `zoth-autobot peers [--probe URL]` | Peer fleet summary or probe a peer URL |
+| `zoth-autobot backup --out state.json` | Export portable state snapshot |
+| `zoth-autobot restore state.json` | Validate and atomically restore snapshot |
+| `zoth-autobot overview` | Full governor snapshot |
+| `zoth-autobot mcp` | Run the stdio MCP server (18 tools) |
+
+REST, SSE, and observability API (`127.0.0.1:8192`, verified against `server.py`):
 
 | Method & Route | Description |
 |---|---|
@@ -270,61 +328,13 @@ PASS     ZothOS CLI Wrapper Parity            3/3 wrappers byte-identical & exec
 | `GET /api/ledger?type=...&limit=...` | Tail-read and filter immutable decision & calibration audit ledger |
 | `GET /api/events` | Real-time SSE stream (`ready`, `scan`, `alert`; `64` max subscribers, clean eviction sentinel) |
 
----
+## MCP Server
 
-## ZothOS CLI & 18-Tool MCP Server
+`zoth-autobot mcp` (also `python3 mcp_server.py`) serves the Model Context Protocol as a JSON-RPC 2.0 stdio server with **18 tools**, verified in `mcp_server.py`:
 
-```bash
-# Manage systemd user daemon
-systemctl --user status zoth-autobot.service
-systemctl --user restart zoth-autobot.service
-
-# Native AGY, Hermes (+ profiles) & Meta Muse Code integration, auto-routing & history backfill
-zoth-autobot integrate --apply --table
-zoth-autobot backfill --days 180 --require-workspace --table
-zoth-autobot backfill --days 180 --require-workspace --apply --table
-zoth-autobot route "Fix WebSocket reconnect in server.py" --cwd ~/NullAITech/zoth-autobot --runtime agy --table
-zoth-autobot bot-detail zoth-autobot
-zoth-autobot bot-activity --table
-zoth-autobot bot-export zoth-autobot --out zoth-autobot.bot.json
-zoth-autobot bot-import zoth-autobot.bot.json
-zoth-autobot bot-clone zoth-autobot --name "Zoth AutoBot Staging"
-zoth-autobot bot-delete <bot_id> && zoth-autobot bot-restore <bot_id>
-
-# Global CLI (JSON default; pass --table for aligned terminal output or --local for offline execution)
-zoth-autobot doctor --table
-zoth-autobot benchmark --iterations 3
-zoth-autobot scan --table
-zoth-autobot timeline --table
-zoth-autobot alerts --table
-zoth-autobot alerts --test-webhook http://127.0.0.1:9000/hook
-zoth-autobot watch --interval 3
-zoth-autobot handoffs --table
-zoth-autobot continuity emberfall-vr --project emberfall-vr
-zoth-autobot replay <session_id>
-zoth-autobot sweep --prompt "Compile Quest VR shaders in ~/NullAITech/emberfall-vr" --runtime muse --turns 5 --mutations 5
-zoth-autobot simulate --prompt "Compile Quest VR shaders in ~/NullAITech/emberfall-vr" --runtime muse --fill 62 --turns 5 --mutations 5 --handoff
-zoth-autobot calibration
-zoth-autobot audit
-zoth-autobot bots --table
-zoth-autobot ledger --type forge --limit 25
-zoth-autobot policy copilot        # observe | copilot | autonomous
-zoth-autobot forge <session_id>
-zoth-autobot export <session_id> md
-zoth-autobot brief <session_id> --md  # Ready-to-paste sanitized Context Handoff Brief (--json for JSON)
-zoth-autobot backup --out autobot-state.json
-zoth-autobot restore autobot-state.json
-zoth-autobot metrics               # Prometheus 0.0.4 exposition
-zoth-autobot analytics             # Block rate, operator precision, runtime & archetype breakdown
-zoth-autobot peers --table         # Multi-host Tailscale/LAN peer fleet summary (--probe URL)
-zoth-autobot mcp                   # JSON-RPC 2.0 stdio MCP server (18 tools)
-zoth-autobot open                  # Open http://127.0.0.1:8192
-```
-
-**Exposed MCP Stdio Tools (`zoth-autobot mcp` — 18 Tools):**
 `autobot_scan_windows`, `autobot_handoffs`, `autobot_timeline`, `autobot_simulate_session`, `autobot_evaluate_context`, `autobot_forge_bot`, `autobot_feedback`, `autobot_fleet_audit`, `autobot_calibration_prove`, `autobot_project_continuity`, `autobot_doctor`, `autobot_replay_trajectory`, `autobot_alerts`, `autobot_peer_fleet`, `autobot_handoff_brief`, `autobot_route_bot`, `autobot_bot_studio`, `autobot_backfill_corpus`.
 
----
+`runtime_integrator.py` registers this server plus routing rules/skills natively in AGY, Hermes (main + all profiles), and Meta Muse Code, so agents resolve `USE_EXISTING_BOT` / `EVOLVE_EXISTING_BOT` / `FORGE_NEW_BOT` / `NO_BOT_NEEDED` without manual lookup. See [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md).
 
 ## Verification & Test Suite
 
@@ -335,7 +345,7 @@ pytest -v --cov=backfill --cov=bot_activity --cov=bridge --cov=cli --cov=context
 # Static byte-compile, flake8 & strict Bandit security check (0 warnings, 0 Medium/High)
 python3 -m py_compile *.py tests/*.py && flake8 --select=E9,F63,F7,F82,F401,F841,F811 *.py tests/*.py && bandit -q -ll *.py
 
-# Zero-dependency Node.js shared browser engine unit tests (14 tests)
+# Zero-dependency Node.js shared browser engine unit tests (17 tests)
 node --test tests/test_frontend_engine.mjs
 
 # Headless Chrome CDP interactive E2E smoke test (live :8192 & static offline preview)
@@ -345,6 +355,38 @@ node tests/e2e_browser_smoke.mjs --base http://127.0.0.1:8192
 zoth-scaffold audit . --json
 ```
 
+<details>
+<summary>Repository map</summary>
+
+```text
+zoth-autobot/
+├── server.py              # HTTP/SSE daemon (:8192), metrics, Studio embedding
+├── cli.py                 # zoth-autobot CLI (JSON default, --table, --local)
+├── mcp_server.py          # 18-tool JSON-RPC 2.0 stdio server
+├── context_monitor.py     # 3-runtime incremental telemetry ingestion
+├── governor.py            # 5-axis Schmitt-trigger equilibrium core
+├── synthesizer.py         # 8-archetype fenced bot synthesis
+├── bridge.py              # Atomic state, fleet CRUD, trash, export/import/clone
+├── bot_activity.py        # Dossiers: commits, files, media, activity feed
+├── backfill.py            # Full-history multi-runtime corpus backfill
+├── runtime_integrator.py  # MCP + rules/skills wiring for AGY/Hermes/Muse
+├── lifecycle.py           # Fleet health, duplicates, consolidation
+├── notify.py              # Signed loopback/LAN/Tailscale webhooks
+├── peers.py               # Multi-host peer fleet aggregation
+├── diagnostics.py         # doctor checks + latency/RSS benchmarks
+├── git_enricher.py        # WORKSPACE_ROOT-confined git enrichment
+├── public/                # Control Surface (index.html, showcase.html, app.js, styles.css, media/)
+├── docs/                  # INTEGRATION_GUIDE.md + media/ (showreel, walkthroughs, screenshots)
+├── scripts/media/         # Deterministic 60fps showreel, -14 LUFS audio & CDP demo pipeline
+├── prompts/               # Operator prompt packs
+├── tests/                 # pytest suite + Node engine tests + E2E smoke
+├── ARCHITECTURE.md CHANGELOG.md ROADMAP.md SECURITY.md CONTRIBUTING.md
+├── pyproject.toml         # stdlib-only (dependencies = []), 3 console scripts
+└── netlify.toml           # Static preview deploy
+```
+
+</details>
+
 ---
 
-Engineered by **Neal Frazier Tech** ([@1nc0gn30](https://github.com/1nc0gn30/zoth-autobot)) · [NullAI Platform](https://nullai.tech) · 100% Free & Open-Access · [☕ Buy Us a Coffee](https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X)
+MIT License — engineered by **Neal Frazier Tech** ([@1nc0gn30](https://github.com/1nc0gn30)) · [NullAI Platform](https://nullai.tech) · 100% Free & Open-Access · [☕ Buy Us a Coffee](https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X)
