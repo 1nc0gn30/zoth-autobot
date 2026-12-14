@@ -227,6 +227,7 @@ test('v3.3.0: buildOfflineHandoffBrief() redacts secrets, escapes fences & compu
     blueprint: { id: 'orbital-sentinel', name: 'Orbital Sentinel', verified_commands: ['pytest -q `tests/`'], key_files: ['server.py'] },
   }, { pre_compaction_fill: 0.68 });
   assert.equal(brief.ok, true);
+  assert.equal(brief.version, '4.3.0');
   assert.equal(brief.urgency, 'CRITICAL');
   assert.ok(brief.markdown.includes('# Context Handoff Brief'));
   assert.ok(!brief.markdown.includes('eyJhbGciOiJIUzI1NiJ9'));
@@ -244,7 +245,7 @@ test('v3.3.0: offlineSimulate() penalizes novelty on matched_existing & buildOff
   assert.ok(dedupe.verdict.axes.novelty < 0.5, `Expected axN < 0.5 when matched_existing, got ${dedupe.verdict.axes.novelty}`);
 
   const bundle = eng.buildOfflineBundle();
-  assert.equal(bundle.overview.version, '4.2.0');
+  assert.equal(bundle.overview.version, '4.3.0');
   const sumBurn = bundle.overview.sessions.reduce((a, s) => a + Number(s.context_window?.velocity_per_min || 0), 0);
   assert.equal(bundle.timeline.fleet_burn_tok_per_min, Math.round(sumBurn));
   assert.equal(bundle.calibration.breakdown.overbot_guards.total, 4);

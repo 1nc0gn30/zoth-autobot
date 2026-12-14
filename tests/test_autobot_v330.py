@@ -275,7 +275,7 @@ def test_build_handoff_brief_sanitizes_secrets_injections_and_fences():
     }
     brief = synthesizer.build_handoff_brief(snap, verdict, vault_continuity=vc, rescue_threshold_pct=68.0)
     assert brief["ok"] is True
-    assert brief["version"] == "4.2.0"
+    assert brief["version"] == "4.3.0"
     assert brief["urgency"] == "CRITICAL"
     md = brief["markdown"]
     assert "# Context Handoff Brief" in md

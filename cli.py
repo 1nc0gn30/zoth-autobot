@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.2.0 — Python CLI (HTTP daemon client + offline --local mode).
+Zoth AutoBot v4.3.0 — Python CLI (HTTP daemon client + offline --local mode).
 
 Supports inspecting live AGY, Hermes, and Meta Muse Code sessions, cross-agent
 handoffs, Chronicle Vault continuity recall, rolling Compaction Horizon timelines,
@@ -20,6 +20,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -295,7 +296,107 @@ def _format_table(cmd: str, payload: dict[str, Any]) -> str:
             )
         return "\n".join(lines)
 
+    if cmd == "showcase":
+        assets = payload.get("assets") or []
+        total_mb = float(payload.get("total_bytes") or 0) / (1024.0 * 1024.0)
+        lines = [
+            f"ZOTH AUTOBOT SHOWCASE v{payload.get('version', '')} — {payload.get('showcase_url', '')}",
+            f"OpenAPI: {payload.get('openapi_url', '')} · Assets: {len(assets)} files ({total_mb:.2f} MiB)",
+            f"{'SCOPE':14s} {'SIZE':10s} {'ASSET':36s} URL",
+            "-" * 96,
+        ]
+        for a in assets:
+            sz = int(a.get("bytes") or 0)
+            sz_txt = f"{sz / (1024.0 * 1024.0):.2f} MiB" if sz >= 1024 * 1024 else f"{sz / 1024.0:.1f} KiB"
+            lines.append(
+                f"{str(a.get('scope') or '')[:13]:14s} {sz_txt:>10s} {str(a.get('name') or '')[:35]:36s} {a.get('url') or '(repo docs)'}"
+            )
+        return "\n".join(lines)
+
+    if cmd == "openapi":
+        paths_d = payload.get("paths") or {}
+        info = payload.get("info") or {}
+        servers_l = payload.get("servers") or []
+        srv = str((servers_l[0] if servers_l and isinstance(servers_l[0], dict) else {}).get("url") or "")
+        lines = [
+            f"ZOTH AUTOBOT OPENAPI {payload.get('openapi', '3.1.0')} — {info.get('title', 'API')} v{info.get('version', '')} ({len(paths_d)} paths · {srv})",
+            f"{'METHODS':12s} {'PATH':38s} SUMMARY",
+            "-" * 96,
+        ]
+        for pth, ops in paths_d.items():
+            if not isinstance(ops, dict):
+                continue
+            methods = ",".join(m.upper() for m in ops.keys())
+            first_op = next(iter(ops.values()), {})
+            summ = str((first_op or {}).get("summary") or "") if isinstance(first_op, dict) else ""
+            lines.append(f"{methods[:11]:12s} {str(pth)[:37]:38s} {summ[:44]}")
+        return "\n".join(lines)
+
     return json.dumps(payload, indent=2)
+
+
+def _build_showcase_payload(
+    base_url: str,
+    *,
+    opened: bool = False,
+    http_status: int | None = None,
+) -> dict[str, Any]:
+    """Enumerate local /showcase URL and verified public/media & docs/media assets with byte sizes."""
+    base = str(base_url or "http://127.0.0.1:8192").strip().rstrip("/")
+    pub_assets: list[dict[str, Any]] = []
+    doc_assets: list[dict[str, Any]] = []
+
+    pub_dir = BASE_DIR / "public" / "media"
+    if pub_dir.is_dir():
+        for p in sorted(pub_dir.iterdir(), key=lambda x: x.name):
+            if p.is_file():
+                sz = p.stat().st_size
+                pub_assets.append({
+                    "name": p.name,
+                    "scope": "public/media",
+                    "rel_path": f"public/media/{p.name}",
+                    "path": str(p),
+                    "bytes": sz,
+                    "kb": round(sz / 1024.0, 1),
+                    "url": f"{base}/media/{urllib.parse.quote(p.name)}",
+                })
+
+    doc_dir = BASE_DIR / "docs" / "media"
+    if doc_dir.is_dir():
+        for p in sorted(doc_dir.iterdir(), key=lambda x: x.name):
+            if p.is_file():
+                sz = p.stat().st_size
+                doc_assets.append({
+                    "name": p.name,
+                    "scope": "docs/media",
+                    "rel_path": f"docs/media/{p.name}",
+                    "path": str(p),
+                    "bytes": sz,
+                    "kb": round(sz / 1024.0, 1),
+                    "url": None,
+                })
+
+    all_assets = pub_assets + doc_assets
+    payload: dict[str, Any] = {
+        "ok": True,
+        "service": "zoth-autobot",
+        "version": autobot_server.VERSION,
+        "showcase_url": f"{base}/showcase",
+        "workstation_url": f"{base}/",
+        "openapi_url": f"{base}/api/openapi.json",
+        "showcase_html_exists": (BASE_DIR / "public" / "showcase.html").is_file(),
+        "public_media_count": len(pub_assets),
+        "docs_media_count": len(doc_assets),
+        "total_assets": len(all_assets),
+        "total_bytes": sum(a["bytes"] for a in all_assets),
+        "public_media": pub_assets,
+        "docs_media": doc_assets,
+        "assets": all_assets,
+        "opened": bool(opened),
+    }
+    if http_status is not None:
+        payload["showcase_http_status"] = int(http_status)
+    return payload
 
 
 def _emit_output(cmd: str, raw_or_obj: Any, *, table: bool = False) -> None:
@@ -532,6 +633,12 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_bcln.add_argument("bot_id", help="Source bot slug ID")
     p_bcln.add_argument("--name", default="", help="New display name for the cloned bot")
     p_bcln.add_argument("--cwd", default="", help="Optional target workspace path for the cloned bot")
+
+    p_oa = sub.add_parser("openapi", help="Output the OpenAPI 3.1.0 machine-readable API specification")
+    p_oa.add_argument("--out", default="", help="Optional output file path (prints JSON to stdout when omitted)")
+
+    p_sc = sub.add_parser("showcase", help="List local /showcase URL and verified public/media & docs/media assets")
+    p_sc.add_argument("--open", action="store_true", help="Open the local /showcase page in the default web browser")
 
     sub.add_parser("mcp", help="Run JSON-RPC 2.0 stdio MCP server")
 
@@ -922,6 +1029,33 @@ def run_cli(argv: list[str] | None = None) -> int:
                 print(json.dumps({"ok": False, "error": str(exc), "bot_id": args.bot_id}, indent=2))
                 return 1
 
+        if cmd == "openapi":
+            spec = autobot_server.build_openapi_spec(host_url=args.url.rstrip("/"))
+            if args.out:
+                raw_oa = json.dumps(spec, indent=2, ensure_ascii=False)
+                out_p = Path(args.out).expanduser()
+                try:
+                    out_p.write_text(raw_oa + "\n", encoding="utf-8")
+                except OSError as exc:
+                    print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                    return 1
+                print(json.dumps({"ok": True, "written": str(out_p), "bytes": len(raw_oa), "paths": len(spec.get("paths") or {})}))
+            else:
+                _emit_output("openapi", spec, table=args.table and not args.json)
+            return 0
+
+        if cmd == "showcase":
+            opened = False
+            sc_url = f"{args.url.rstrip('/')}/showcase"
+            if args.open:
+                try:
+                    opened = bool(webbrowser.open(sc_url))
+                except Exception:
+                    opened = False
+            payload_sc = _build_showcase_payload(args.url, opened=opened)
+            _emit_output("showcase", payload_sc, table=args.table and not args.json)
+            return 0
+
         if cmd == "watch":
             import time as _time
             eng = autobot_server.AutoBotEngine()
@@ -1135,6 +1269,29 @@ def run_cli(argv: list[str] | None = None) -> int:
             method="POST",
             body={"name": args.name, "project_path": args.cwd},
         )
+    elif cmd == "openapi":
+        code, text = _http_call(args.url, "/api/openapi.json")
+        if 200 <= code < 300 and args.out:
+            out_p = Path(args.out).expanduser()
+            try:
+                out_p.write_text(text + ("\n" if not text.endswith("\n") else ""), encoding="utf-8")
+            except OSError as exc:
+                print(json.dumps({"ok": False, "error": "write_failed", "file": str(out_p), "message": str(exc)}))
+                return 1
+            print(json.dumps({"ok": True, "written": str(out_p), "bytes": len(text)}))
+            return 0
+    elif cmd == "showcase":
+        sc_code, _ = _http_call(args.url, "/showcase", method="HEAD", timeout=2.0)
+        opened = False
+        sc_url = f"{args.url.rstrip('/')}/showcase"
+        if args.open:
+            try:
+                opened = bool(webbrowser.open(sc_url))
+            except Exception:
+                opened = False
+        payload_sc = _build_showcase_payload(args.url, opened=opened, http_status=sc_code)
+        _emit_output("showcase", payload_sc, table=args.table and not args.json)
+        return 0
     elif cmd == "watch":
         import time as _time
         interval = max(0.2, float(args.interval or 3.0))

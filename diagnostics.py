@@ -14,6 +14,7 @@ from typing import Any
 import bridge
 import context_monitor
 import governor
+import runtime_integrator
 
 ROOT = Path(__file__).resolve().parent
 
@@ -32,7 +33,7 @@ def _read_rss_mb() -> float:
 
 def run_doctor(
     *,
-    version: str = "4.2.0",
+    version: str = "4.3.0",
     check_bridges: bool = True,
     check_wrappers: bool = True,
 ) -> dict[str, Any]:
@@ -167,6 +168,46 @@ def run_doctor(
                     f"Wrapper drift detected across {', '.join(contents.keys())}",
                 )
 
+    # 10. Multi-Runtime MCP & Skill Hooks (AGY, Hermes + profiles, Meta Muse Code)
+    try:
+        integ = runtime_integrator.get_integration_status()
+        ready_cnt = int(integ.get("ready_count") or 0)
+        total_rt = int(integ.get("total_runtimes") or 0)
+        rts = integ.get("runtimes") or {}
+        parts: list[str] = []
+        agy_info = rts.get("agy") or {}
+        parts.append("AGY" if agy_info.get("ready") else "AGY pending")
+        hermes_info = rts.get("hermes") or {}
+        prof_tot = int(hermes_info.get("profiles_total") or 0)
+        prof_lnk = int(hermes_info.get("profiles_linked") or 0)
+        if prof_tot > 0:
+            h_txt = f"Hermes {prof_lnk}/{prof_tot} profiles"
+            if not hermes_info.get("ready"):
+                h_txt += " pending"
+            parts.append(h_txt)
+        else:
+            parts.append("Hermes" if hermes_info.get("ready") else "Hermes pending")
+        muse_info = rts.get("muse") or {}
+        parts.append("Muse" if muse_info.get("ready") else "Muse pending")
+        _add(
+            "runtime_integrations",
+            "Multi-Runtime MCP & Skill Hooks",
+            "pass" if total_rt > 0 and ready_cnt == total_rt else "warn",
+            f"{ready_cnt}/{total_rt} ready ({', '.join(parts)})",
+            extra={
+                "ready_count": ready_cnt,
+                "total_runtimes": total_rt,
+                "all_ready": bool(integ.get("all_ready")),
+            },
+        )
+    except Exception as exc:
+        _add(
+            "runtime_integrations",
+            "Multi-Runtime MCP & Skill Hooks",
+            "warn",
+            f"Integration probe failed: {exc}",
+        )
+
     passed = sum(1 for c in checks if c["status"] == "pass")
     warnings = sum(1 for c in checks if c["status"] == "warn")
     failed = sum(1 for c in checks if c["status"] == "fail")
@@ -188,7 +229,7 @@ def run_doctor(
     }
 
 
-def run_benchmark(*, iterations: int = 3, version: str = "3.2.0") -> dict[str, Any]:
+def run_benchmark(*, iterations: int = 3, version: str = "4.3.0") -> dict[str, Any]:
     """Run a repeatable cold, warm, incremental-append, and calibration benchmark."""
     iters = max(1, min(10, int(iterations or 3)))
 

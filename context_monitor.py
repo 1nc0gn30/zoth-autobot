@@ -760,6 +760,7 @@ class _SignalAccumulator:
 
             if "." in low:
                 low_len = len(low)
+                cand_domains: list[tuple[str, str]] = []
                 for m in _TLD_DOT_RE.finditer(low):
                     dot_pos = m.start()
                     end = m.end()
@@ -783,10 +784,16 @@ class _SignalAccumulator:
                     label = low[start:dot_pos]
                     if label in {"www", "api", "cdn", "static", "assets", "dev", "docs", "localhost"}:
                         continue
-                    self.domains[dom] += weight
-                    if label not in self.raw_entity_counts:
-                        self.entity_types[label] = "domain"
-                    self.raw_entity_counts[label] += weight
+                    cand_domains.append((dom, label))
+                # Skip multi-domain fleet/catalog JSON dumps in non-user tool output so unrelated
+                # domains from /api/overview or directory listings never pollute dominant focus.
+                distinct_doms = {d for d, _ in cand_domains}
+                if role == "user" or len(distinct_doms) < 4:
+                    for dom, label in cand_domains:
+                        self.domains[dom] += weight
+                        if label not in self.raw_entity_counts:
+                            self.entity_types[label] = "domain"
+                        self.raw_entity_counts[label] += weight
 
             if role == "user":
                 clean_u = _clean_user_text(scan_text)

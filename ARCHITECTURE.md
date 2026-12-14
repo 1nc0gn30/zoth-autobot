@@ -1,6 +1,6 @@
-# Zoth AutoBot (`zoth-autobot` · v4.1.0) — Architecture Reference
+# Zoth AutoBot (`zoth-autobot` · v4.3.0) — Architecture Reference
 
-This document specifies the internal dataflow, routing sequence, security boundaries, and module layout of `zoth-autobot`, a zero-dependency Python 3.10+ daemon (`127.0.0.1:8192`), 18-tool JSON-RPC 2.0 stdio MCP server, ZothOS CLI, and Bot Fleet Studio web surface governing specialist project bots across **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code**.
+This document specifies the internal dataflow, routing sequence, security boundaries, and module layout of `zoth-autobot`, a zero-dependency Python 3.10+ daemon (`127.0.0.1:8192`, 56 OpenAPI 3.1 routes), 18-tool annotated JSON-RPC 2.0 stdio MCP server, ZothOS CLI, and Bot Fleet Studio web surface governing specialist project bots across **Antigravity (AGY)**, **multi-profile Hermes Agent**, and **Meta Muse Code**. For day-to-day CLI/API workflows, see [`docs/RECIPES.md`](docs/RECIPES.md).
 
 ---
 
@@ -33,12 +33,12 @@ flowchart TD
     end
 
     subgraph SURFACES["Control Surfaces & Delivery"]
-        SRV["server.py (HTTP/SSE :8192, /api/*, /metrics, SVG-Sandboxed Media, public/* UI)"]
-        MCP["mcp_server.py (JSON-RPC 2.0 Stdio Server - 18 Tools)"]
-        CLI["cli.py (zoth-autobot CLI - JSON, --table, --local, watch)"]
+        SRV["server.py (HTTP/SSE :8192, 56 OpenAPI Routes, /api/windows, /showcase, /metrics)"]
+        MCP["mcp_server.py (JSON-RPC 2.0 Stdio Server - 18 Annotated Tools)"]
+        CLI["cli.py (zoth-autobot CLI - JSON, --table, --local, openapi, showcase, watch)"]
         NOTIF["notify.py (Pinned-IP HMAC-SHA256 Webhooks & notify-send)"]
         PEERS["peers.py (Tailscale/LAN Peer Fleet Fan-Out, max 8 nodes)"]
-        DIAG["diagnostics.py (9-Point Doctor & Latency/RSS Benchmark)"]
+        DIAG["diagnostics.py (10-Point Doctor & Latency/RSS Benchmark)"]
     end
 
     subgraph BRIDGES["Local Sovereign Bridges"]
@@ -166,35 +166,37 @@ The deterministic 9-scenario calibration proof suite (`governor.run_calibration_
 |---|---|---|
 | `context_monitor.py` | ~2,737L | Multi-runtime session scanner for AGY JSONL, multi-profile Hermes SQLite WAL DBs, and Meta Muse Code JSONL; `os.scandir()` indexes, 64-stripe incremental tail parsers, sibling family clustering, burn velocity (`tok/min`), and `scan_all_runtimes()`. |
 | `bridge.py` | ~2,064L | Atomic `fcntl.flock` state & JSONL ledger persistence, Zoth Bot OS (`:8190`) non-destructive sync, TTL-cached Chronicle Vault (`:8161`) continuity recall, Bot CRUD (`create_custom_bot`, `update_bot`, `delete_bot`, `restore_bot`, Empty Trash, Bot Export/Import/Clone), Bot Activity Feed, and portable state backup/restore. |
-| `server.py` | ~1,995L | Multi-threaded HTTP/1.1 + SSE daemon on `127.0.0.1:8192`, `AutoBotEngine` background scan loop, REST API routes, `/metrics` Prometheus 0.0.4 exposition, transition alert ring buffer (`deque(maxlen=64)`), CSRF/CORS/CSP security headers, and static asset serving. |
+| `server.py` | ~2,300L | Multi-threaded HTTP/1.1 + SSE daemon on `127.0.0.1:8192`, `AutoBotEngine` background scan loop, 56 REST/SSE/media routes including `GET /api/openapi.json` (OpenAPI 3.1.0), `GET /api/windows` & `GET /api/windows/<id>` aliases, `/showcase`, RFC 9110 `206 Partial Content` media streaming, `/metrics` Prometheus 0.0.4 exposition, transition alert ring buffer (`deque(maxlen=64)`), and CSRF/CORS/CSP security headers. |
 | `governor.py` | ~1,989L | 5-axis Schmitt-Trigger equilibrium governor (`GovernorPolicy`, `evaluate_session`), cross-agent handoff detection (`compute_cross_agent_handoffs`), chronological replay (`replay_session_trajectory`), 5%-95% tipping sweep (`sweep_threshold_sensitivity`), 9-scenario calibration proofs, and task auto-router (`route_prompt_to_bot`). |
-| `cli.py` | ~1,107L | Global `zoth-autobot` CLI supporting both HTTP daemon calls and `--local` offline execution, JSON default output, aligned `--table` terminal UI with ASCII fill bars, live `watch` monitor, Bot Studio CRUD/Export/Import/Clone, and `mcp` launcher. |
+| `cli.py` | ~1,300L | Global `zoth-autobot` CLI supporting both HTTP daemon calls and `--local` offline execution, JSON default output, aligned `--table` terminal UI with ASCII fill bars, `openapi`, `showcase`, live `watch` monitor, Bot Studio CRUD/Export/Import/Clone, and `mcp` launcher. |
 | `synthesizer.py` | ~775L | 8-archetype bot blueprint synthesizer (`synthesize_blueprint`), `sanitize_prompt_fragment()` secret redaction & prompt-injection fencing, and `build_handoff_brief()` sanitized Markdown/JSON handoff brief compiler. |
-| `mcp_server.py` | ~736L | Zero-dependency JSON-RPC 2.0 stdio MCP server (`zoth-autobot mcp`) exposing 18 tools (`autobot_scan_windows` through `autobot_backfill_corpus`), `ping`, and strict notification compliance. |
+| `mcp_server.py` | ~820L | Zero-dependency JSON-RPC 2.0 stdio MCP server (`zoth-autobot mcp`) exposing 18 tools (`autobot_scan_windows` through `autobot_backfill_corpus`) with standard MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `ping`, and strict notification compliance. |
 | `backfill.py` | ~497L | Full-history multi-runtime corpus harvester (`run_corpus_backfill`): scans AGY + multi-profile Hermes + Muse archives, strips subagent/generic noise, clusters sibling repo families, respects Trash deletions, previews dry-run candidates, and batch-forges/evolves bots. |
 | `bot_activity.py` | ~486L | Workspace-confined git commit & touched-file scanner (`scan_workspace_git_activity`), bounded media/artifact scanner (`scan_workspace_media`), safe media path resolver (`resolve_safe_bot_media_path`), Workspace Auto-Harvest metadata extraction, and `build_bot_dossier()`. |
 | `notify.py` | ~375L | Opt-in sovereign alert delivery: explicit CIDR allowlist, socket-layer `resolve_sovereign_ip()` + `build_pinned_opener()`, HMAC-SHA256 signing (`compute_signature`), per-session cooldown dedupe, and optional local `notify-send`. |
 | `runtime_integrator.py` | ~368L | Non-destructive MCP + standing rule/skill installer (`get_integration_status`, `install_runtime_integrations`) across AGY, Hermes (main + all profiles), and Meta Muse Code with timestamped `.bak` backups. |
 | `peers.py` | ~348L | Concurrent `ThreadPoolExecutor` multi-host Tailscale/LAN peer fleet aggregator (`probe_peer`, `aggregate_peer_fleet`), max 8 nodes, 15s TTL cache, 1 MiB response cap, reusing pinned-IP SSRF defense. |
 | `lifecycle.py` | ~285L | Fleet hygiene auditor (`audit_fleet_hygiene`, 0-100 health score), duplicate pair detection, dormant bot audit, and memory-preserving duplicate consolidation (`consolidate_duplicate_bots`). |
-| `diagnostics.py` | ~265L | 9-point operational self-diagnostic (`run_doctor`) and repeatable latency/RSS benchmark harness (`run_benchmark`). |
+| `diagnostics.py` | ~305L | 10-point operational self-diagnostic (`run_doctor`, including Check #10 `Multi-Runtime MCP & Skill Hooks`) and repeatable latency/RSS benchmark harness (`run_benchmark`). |
 | `git_enricher.py` | ~263L | TTL-cached, `WORKSPACE_ROOT`-confined git & project manifest enricher (`enrich_workspace`) using a single `git status --porcelain=v1 -b` fork with hooks/fsmonitor disabled. |
 
 ### Frontend Control Surface Files (`public/`)
 
 | File | Size | Responsibility |
 |---|---|---|
-| `public/index.html` | ~831L | Semantic 4-tab workstation shell (`01 · Live Agent Radar`, `02 · Calibration Lab & Simulator`, `03 · Bot Fleet Studio & Builder`, `04 · Policy, Ledger & Ops`), Schema.org JSON-LD (`WebApplication` + `FAQPage`), OpenGraph/Twitter meta tags, and embedded `?embed=1&theme=` support. |
-| `public/app.js` | ~3,569L | Vanilla ES6 SSE/polling controller, Tab 01 Radar search/sort/replay/brief, Tab 02 What-If Lab & 5%-95% SVG tipping curve, Tab 03 Bot Fleet Studio (Compact Table & Pagination, Work Dossiers, Media Lightbox, Activity Feed, Trash/Restore/Empty Trash, Custom Bot Builder with Workspace Auto-Harvest, Bot Export/Import/Clone, Runtime Integration Hub, Live Auto-Route Tester, Backfill Console, Peer Fleet), and Tab 04 Policy/Backup/Doctor UI. |
-| `public/autobot_engine.js` | ~863L | Shared UMD pure-JS engine powering static Netlify offline previews (`buildOfflineBundle`, 5-axis simulator, 9-scenario proof mirror, sanitizer, offline Handoff Brief generator, formula-safe CSV/Markdown exporter), verified directly via `node --test tests/test_frontend_engine.mjs`. |
-| `public/styles.css` | ~2,635L | Dual-theme Obsidian Gold (`dark`) and Editorial Ivory (`light`) styling (`public/zoth-ui.css` provides shared `@zoth/ui` design tokens), responsive desktop/tablet/mobile layouts, 44px minimum touch targets, and sticky mobile navigation. |
+| `public/index.html` | ~890L | Semantic 4-tab workstation shell (`01 · Live Agent Radar`, `02 · Calibration Lab & Simulator`, `03 · Bot Fleet Studio & Builder`, `04 · Policy, Ledger & Ops`), 5-clip `#showreel-modal`, Schema.org JSON-LD (`WebApplication` + `FAQPage`), OpenGraph/Twitter meta tags, and embedded `?embed=1&theme=` support. |
+| `public/showcase.html` | ~1,520L | Standalone dual-theme (Obsidian Dark / Editorial Ivory Light) `/showcase` surface hosting the 15s 60fps launch showreel, 2×2 grid of all 4 live UI & CLI walkthrough videos, OpenAPI 3.1 link, and copyable multi-runtime quickstart tabs. |
+| `public/app.js` | ~4,390L | Vanilla ES6 SSE/polling controller, 5-clip showreel modal controller, Tab 01 Radar search/sort/replay/brief, Tab 02 What-If Lab & 5%-95% SVG tipping curve, Tab 03 Bot Fleet Studio (Compact Table & Pagination, Work Dossiers, Media Lightbox, Activity Feed, Trash/Restore/Empty Trash, Custom Bot Builder with Workspace Auto-Harvest, Bot Export/Import/Clone, Runtime Integration Hub, Live Auto-Route Tester, Backfill Console, Peer Fleet), and Tab 04 Policy/Backup/Doctor UI. |
+| `public/autobot_engine.js` | ~993L | Shared UMD pure-JS engine powering static Netlify offline previews (`buildOfflineBundle`, 5-axis simulator, 9-scenario proof mirror, sanitizer, offline Handoff Brief generator, formula-safe CSV/Markdown exporter), verified directly via `node --test tests/test_frontend_engine.mjs`. |
+| `public/styles.css` | ~3,210L | Dual-theme Obsidian Gold (`dark`) and Editorial Ivory (`light`) styling (`public/zoth-ui.css` provides shared `@zoth/ui` design tokens), responsive desktop/tablet/mobile layouts, 44px minimum touch targets, zero `filter: blur`, and sticky mobile navigation. |
 
 ---
 
-## 6. Wave 12 (`v4.1.0`) Studio & Portability Extensions
+## 6. Wave 12–13 (`v4.1.0`–`v4.3.0`) Studio, OpenAPI & MCP Annotation Extensions
 
-- **Workspace Auto-Harvest:** One-click confined inspection of a local repo in the Custom Bot Builder that pre-fills bot name, slug, stack archetype, git branch/manifests, verified test/build commands, and initial pinned memories without manual form entry.
-- **Bot Export / Import / Clone:** Portable per-bot JSON export (`zoth-autobot bot-export <id>`), validated import with slug-collision protection (`zoth-autobot bot-import <file>`), and 1-click bot cloning (`zoth-autobot bot-clone <id>`) synced cleanly to Zoth Bot OS (`:8190`) and recorded in the Bot Activity Feed.
-- **Compact Table & Pagination:** Toggleable Card / Compact Table view with page size controls in Tab 03 (`Bot Fleet Studio`) so large fleets (76+ synced bots) remain fast to scan, sort, filter, and operate on desktop, tablet, and mobile.
-- **Empty Trash:** Safe bulk purge for soft-deleted bots in Tab 03 Trash alongside per-bot 1-click Restore.
-- **Zoth Studio v2 Live Auto-Route & Integration Readiness:** Native integration status badges (`AGY`, `Hermes + profiles`, `Meta Muse Code`) and an inline `POST /api/route` probe (with offline fallback) directly on `/tools/zoth-autobot`.
+- **OpenAPI 3.1 Introspection (`GET /api/openapi.json`):** Zero-dependency machine-readable OpenAPI 3.1.0 schema enumerating all **56 HTTP, SSE, and Range-streamed media routes**, exportable via `zoth-autobot openapi [--out file]`.
+- **`/api/windows` Official Alias:** `GET /api/windows` and `GET /api/windows/<session_id>` mirror `/api/sessions` and `/api/sessions/<session_id>` directly for tooling that standardizes on context-window terminology.
+- **Standard MCP Tool Annotations (`mcp_server.py`):** All 18 stdio MCP tools publish standard MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients (**AGY**, **Hermes**, **Meta Muse Code**, **Claude Desktop**) can safely auto-approve read-only inspection calls while gating mutating operations (`autobot_forge_bot`, `autobot_bot_studio`, `autobot_backfill_corpus`).
+- **10-Check Operational Doctor (`diagnostics.py`):** Adds Check #10 (`Multi-Runtime MCP & Skill Hooks`) verifying live AGY, multi-profile Hermes, and Meta Muse Code hook readiness alongside runtime, lock, reader, proof, bridge, and CLI parity checks.
+- **5-Video Showcase & Operator Cookbook:** Standalone `/showcase` surface (`zoth-autobot showcase`) and 5-clip `#showreel-modal` covering the 15s showreel plus 4 UI/CLI walkthroughs, paired with runnable operator playbooks in [`docs/RECIPES.md`](docs/RECIPES.md).
+- **Workspace Auto-Harvest & Portable Bot Fleet Studio:** Confined local repo inspection in Custom Bot Builder, portable per-bot Export/Import/Clone (`zoth-autobot bot-export` / `bot-import` / `bot-clone`), Compact Table & Pagination for 76+ synced bots, Empty Trash bulk purge, and Zoth Studio v2 live Integration Readiness + Auto-Route Probe on `/tools/zoth-autobot`.

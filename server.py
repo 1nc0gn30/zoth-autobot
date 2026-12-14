@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.2.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
+Zoth AutoBot v4.3.0 — Context-Window-Aware Autonomous Bot Governor Server (Port 8192).
 
 Zero-dependency Python 3 stdlib ThreadingHTTPServer with:
   - Single-flight serialized background AGY, Hermes & Meta Muse Code context-window watcher
@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 DEFAULT_PORT = 8192
 MAX_JSON_BODY_BYTES = 2_000_000
 MAX_SSE_SUBSCRIBERS = 64
@@ -56,6 +56,356 @@ import synthesizer
 
 PUBLIC_DIR = BASE_DIR / "public"
 _TS_NET_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$")
+_SAFE_HOST_HDR_RE = re.compile(r"^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::\d{1,5})?$")
+
+
+def build_openapi_spec(host_url: str = "http://127.0.0.1:8192") -> dict[str, Any]:
+    """Build a zero-dependency OpenAPI 3.1.0 specification covering all live Zoth AutoBot routes."""
+    clean_server = str(host_url or "http://127.0.0.1:8192").strip().rstrip("/") or "http://127.0.0.1:8192"
+
+    def _json_resp(desc: str, schema_ref: str | None = None) -> dict[str, Any]:
+        schema: dict[str, Any] = {"$ref": f"#/components/schemas/{schema_ref}"} if schema_ref else {"type": "object"}
+        return {"description": desc, "content": {"application/json": {"schema": schema}}}
+
+    def _op(
+        op_id: str,
+        summary: str,
+        tag: str,
+        *,
+        params: list[dict[str, Any]] | None = None,
+        req_body: dict[str, Any] | None = None,
+        responses: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        obj: dict[str, Any] = {
+            "operationId": op_id,
+            "summary": summary,
+            "tags": [tag],
+            "responses": responses or {"200": _json_resp("Successful JSON response", "OkResponse")},
+        }
+        if params:
+            obj["parameters"] = params
+        if req_body:
+            obj["requestBody"] = req_body
+        return obj
+
+    def _qparam(name: str, desc: str, schema: dict[str, Any] | None = None, *, required: bool = False) -> dict[str, Any]:
+        return {
+            "name": name,
+            "in": "query",
+            "required": required,
+            "description": desc,
+            "schema": schema or {"type": "string"},
+        }
+
+    def _pparam(name: str, desc: str) -> dict[str, Any]:
+        return {
+            "name": name,
+            "in": "path",
+            "required": True,
+            "description": desc,
+            "schema": {"type": "string"},
+        }
+
+    def _json_body(desc: str, props: dict[str, Any], *, required: list[str] | None = None) -> dict[str, Any]:
+        schema: dict[str, Any] = {"type": "object", "properties": props}
+        if required:
+            schema["required"] = required
+        return {
+            "required": True,
+            "description": desc,
+            "content": {"application/json": {"schema": schema}},
+        }
+
+    runtime_param = _qparam("runtime", "Filter by agent runtime", {"type": "string", "enum": ["all", "agy", "hermes", "muse"], "default": "all"})
+    refresh_param = _qparam("refresh", "Bypass short scan cache when set to 1/true", {"type": "string", "enum": ["0", "1"]})
+    session_id_param = _pparam("session_id", "Monitored session ID (e.g. agy:..., hermes:..., muse:...)")
+    bot_id_param = _pparam("id", "Canonical bot slug ID")
+    sim_body = _json_body(
+        "Synthetic or live session profile for 5-axis Governor evaluation",
+        {
+            "prompt": {"type": "string"},
+            "runtime": {"type": "string", "enum": ["agy", "hermes", "muse"]},
+            "context_fill_ratio": {"type": "number"},
+            "turn_count": {"type": "integer"},
+            "mutation_count": {"type": "integer"},
+            "error_count": {"type": "integer"},
+            "dwell_ticks": {"type": "integer"},
+            "recurrence_count": {"type": "integer"},
+            "compaction_count": {"type": "integer"},
+            "prev_decision": {"type": "string", "enum": ["HOLD_OBSERVE", "INCUBATING", "FORGE_BOT"]},
+            "use_live_bots": {"type": "boolean"},
+            "policy_overrides": {"type": "object"},
+        },
+        required=["prompt"],
+    )
+
+    paths: dict[str, Any] = {
+        "/health": {
+            "get": _op("getHealth", "Daemon liveness, mode, scan count & SSE subscriber telemetry", "Observability", responses={"200": _json_resp("Health status", "HealthResponse")}),
+        },
+        "/metrics": {
+            "get": _op("getMetrics", "Prometheus / OpenMetrics 0.0.4 telemetry exposition", "Observability", responses={"200": {"description": "OpenMetrics plain-text exposition", "content": {"text/plain; version=0.0.4": {"schema": {"type": "string"}}}}}),
+        },
+        "/showcase": {
+            "get": _op("getShowcase", "Standalone dual-theme product showcase page with 60fps showreel", "Media & Showcase", responses={"200": {"description": "HTML showcase document", "content": {"text/html": {"schema": {"type": "string"}}}}}),
+        },
+        "/media/{file}": {
+            "get": _op("getMediaAsset", "Stream showcase media asset with RFC 9110 Accept-Ranges / 206 Partial Content support", "Media & Showcase", params=[_pparam("file", "Media filename under public/media/")], responses={"200": {"description": "Full media asset bytes"}, "206": {"description": "Partial byte range content"}, "404": _json_resp("Media asset not found", "ErrorResponse"), "416": {"description": "Invalid Range header"}}),
+        },
+        "/api/openapi.json": {
+            "get": _op("getOpenApiSpec", "OpenAPI 3.1.0 machine-readable API specification", "Observability", responses={"200": _json_resp("OpenAPI 3.1.0 document")}),
+        },
+        "/api/overview": {
+            "get": _op("getOverview", "Unified workstation snapshot across sessions, handoffs, fleet, hygiene & policy", "Sessions & Windows", params=[refresh_param]),
+        },
+        "/api/sessions": {
+            "get": _op("listSessions", "List evaluated AGY, Hermes & Meta Muse Code context windows", "Sessions & Windows", params=[runtime_param, refresh_param], responses={"200": _json_resp("Evaluated session verdicts", "SessionListResponse")}),
+        },
+        "/api/windows": {
+            "get": _op("listWindows", "Official alias for /api/sessions returning live agent context windows", "Sessions & Windows", params=[runtime_param, refresh_param], responses={"200": _json_resp("Evaluated session verdicts", "SessionListResponse")}),
+        },
+        "/api/sessions/{session_id}": {
+            "get": _op("getSession", "Fetch a single evaluated session verdict by session_id", "Sessions & Windows", params=[session_id_param], responses={"200": _json_resp("Session verdict"), "404": _json_resp("Session not found", "ErrorResponse")}),
+        },
+        "/api/windows/{session_id}": {
+            "get": _op("getWindow", "Official alias for /api/sessions/{session_id}", "Sessions & Windows", params=[session_id_param], responses={"200": _json_resp("Session verdict"), "404": _json_resp("Session not found", "ErrorResponse")}),
+        },
+        "/api/replay/{session_id}": {
+            "get": _op("replaySession", "Chronologically replay a session's Schmitt-Trigger trajectory to find tipping step", "Sessions & Windows", params=[session_id_param], responses={"200": _json_resp("Trajectory replay"), "404": _json_resp("Session not found", "ErrorResponse")}),
+        },
+        "/api/timeline": {
+            "get": _op("getTimeline", "Rolling Compaction Horizon Timeline & Burn-Rate sparkline telemetry", "Sessions & Windows", params=[runtime_param, refresh_param, _qparam("limit", "Maximum horizon rows (1-100)", {"type": "integer", "default": 24}), _qparam("include_subagents", "Include worker subagent windows", {"type": "string", "enum": ["0", "1"]})]),
+        },
+        "/api/handoffs": {
+            "get": _op("listHandoffs", "Active cross-agent (AGY/Hermes/Muse) handoff clusters enriched with Chronicle Vault", "Continuity & Handoffs", params=[refresh_param]),
+        },
+        "/api/handoff-brief/{session_id}": {
+            "get": _op("getHandoffBrief", "Compile a secret-redacted, prompt-injection-sanitized Context Handoff Brief", "Continuity & Handoffs", params=[session_id_param, _qparam("format", "Output format", {"type": "string", "enum": ["json", "md"], "default": "json"}), _qparam("vault", "Include Chronicle Vault warnings (1/0)", {"type": "string", "enum": ["0", "1"], "default": "1"})], responses={"200": _json_resp("Sanitized handoff brief JSON or Markdown"), "404": _json_resp("Session not found", "ErrorResponse")}),
+        },
+        "/api/continuity/project": {
+            "get": _op("getProjectContinuity", "Query Chronicle Vault (:8161) continuity recall bridge for open loops & warnings", "Continuity & Handoffs", params=[_qparam("q", "Search query or topic"), _qparam("project", "Canonical project slug"), refresh_param]),
+        },
+        "/api/simulate/session": {
+            "post": _op("simulateSession", "Run a What-If session profile through the 5-axis Schmitt-Trigger Governor", "Governor & Calibration", req_body=sim_body),
+        },
+        "/api/simulate/sweep": {
+            "post": _op("simulateSweep", "Run a 5%..95% fill and threshold sensitivity sweep for a session profile", "Governor & Calibration", req_body=sim_body),
+        },
+        "/api/evaluate": {
+            "post": _op("evaluateContext", "Score an arbitrary synthetic or live context trajectory without spawning", "Governor & Calibration", req_body=sim_body),
+        },
+        "/api/calibration": {
+            "get": _op("getCalibrationProofs", "Execute the 9-scenario deterministic Over-Bot / Under-Bot mathematical proof suite", "Governor & Calibration"),
+        },
+        "/api/doctor": {
+            "get": _op("runDoctor", "Execute 10 operational self-diagnostics across storage, runtimes, proofs, bridges, wrappers & hooks", "Observability", params=[_qparam("bridges", "Probe live :8190 and :8161 bridges (1/0)", {"type": "string", "enum": ["0", "1"], "default": "1"})], responses={"200": _json_resp("Doctor report", "DoctorResponse")}),
+        },
+        "/api/analytics": {
+            "get": _op("getAnalytics", "Equilibrium block rate, operator precision, runtime split & archetype distribution", "Observability", params=[refresh_param]),
+        },
+        "/api/alerts": {
+            "get": _op("listAlerts", "Inspect buffered equilibrium state-transition alerts", "Alerts & Peers", params=[_qparam("limit", "Max alerts (1-64)", {"type": "integer", "default": 30}), _qparam("severity", "Filter by severity", {"type": "string", "enum": ["", "critical", "high"]})]),
+        },
+        "/api/alerts/clear": {
+            "post": _op("clearAlerts", "Clear buffered transition alerts", "Alerts & Peers"),
+        },
+        "/api/alerts/test-webhook": {
+            "post": _op("testWebhook", "Send an HMAC-SHA256 signed test alert to a sovereign loopback/LAN/Tailscale webhook URL", "Alerts & Peers", req_body=_json_body("Optional webhook override", {"webhook_url": {"type": "string"}, "secret": {"type": "string"}})),
+        },
+        "/api/peers": {
+            "get": _op("listPeers", "Aggregate multi-host Tailscale/LAN sovereign Zoth AutoBot peers", "Alerts & Peers", params=[refresh_param]),
+        },
+        "/api/peers/probe": {
+            "post": _op("probePeer", "Probe a candidate loopback/LAN/Tailscale peer daemon URL", "Alerts & Peers", req_body=_json_body("Peer URL to probe", {"peer_url": {"type": "string"}}, required=["peer_url"])),
+        },
+        "/api/bots": {
+            "get": _op("listBots", "List unified local & Zoth Bot OS (:8190) specialist bots", "Bot Fleet Studio"),
+        },
+        "/api/bots/create": {
+            "post": _op("createBot", "Create a custom specialist bot and optionally sync to Zoth Bot OS", "Bot Fleet Studio", req_body=_json_body("Custom bot specification", {"name": {"type": "string"}, "project_path": {"type": "string"}, "archetype": {"type": "string"}, "tagline": {"type": "string"}, "system_prompt": {"type": "string"}, "sync_to_bot_os": {"type": "boolean"}}, required=["name"]), responses={"201": _json_resp("Created bot record")}),
+        },
+        "/api/bots/import": {
+            "post": _op("importBot", "Import a portable zoth-autobot-bot/v1 JSON bundle", "Bot Fleet Studio", req_body=_json_body("Portable bot bundle payload", {"bundle": {"type": "object"}, "sync_to_bot_os": {"type": "boolean"}}), responses={"201": _json_resp("Imported bot record")}),
+        },
+        "/api/bots/deleted": {
+            "get": _op("listDeletedBots", "List soft-deleted bots currently in Trash", "Bot Fleet Studio"),
+        },
+        "/api/bots/activity": {
+            "get": _op("listBotActivity", "Query global bot lifecycle and auto-routing activity feed", "Bot Fleet Studio", params=[_qparam("limit", "Max events (1-400)", {"type": "integer", "default": 80}), _qparam("action", "Action filter (MADE|UPDATED|EVOLVED|ROUTED|DELETED|RESTORED|MERGED)"), _qparam("bot_id", "Filter by canonical bot ID")]),
+        },
+        "/api/bots/trash/empty": {
+            "post": _op("emptyBotTrash", "Permanently purge all soft-deleted bots from Trash", "Bot Fleet Studio"),
+        },
+        "/api/bots/{id}/detail": {
+            "get": _op("getBotDetail", "Inspect bot dossier: git commits, touched files, media artifacts, linked sessions & activity", "Bot Fleet Studio", params=[bot_id_param], responses={"200": _json_resp("Bot dossier"), "404": _json_resp("Bot not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/export": {
+            "get": _op("exportBot", "Export a single bot bundle as portable JSON or Markdown", "Bot Fleet Studio", params=[bot_id_param, _qparam("format", "Export format", {"type": "string", "enum": ["json", "md"], "default": "json"})], responses={"200": _json_resp("Portable bot bundle"), "404": _json_resp("Bot not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/media": {
+            "get": _op("getBotMedia", "Serve a confined workspace media artifact for a bot (SVG sandboxed, symlinks denied)", "Bot Fleet Studio", params=[bot_id_param, _qparam("file", "Workspace-relative file path", required=True)], responses={"200": {"description": "Confined artifact binary"}, "404": _json_resp("Bot or media not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/update": {
+            "post": _op("updateBot", "Update an existing specialist bot's fields and sync to Zoth Bot OS", "Bot Fleet Studio", params=[bot_id_param], req_body=_json_body("Fields to update", {"name": {"type": "string"}, "tagline": {"type": "string"}, "system_prompt": {"type": "string"}, "pinned_memories": {"type": "array", "items": {"type": "string"}}, "sync_to_bot_os": {"type": "boolean"}}), responses={"200": _json_resp("Updated bot record"), "404": _json_resp("Bot not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/delete": {
+            "post": _op("deleteBot", "Soft-delete a bot to Trash (or permanently delete with hard_delete=true)", "Bot Fleet Studio", params=[bot_id_param], req_body=_json_body("Deletion parameters", {"reason": {"type": "string"}, "hard_delete": {"type": "boolean"}, "sync_to_bot_os": {"type": "boolean"}}), responses={"200": _json_resp("Deletion result"), "404": _json_resp("Bot not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/restore": {
+            "post": _op("restoreBot", "Restore a soft-deleted bot from Trash and re-sync to Zoth Bot OS", "Bot Fleet Studio", params=[bot_id_param], req_body=_json_body("Restore options", {"sync_to_bot_os": {"type": "boolean"}}), responses={"200": _json_resp("Restored bot record"), "404": _json_resp("Deleted bot not found", "ErrorResponse")}),
+        },
+        "/api/bots/{id}/clone": {
+            "post": _op("cloneBot", "Clone an existing specialist bot into a new slug with optional workspace override", "Bot Fleet Studio", params=[bot_id_param], req_body=_json_body("Clone options", {"name": {"type": "string"}, "project_path": {"type": "string"}, "sync_to_bot_os": {"type": "boolean"}}), responses={"201": _json_resp("Cloned bot record"), "404": _json_resp("Bot not found", "ErrorResponse")}),
+        },
+        "/api/workspaces": {
+            "get": _op("listWorkspaces", "Discover local git/project workspaces under allowed roots for Custom Bot Builder", "Integrations & Routing", params=[_qparam("limit", "Max workspaces (1-200)", {"type": "integer", "default": 80})]),
+        },
+        "/api/workspaces/inspect": {
+            "get": _op("inspectWorkspace", "Auto-harvest archetype, manifests, branch, verified commands & memories for a local workspace", "Integrations & Routing", params=[_qparam("path", "Confined local workspace directory path", required=True)], responses={"200": _json_resp("Harvested workspace blueprint"), "400": _json_resp("Invalid path", "ErrorResponse"), "403": _json_resp("Path outside allowed roots", "ErrorResponse")}),
+        },
+        "/api/integrations": {
+            "get": _op("getIntegrations", "Inspect native MCP server & rule/skill hook status across AGY, Hermes & Meta Muse Code", "Integrations & Routing"),
+        },
+        "/api/integrations/install": {
+            "post": _op("installIntegrations", "Non-destructively wire AutoBot MCP + rules/skills into AGY, Hermes & Meta Muse Code", "Integrations & Routing", req_body=_json_body("Install parameters", {"runtimes": {"type": "array", "items": {"type": "string"}}, "dry_run": {"type": "boolean"}})),
+        },
+        "/api/route": {
+            "post": _op("routePromptToBot", "Auto-detect whether to USE_EXISTING_BOT, EVOLVE_EXISTING_BOT, FORGE_NEW_BOT, or NO_BOT_NEEDED", "Integrations & Routing", req_body=_json_body("Routing task context", {"prompt": {"type": "string"}, "workspace_path": {"type": "string"}, "runtime": {"type": "string", "enum": ["agy", "hermes", "muse"]}, "turn_count": {"type": "integer"}, "mutation_count": {"type": "integer"}, "record_usage": {"type": "boolean"}})),
+        },
+        "/api/backfill": {
+            "post": _op("runCorpusBackfill", "Scan historical AGY, multi-profile Hermes & Muse sessions to discover or forge missing project bots", "Integrations & Routing", req_body=_json_body("Backfill scan parameters", {"apply": {"type": "boolean"}, "max_age_days": {"type": "integer"}, "agy_limit": {"type": "integer"}, "hermes_limit": {"type": "integer"}, "muse_limit": {"type": "integer"}, "selected_slugs": {"type": "array", "items": {"type": "string"}}})),
+        },
+        "/api/fleet/audit": {
+            "get": _op("auditFleet", "Audit bot fleet for duplicate clusters, dormant bots & Fleet Health Score (0-100)", "Bot Fleet Studio"),
+        },
+        "/api/fleet/merge": {
+            "post": _op("mergeDuplicateBots", "Consolidate a duplicate bot into a canonical bot with zero-loss memory migration", "Bot Fleet Studio", req_body=_json_body("Merge bot IDs", {"keep_id": {"type": "string"}, "absorb_id": {"type": "string"}, "sync_to_bot_os": {"type": "boolean"}}, required=["keep_id", "absorb_id"])),
+        },
+        "/api/export/blueprint/{session_id}": {
+            "get": _op("exportBlueprint", "Export synthesized specialist bot blueprint for a session (Markdown or JSON)", "Bot Fleet Studio", params=[session_id_param, _qparam("format", "Export format", {"type": "string", "enum": ["md", "json"], "default": "md"})], responses={"200": _json_resp("Blueprint Markdown or JSON"), "404": _json_resp("Blueprint not found", "ErrorResponse")}),
+        },
+        "/api/state/export": {
+            "get": _op("exportState", "Export portable governor state snapshot (policy, calibration, snoozes, local bots & ledger)", "State & Policy", params=[_qparam("ledger", "Include audit ledger tail (1/0)", {"type": "string", "enum": ["0", "1"], "default": "1"})]),
+        },
+        "/api/state/import": {
+            "post": _op("importState", "Validate and atomically restore a portable governor state backup bundle", "State & Policy", req_body=_json_body("Backup bundle wrapper", {"bundle": {"type": "object"}, "merge_bots": {"type": "boolean"}})),
+        },
+        "/api/forge": {
+            "post": _op("forgeOrEvolveBot", "Forge a new specialist bot or evolve an existing bot from a session_id or blueprint", "Governor & Calibration", req_body=_json_body("Forge/evolve specification", {"session_id": {"type": "string"}, "blueprint": {"type": "object"}, "action": {"type": "string", "enum": ["FORGE_BOT", "EVOLVE_BOT"]}, "evolution_delta": {"type": "array", "items": {"type": "string"}}, "sync_to_bot_os": {"type": "boolean"}}), responses={"200": _json_resp("Evolved bot"), "201": _json_resp("Forged bot"), "400": _json_resp("Missing blueprint", "ErrorResponse")}),
+        },
+        "/api/feedback": {
+            "post": _op("submitFeedback", "Calibrate Governor threshold or snooze/unsnooze an entity via operator feedback", "Governor & Calibration", req_body=_json_body("Calibration feedback", {"feedback_type": {"type": "string", "enum": ["dismiss_overbot", "force_underbot", "approve", "snooze", "unsnooze", "reset_calibration"]}, "entity": {"type": "string"}, "session_id": {"type": "string"}, "snooze_minutes": {"type": "integer"}, "note": {"type": "string"}}, required=["feedback_type"])),
+        },
+        "/api/policy": {
+            "get": _op("getPolicy", "Read active Governor policy, adaptive calibration stats & snoozed entities", "State & Policy"),
+            "post": _op("updatePolicy", "Atomically update Governor policy parameters (mode, thresholds, webhook, peer URLs)", "State & Policy", req_body=_json_body("Partial policy update", {"mode": {"type": "string", "enum": ["observe", "copilot", "autonomous"]}, "spawn_threshold": {"type": "number"}, "pre_compaction_fill": {"type": "number"}, "sync_to_bot_os": {"type": "boolean"}, "webhook_url": {"type": "string"}, "peer_urls": {"type": "array", "items": {"type": "string"}}})),
+        },
+        "/api/ledger": {
+            "get": _op("listLedger", "Tail the decision, forge, feedback, policy & merge JSONL audit ledger", "State & Policy", params=[_qparam("limit", "Max ledger entries (1-200)", {"type": "integer", "default": 40}), _qparam("type", "Optional event type substring filter")]),
+        },
+        "/api/scan": {
+            "post": _op("triggerScan", "Trigger an immediate serialized multi-runtime scan and evaluation pass", "Sessions & Windows", req_body=_json_body("Scan trigger options", {"allow_autonomous": {"type": "boolean"}})),
+        },
+        "/api/events": {
+            "get": _op("streamEvents", "Server-Sent Events (SSE) live stream broadcasting scan summaries and transition alerts", "Observability", responses={"200": {"description": "SSE event stream (events: ready, scan, alert)", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "503": _json_resp("SSE subscriber cap reached", "ErrorResponse")}),
+        },
+    }
+
+    return {
+        "openapi": "3.1.0",
+        "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+        "info": {
+            "title": "Zoth AutoBot API",
+            "version": VERSION,
+            "summary": "Context-Window-Aware Autonomous Bot Governor for Antigravity (AGY), Hermes Agent & Meta Muse Code",
+            "description": (
+                "Zero-dependency local sovereign REST, SSE, and observability API for the 5-Axis Equilibrium Governor, "
+                "Cross-Agent Context Handoff Briefs, Multi-Runtime Auto-Router, Full-History Corpus Backfill, "
+                "and Bot Fleet Studio."
+            ),
+            "contact": {
+                "name": "Neal Frazier Tech (@1nc0gn30)",
+                "url": "https://github.com/1nc0gn30/zoth-autobot",
+            },
+            "license": {
+                "name": "MIT",
+                "url": "https://opensource.org/licenses/MIT",
+            },
+        },
+        "servers": [
+            {"url": clean_server, "description": "Local Zoth AutoBot Governor Daemon"},
+        ],
+        "tags": [
+            {"name": "Sessions & Windows", "description": "Live AGY, Hermes & Meta Muse Code context-window telemetry and replay"},
+            {"name": "Governor & Calibration", "description": "5-axis Schmitt-Trigger simulation, proofs, forging & operator calibration"},
+            {"name": "Bot Fleet Studio", "description": "Bot CRUD, dossiers, media previews, Trash/Restore, export/import/clone & hygiene"},
+            {"name": "Integrations & Routing", "description": "Task-to-bot auto-routing, native 3-runtime MCP/skill hooks & corpus backfill"},
+            {"name": "Continuity & Handoffs", "description": "Cross-agent handoff detection, Chronicle Vault recall & sanitized Handoff Briefs"},
+            {"name": "Alerts & Peers", "description": "Transition alerts, signed sovereign webhooks & Tailscale/LAN peer aggregation"},
+            {"name": "State & Policy", "description": "Atomic governor policy, JSONL ledger & portable state backup/restore"},
+            {"name": "Observability", "description": "Health, Prometheus OpenMetrics, OpenAPI 3.1 spec, doctor & SSE events"},
+            {"name": "Media & Showcase", "description": "Standalone /showcase page and RFC 9110 Range-streamed showreel media"},
+        ],
+        "paths": paths,
+        "components": {
+            "schemas": {
+                "OkResponse": {
+                    "type": "object",
+                    "properties": {"ok": {"type": "boolean"}},
+                    "required": ["ok"],
+                },
+                "ErrorResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean", "const": False},
+                        "error": {"type": "string"},
+                        "message": {"type": "string"},
+                    },
+                    "required": ["ok", "error"],
+                },
+                "HealthResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "status": {"type": "string"},
+                        "service": {"type": "string"},
+                        "version": {"type": "string"},
+                        "mode": {"type": "string"},
+                        "spawn_threshold": {"type": "number"},
+                        "scan_count": {"type": "integer"},
+                        "sse_subscribers": {"type": "integer"},
+                    },
+                    "required": ["ok", "service", "version"],
+                },
+                "SessionListResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "count": {"type": "integer"},
+                        "runtime_filter": {"type": "string"},
+                        "runtime_counts": {"type": "object"},
+                        "sessions": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["ok", "count", "sessions"],
+                },
+                "DoctorResponse": {
+                    "type": "object",
+                    "properties": {
+                        "ok": {"type": "boolean"},
+                        "service": {"type": "string"},
+                        "version": {"type": "string"},
+                        "status": {"type": "string", "enum": ["HEALTHY", "DEGRADED", "FAIL"]},
+                        "passed": {"type": "integer"},
+                        "warnings": {"type": "integer"},
+                        "failed": {"type": "integer"},
+                        "total": {"type": "integer"},
+                        "checks": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["ok", "status", "total", "checks"],
+                },
+            },
+        },
+    }
 
 
 class _BadRequestError(Exception):
@@ -1340,12 +1690,21 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            if path == "/api/openapi.json":
+                host_hdr = (self.headers.get("Host") or "").strip()
+                if host_hdr and _SAFE_HOST_HDR_RE.fullmatch(host_hdr):
+                    base_url = f"http://{host_hdr}"
+                else:
+                    base_url = f"http://127.0.0.1:{os.environ.get('ZOTH_AUTOBOT_PORT', str(DEFAULT_PORT))}"
+                self._send_json(build_openapi_spec(host_url=base_url), head_only=head_only)
+                return
+
             if path == "/api/overview":
                 refresh = qs.get("refresh", ["0"])[0] in {"1", "true", "yes"}
                 self._send_json(ENGINE.build_overview(force_refresh=refresh), head_only=head_only)
                 return
 
-            if path == "/api/sessions":
+            if path in {"/api/sessions", "/api/windows"}:
                 refresh = qs.get("refresh", ["0"])[0] in {"1", "true", "yes"}
                 runtime_filter = (qs.get("runtime", ["all"])[0] or "all").strip().lower()
                 sessions = ENGINE.get_sessions(force_refresh=refresh)
@@ -1411,8 +1770,9 @@ class AutoBotHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            if path.startswith("/api/sessions/"):
-                sid = urllib.parse.unquote(path[len("/api/sessions/"):])
+            if path.startswith("/api/sessions/") or path.startswith("/api/windows/"):
+                prefix = "/api/sessions/" if path.startswith("/api/sessions/") else "/api/windows/"
+                sid = urllib.parse.unquote(path[len(prefix):])
                 found = ENGINE.get_session(sid)
                 if not found:
                     self._send_json({"ok": False, "error": "session_not_found", "session_id": sid}, HTTPStatus.NOT_FOUND, head_only=head_only)

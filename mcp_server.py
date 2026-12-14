@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.2.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
+Zoth AutoBot v4.3.0 — Zero-Dependency Stdio MCP Server (JSON-RPC 2.0).
 
 Exposes all 18 Zoth AutoBot context-window equilibrium governor, routing, bot studio,
 and corpus backfill tools directly to Antigravity (AGY), Hermes, Meta Muse Code, or any
@@ -50,12 +50,19 @@ import runtime_integrator
 import synthesizer
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.2.0"}
+SERVER_INFO = {"name": "zoth-autobot-mcp", "version": "4.3.0"}
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_scan_windows",
         "description": "Scan live AGY, Hermes, and Meta Muse Code agent context windows and return 5-axis equilibrium verdicts plus cross-agent handoffs.",
+        "annotations": {
+            "title": "Scan Live Agent Context Windows",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,11 +76,25 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_handoffs",
         "description": "Detect projects actively shared across multiple AI agent runtimes (AGY, Hermes, Meta Muse Code) enriched with Chronicle Vault continuity warnings.",
+        "annotations": {
+            "title": "Detect Cross-Agent Handoffs",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "autobot_timeline",
         "description": "Compute rolling Compaction Horizon Timeline & Burn-Rate telemetry across AGY, Hermes, and Meta Muse Code sessions.",
+        "annotations": {
+            "title": "Compaction Horizon Timeline",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -86,6 +107,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_simulate_session",
         "description": "Simulate an arbitrary What-If session profile through the real 5-axis Schmitt-Trigger Governor with exact per-axis weighted contributions and step-by-step decision reasoning.",
+        "annotations": {
+            "title": "Simulate 5-Axis Governor Session",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -114,6 +142,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_evaluate_context",
         "description": "Evaluate a synthetic or live prompt/transcript trajectory across the 5-axis Governor to check whether forging a bot right now would over-bot, under-bot, or hit equilibrium.",
+        "annotations": {
+            "title": "Evaluate Context Trajectory",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["prompt"],
@@ -131,6 +166,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_forge_bot",
         "description": "Forge a new specialist bot or evolve an existing bot from a Blueprint and sync it directly to Zoth Bot OS (:8190/api/bots).",
+        "annotations": {
+            "title": "Forge or Evolve Specialist Bot",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["blueprint"],
@@ -146,6 +188,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_feedback",
         "description": "Calibrate the Governor threshold using operator feedback ('dismiss_overbot', 'force_underbot', 'approve', 'unsnooze', 'reset_calibration').",
+        "annotations": {
+            "title": "Submit Governor Calibration Feedback",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["feedback_type"],
@@ -161,16 +210,37 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_fleet_audit",
         "description": "Audit the unified bot fleet for duplicate pairs, dormant low-ROI bots, and overall Fleet Health Score (0-100).",
+        "annotations": {
+            "title": "Audit Bot Fleet Hygiene",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "autobot_calibration_prove",
         "description": "Execute the 9-scenario deterministic Over-Bot / Under-Bot / Muse / Handoff mathematical proof suite against the active Governor policy.",
+        "annotations": {
+            "title": "Run 9-Scenario Calibration Proofs",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "autobot_project_continuity",
         "description": "Query Chronicle Vault (:8161) via TTL-cached, graceful-fallback recall bridge for open continuity loops, breakage warnings, and related memories for a project or query.",
+        "annotations": {
+            "title": "Query Chronicle Vault Continuity",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -182,7 +252,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "autobot_doctor",
-        "description": "Run operational self-diagnostics across Python runtime, atomic data storage, AGY/Hermes/Muse streams, 9-scenario calibration proofs, Bot OS & Vault bridges, CLI wrapper parity, and RSS memory.",
+        "description": "Run operational self-diagnostics across Python runtime, atomic data storage, AGY/Hermes/Muse streams, 9-scenario calibration proofs, Bot OS & Vault bridges, CLI wrapper parity, multi-runtime hooks, and RSS memory.",
+        "annotations": {
+            "title": "Run Operational Diagnostics",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -193,6 +270,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_replay_trajectory",
         "description": "Chronologically replay a monitored session_id's context trajectory through the 5-axis Governor to find the exact tipping step & fill %, OR run a 5%..95% fill/threshold sensitivity sweep for a synthetic prompt.",
+        "annotations": {
+            "title": "Replay Session Trajectory or Sweep",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -208,6 +292,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_alerts",
         "description": "Return recent equilibrium state-transition alerts (PRE_COMPACTION_RESCUE crossings and FORGE_BOT/EVOLVE_BOT promotions).",
+        "annotations": {
+            "title": "Inspect Equilibrium Transition Alerts",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -219,6 +310,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_peer_fleet",
         "description": "Aggregate multi-host Tailscale/LAN Zoth AutoBot peers into one unified fleet view or probe a candidate peer URL.",
+        "annotations": {
+            "title": "Aggregate Sovereign Peer Fleet",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -230,6 +328,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_handoff_brief",
         "description": "Compile a secret-redacted, prompt-injection-sanitized Context Handoff Brief (JSON + ready-to-paste Markdown) for an active AGY, Hermes, or Meta Muse Code session.",
+        "annotations": {
+            "title": "Compile Sanitized Handoff Brief",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["session_id"],
@@ -242,6 +347,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_route_bot",
         "description": "Auto-detect for AGY, Hermes, or Meta Muse Code whether to USE an existing specialist bot (returning ready-to-inject memories, guardrails & commands), EVOLVE it, FORGE a new bot, or proceed without one.",
+        "annotations": {
+            "title": "Auto-Route Task to Specialist Bot",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -257,6 +369,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_bot_studio",
         "description": "Manage the Bot Fleet Studio: inspect a bot's touched git files, media artifacts & recent sessions ('detail'), view lifecycle activity ('activity') or Trash ('deleted'), empty Trash ('empty_trash'), list/inspect workspaces ('workspaces', 'inspect_workspace'), export/clone bots ('export', 'clone'), or create/update/delete/restore bots.",
+        "annotations": {
+            "title": "Manage Bot Fleet Studio",
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "required": ["mode"],
@@ -293,6 +412,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autobot_backfill_corpus",
         "description": "Scan historical AGY, multi-profile Hermes, and Meta Muse Code conversations to discover missing real project bots (dry_run preview or apply forge/evolve into Zoth Bot OS).",
+        "annotations": {
+            "title": "Backfill Historical Multi-Runtime Corpus",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {

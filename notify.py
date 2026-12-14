@@ -228,7 +228,7 @@ def send_webhook_sync(
     *,
     secret: str = "",
     timeout: float = 3.0,
-    version: str = "4.2.0",
+    version: str = "4.3.0",
 ) -> dict[str, Any]:
     """Synchronously validate, optionally HMAC-sign, and POST an alert payload."""
     clean_url = str(url or "").strip()

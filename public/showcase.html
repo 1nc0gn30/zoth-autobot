@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Zoth AutoBot v4.2.0 · Showcase &amp; Live Video Walkthroughs</title>
-  <meta name="description" content="15-second 60fps launch showreel, live Bot Fleet Studio and Agent Radar walkthrough clips, multi-runtime AGY/Hermes/Muse quickstart, and 5-axis Schmitt-Trigger equilibrium architecture for Zoth AutoBot v4.2.0.">
+  <title>Zoth AutoBot v4.3.0 · Showcase &amp; Live Video Walkthroughs</title>
+  <meta name="description" content="15-second 60fps launch showreel, 4 live UI and CLI walkthrough clips, 10/10 doctor diagnostics, 18 annotated MCP tools, and 56-route OpenAPI 3.1 spec for Zoth AutoBot v4.3.0.">
   <link rel="canonical" href="https://zoth.nullai.tech/tools/zoth-autobot/showcase">
-  <meta property="og:title" content="Zoth AutoBot v4.2.0 · Showcase &amp; Live Video Walkthroughs">
-  <meta property="og:description" content="Local-first 5-axis context-window equilibrium governor, 18-tool stdio MCP server, and Bot Fleet Studio for Antigravity (AGY), Hermes Agent, and Meta Muse Code.">
+  <meta property="og:title" content="Zoth AutoBot v4.3.0 · Showcase &amp; Live Video Walkthroughs">
+  <meta property="og:description" content="Local-first 5-axis context-window equilibrium governor, 18 annotated stdio MCP tools, 56 OpenAPI 3.1 routes, and Bot Fleet Studio for Antigravity (AGY), Hermes Agent, and Meta Muse Code.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zoth.nullai.tech/tools/zoth-autobot/showcase">
-  <meta property="og:image" content="https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png">
-  <meta property="og:image:alt" content="Zoth AutoBot v4.2.0 Launch Showreel poster displaying live AGY, Hermes, and Meta Muse Code context telemetry">
+  <meta property="og:image" content="https://zoth.nullai.tech/media/autobot/zoth-autobot-showreel-poster.png">
+  <meta property="og:image:alt" content="Zoth AutoBot v4.3.0 Launch Showreel poster displaying live AGY, Hermes, and Meta Muse Code context telemetry">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@1nc0gn30">
   <meta name="twitter:creator" content="@1nc0gn30">
-  <meta name="twitter:title" content="Zoth AutoBot v4.2.0 · Context-Window Autonomous Bot Governor">
-  <meta name="twitter:description" content="Zero external deps, 76 synced bots, 18 MCP tools, 3/3 runtimes ready. Watch the 60fps showreel and live UI walkthroughs.">
-  <meta name="twitter:image" content="https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png">
+  <meta name="twitter:title" content="Zoth AutoBot v4.3.0 · Context-Window Autonomous Bot Governor">
+  <meta name="twitter:description" content="Zero external deps, 10/10 Doctor, 18 annotated MCP tools, 56 OpenAPI routes, 3/3 runtimes ready. Watch the 60fps showreel and 4 walkthroughs.">
+  <meta name="twitter:image" content="https://zoth.nullai.tech/media/autobot/zoth-autobot-showreel-poster.png">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -41,10 +41,10 @@
       {
         "@type": ["SoftwareApplication", "WebApplication"],
         "name": "Zoth AutoBot",
-        "softwareVersion": "4.2.0",
-        "description": "Zero-dependency local-first 5-axis context-window equilibrium governor, multi-runtime auto-router, 18-tool stdio MCP server, and Bot Fleet Studio for Antigravity (AGY), multi-profile Hermes Agent, and Meta Muse Code.",
+        "softwareVersion": "4.3.0",
+        "description": "Zero-dependency local-first 5-axis context-window equilibrium governor, multi-runtime auto-router, 18 annotated stdio MCP tools, 56-route OpenAPI 3.1 API, and Bot Fleet Studio for Antigravity (AGY), multi-profile Hermes Agent, and Meta Muse Code.",
         "url": "https://zoth.nullai.tech/tools/zoth-autobot/showcase",
-        "image": "https://zoth.nullai.tech/media/zoth-autobot-showreel-poster.png",
+        "image": "https://zoth.nullai.tech/media/autobot/zoth-autobot-showreel-poster.png",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, Web",
         "offers": {
@@ -332,6 +332,10 @@
       gap: 36px;
     }
 
+    section[id] {
+      scroll-margin-top: 84px;
+    }
+
     .eyebrow {
       font-family: 'JetBrains Mono', monospace;
       font-size: 11px;
@@ -565,6 +569,13 @@
       align-items: flex-start;
       justify-content: space-between;
       gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .clip-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
       flex-wrap: wrap;
     }
 
@@ -923,7 +934,7 @@
       <a class="brand-lockup" href="/">
         <img src="/icon.svg" alt="Zoth AutoBot equilibrium dial emblem" class="brand-icon" width="32" height="32">
         <div>
-          <div class="brand-name">ZOTH AUTOBOT <span class="ver-badge">v4.2.0</span></div>
+          <div class="brand-name">ZOTH AUTOBOT <span class="ver-badge">v4.3.0</span></div>
           <div class="brand-sub">AGY · HERMES · MUSE · :8192</div>
         </div>
       </a>
@@ -950,13 +961,16 @@
         </p>
         <div class="hero-pills" aria-label="Key architectural guarantees">
           <span class="spec-pill spec-pill--ok">100% Free &amp; Open-Access</span>
+          <span class="spec-pill spec-pill--ok">10/10 Doctor</span>
+          <span class="spec-pill">18 MCP Tools (Annotated)</span>
+          <span class="spec-pill">56 OpenAPI Routes</span>
           <span class="spec-pill">Zero Cloud Egress</span>
           <span class="spec-pill">Python 3.10+ Stdlib Only</span>
-          <span class="spec-pill">9/9 Equilibrium Proofs (0% FP / 0% FN)</span>
         </div>
         <div class="hero-ctas">
           <a class="btn-primary" href="/">Open Workstation →</a>
           <a class="btn-ghost" href="#quickstart">Clone &amp; Install</a>
+          <a class="btn-ghost" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI 3.1 Spec (56 Routes) ↗</a>
           <a class="btn-ghost" href="https://zoth.nullai.tech/autobot" target="_blank" rel="noopener noreferrer">Zoth Studio /autobot ↗</a>
         </div>
       </div>
@@ -973,7 +987,7 @@
             controls
             playsinline
             preload="metadata"
-            aria-label="Zoth AutoBot v4.2.0 15-second launch showreel"
+            aria-label="Zoth AutoBot v4.3.0 15-second launch showreel"
           ></video>
         </div>
         <div class="video-bar">
@@ -991,19 +1005,25 @@
           <div class="eyebrow">ACTIVE FLEET</div>
           <div class="telemetry-val telemetry-val--gold">76</div>
           <div class="telemetry-label">Synced Bots</div>
-          <div class="telemetry-sub">Zoth Bot OS :8190 + local</div>
+          <div class="telemetry-sub">100/100 health · 0 duplicates</div>
         </article>
         <article class="telemetry-card">
-          <div class="eyebrow">ANTI-SPRAWL AUDIT</div>
-          <div class="telemetry-val telemetry-val--ok">100/100</div>
-          <div class="telemetry-label">Fleet Health</div>
-          <div class="telemetry-sub">0 duplicates · 9/9 proofs</div>
+          <div class="eyebrow">SELF-DIAGNOSTICS</div>
+          <div class="telemetry-val telemetry-val--ok">10/10</div>
+          <div class="telemetry-label">Doctor</div>
+          <div class="telemetry-sub">9/9 proofs · 3/3 hooks</div>
         </article>
         <article class="telemetry-card">
           <div class="eyebrow">JSON-RPC 2.0 STDIO</div>
           <div class="telemetry-val">18</div>
-          <div class="telemetry-label">MCP Tools</div>
-          <div class="telemetry-sub">Route · Studio · Backfill · Brief</div>
+          <div class="telemetry-label">MCP Tools (Annotated)</div>
+          <div class="telemetry-sub">Safe read-only auto-approve</div>
+        </article>
+        <article class="telemetry-card">
+          <div class="eyebrow">MACHINE-READABLE API</div>
+          <div class="telemetry-val telemetry-val--gold">56</div>
+          <div class="telemetry-label">OpenAPI Routes</div>
+          <div class="telemetry-sub">OpenAPI 3.1 · /api/windows</div>
         </article>
         <article class="telemetry-card">
           <div class="eyebrow">NATIVE HOOKS</div>
@@ -1015,24 +1035,18 @@
           <div class="eyebrow">ZERO BLOAT</div>
           <div class="telemetry-val">0</div>
           <div class="telemetry-label">External Deps</div>
-          <div class="telemetry-sub">Python stdlib &amp; vanilla JS</div>
-        </article>
-        <article class="telemetry-card">
-          <div class="eyebrow">SNAPSHOT LATENCY</div>
-          <div class="telemetry-val telemetry-val--gold">~45ms</div>
-          <div class="telemetry-label">Overview</div>
           <div class="telemetry-sub">&lt;8ms warm scan · 0.37ms tail</div>
         </article>
       </div>
     </section>
 
-    <!-- LIVE UI WALKTHROUGH CLIPS -->
-    <section id="walkthroughs" aria-label="Live UI Walkthrough Clips">
+    <!-- LIVE UI & CLI WALKTHROUGHS -->
+    <section id="walkthroughs" aria-label="Live UI and CLI Walkthroughs">
       <div class="section-head">
         <div>
-          <div class="eyebrow">REAL CHROME CDP CAPTURES · LIVE :8192 DAEMON</div>
-          <h2 class="section-title">Live UI Walkthrough Clips</h2>
-          <p class="section-desc">Recorded directly against the running loopback workstation with real synced bots, real git dossiers, and live HTTP Range streaming.</p>
+          <div class="eyebrow">REAL CHROME CDP CAPTURES &amp; 60FPS CLI RENDER · LIVE :8192 DAEMON</div>
+          <h2 class="section-title">Live UI &amp; CLI Walkthroughs</h2>
+          <p class="section-desc">4 verified recordings covering Bot Fleet Studio, Live Agent Radar, Pre-Compaction Handoff Briefs, Workspace Auto-Harvest, and the terminal CLI workflow.</p>
         </div>
         <a class="btn-ghost btn-sm" href="/?tab=fleet">Launch Bot Fleet Studio →</a>
       </div>
@@ -1042,7 +1056,7 @@
           <div class="clip-video-wrap">
             <video
               src="/media/demo-fleet-studio.mp4"
-              poster="/media/zoth-autobot-showreel-poster.png"
+              poster="/media/poster-fleet-studio.png"
               controls
               playsinline
               preload="metadata"
@@ -1055,7 +1069,9 @@
                 <div class="eyebrow">TAB 03 · BOT FLEET STUDIO &amp; ROUTER</div>
                 <h3 class="clip-title">Bot Fleet Studio, Dossier &amp; Auto-Route Probe</h3>
               </div>
-              <span class="spec-pill">10.7s · 1.27 MB</span>
+              <div class="clip-badges">
+                <span class="spec-pill">10.7s · 1.27 MB</span>
+              </div>
             </div>
             <ul class="clip-timestamps">
               <li><code class="ts-code">00:00–00:03</code><span>Compact Table &amp; pagination browsing across 76 live synced specialist bots.</span></li>
@@ -1072,7 +1088,7 @@
           <div class="clip-video-wrap">
             <video
               src="/media/demo-live-radar-lab.mp4"
-              poster="/media/zoth-autobot-showreel-poster.png"
+              poster="/media/poster-live-radar-lab.png"
               controls
               playsinline
               preload="metadata"
@@ -1085,7 +1101,9 @@
                 <div class="eyebrow">TAB 01 &amp; TAB 02 · RADAR &amp; PROOF LAB</div>
                 <h3 class="clip-title">Live Agent Radar, Ivory Light &amp; 9/9 Proof Lab</h3>
               </div>
-              <span class="spec-pill">9.8s · 0.78 MB</span>
+              <div class="clip-badges">
+                <span class="spec-pill">9.8s · 0.78 MB</span>
+              </div>
             </div>
             <ul class="clip-timestamps">
               <li><code class="ts-code">00:00–00:03</code><span>Compaction Horizon sparklines, burn velocity (<code>tok/min</code>), and 68% rescue cliff.</span></li>
@@ -1094,6 +1112,71 @@
             </ul>
             <div>
               <a class="btn-ghost btn-sm" href="/media/demo-live-radar-lab.mp4" target="_blank" rel="noopener noreferrer">Open Full MP4 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="clip-card">
+          <div class="clip-video-wrap">
+            <video
+              src="/media/demo-handoff-builder.mp4"
+              poster="/media/poster-handoff-builder.png"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Pre-Compaction Handoff Brief, Trajectory Replay and Workspace Auto-Harvest Builder walkthrough video"
+            ></video>
+          </div>
+          <div class="clip-body">
+            <div class="clip-head">
+              <div>
+                <div class="eyebrow">TAB 01 &amp; TAB 03 · HANDOFFS &amp; BUILDER</div>
+                <h3 class="clip-title">Handoff Brief, Trajectory Replay &amp; Bot Builder</h3>
+              </div>
+              <div class="clip-badges">
+                <span class="spec-pill">9.8s · 1.06 MB</span>
+              </div>
+            </div>
+            <ul class="clip-timestamps">
+              <li><code class="ts-code">00:00–00:03</code><span>1-click secret-redacted, prompt-injection-sanitized Context Handoff Brief compilation.</span></li>
+              <li><code class="ts-code">00:03–00:06</code><span>Chronological Schmitt-Trigger trajectory replay isolating the exact tipping turn.</span></li>
+              <li><code class="ts-code">00:06–00:10</code><span>Custom Bot Builder with Workspace Auto-Harvest pre-filling archetype, commands &amp; memories.</span></li>
+            </ul>
+            <div>
+              <a class="btn-ghost btn-sm" href="/media/demo-handoff-builder.mp4" target="_blank" rel="noopener noreferrer">Open Full MP4 ↗</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="clip-card">
+          <div class="clip-video-wrap">
+            <video
+              src="/media/demo-cli-terminal.mp4"
+              poster="/media/poster-cli-terminal.png"
+              controls
+              playsinline
+              preload="metadata"
+              aria-label="Zoth AutoBot CLI Terminal Demo showing 10/10 doctor, 3/3 integrate, live route, and 9/9 calibration"
+            ></video>
+          </div>
+          <div class="clip-body">
+            <div class="clip-head">
+              <div>
+                <div class="eyebrow">TERMINAL CLI · DOCTOR · INTEGRATE · ROUTE · CALIBRATION</div>
+                <h3 class="clip-title">CLI Terminal Demo (60fps + Procedural Audio)</h3>
+              </div>
+              <div class="clip-badges">
+                <span class="spec-pill">12.0s · 1.17 MB</span>
+                <span class="spec-pill spec-pill--ok">-14 LUFS Audio</span>
+              </div>
+            </div>
+            <ul class="clip-timestamps">
+              <li><code class="ts-code">00:00–00:03</code><span><code>zoth-autobot doctor --table</code> passing 10/10 checks including Multi-Runtime MCP &amp; Skill Hooks.</span></li>
+              <li><code class="ts-code">00:03–00:06</code><span><code>zoth-autobot integrate --table</code> verifying 3/3 AGY, Hermes (7/7 profiles) &amp; Muse bindings.</span></li>
+              <li><code class="ts-code">00:06–00:12</code><span>Live <code>zoth-autobot route</code> emitting <code>&lt;ZOTH_AUTOBOT_ACTIVE_BOT&gt;</code> &amp; 9/9 calibration pass.</span></li>
+            </ul>
+            <div>
+              <a class="btn-ghost btn-sm" href="/media/demo-cli-terminal.mp4" target="_blank" rel="noopener noreferrer">Open Full MP4 ↗</a>
             </div>
           </div>
         </article>
@@ -1141,7 +1224,7 @@ python3 cli.py --local route "fix route_prompt_to_bot hysteresis" \
           <div class="qs-notes">
             <h3>What AGY Integration Writes</h3>
             <ul>
-              <li>Registers <code>zoth-autobot</code> (18 stdio MCP tools) inside <code>~/.gemini/config/mcp_config.json</code>.</li>
+              <li>Registers <code>zoth-autobot</code> (18 annotated stdio MCP tools with <code>readOnlyHint</code>/<code>destructiveHint</code>) inside <code>~/.gemini/config/mcp_config.json</code>.</li>
               <li>Installs the <code>zoth-autobot</code> skill and standing auto-route rule with timestamped <code>.bak</code> snapshots.</li>
               <li>Monitors <code>~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl</code> incrementally in <code>&lt;1ms</code>.</li>
             </ul>
@@ -1215,27 +1298,27 @@ python3 cli.py --local simulate \
               <span>bash · Essential Daily CLI Commands (JSON Default · --table Terminal UI)</span>
               <button type="button" class="btn-ghost btn-sm" data-copy-target="code-cli">📋 Copy</button>
             </div>
-            <pre id="code-cli"># 9-point self-diagnostic &amp; 9/9 mathematical equilibrium proofs
+            <pre id="code-cli"># 10-point self-diagnostic &amp; 9/9 mathematical equilibrium proofs
 zoth-autobot doctor --table
 zoth-autobot calibration
+
+# OpenAPI 3.1 spec (56 routes) &amp; local /showcase media inventory
+zoth-autobot openapi --table
+zoth-autobot showcase --table
 
 # Live compaction horizon watch &amp; 1-click sanitized handoff brief
 zoth-autobot timeline --table
 zoth-autobot brief &lt;session_id&gt; --md
 
-# Portable per-bot JSON export, import &amp; 1-click clone
-zoth-autobot bot-export zoth-autobot --out zoth-autobot.bot.json
-zoth-autobot bot-clone zoth-autobot --name "Zoth AutoBot Staging"
-
-# Launch the 18-tool JSON-RPC 2.0 stdio MCP server
+# Launch the 18-tool annotated JSON-RPC 2.0 stdio MCP server
 zoth-autobot mcp</pre>
           </div>
           <div class="qs-notes">
-            <h3>CLI &amp; MCP Parity</h3>
+            <h3>CLI, OpenAPI &amp; MCP Parity</h3>
             <ul>
               <li>Identical binary wrapper synchronized across <code>~/.local/bin/zoth-autobot</code>, <code>/usr/local/bin/zoth-autobot</code>, and ZothOS chroot.</li>
               <li>Pass <code>--local</code> on any command to execute deterministically offline without a running daemon.</li>
-              <li>Prometheus <code>0.0.4</code> telemetry exposed at <code>GET /metrics</code> and <code>zoth-autobot metrics</code>.</li>
+              <li>56-route OpenAPI 3.1 schema at <code>GET /api/openapi.json</code> plus Prometheus <code>0.0.4</code> telemetry at <code>GET /metrics</code>.</li>
             </ul>
           </div>
         </div>
@@ -1318,6 +1401,7 @@ zoth-autobot mcp</pre>
       </div>
       <div class="footer-links">
         <a class="btn-ghost btn-sm" href="/">Live Workstation</a>
+        <a class="btn-ghost btn-sm" href="/api/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI 3.1 Spec (56 Routes) ↗</a>
         <a class="btn-ghost btn-sm" href="https://github.com/1nc0gn30/zoth-autobot" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
         <a class="btn-ghost btn-sm" href="https://zoth.nullai.tech/autobot" target="_blank" rel="noopener noreferrer">Zoth Studio /autobot ↗</a>
       </div>

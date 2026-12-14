@@ -3042,7 +3042,7 @@ pre {
   }
 }
 
-/* v4.2.0 — Header Showreel Trigger, Showcase Link & Accessible Video Modal (Zero blur filters) */
+/* v4.3.0 — Header Showreel Trigger, Showcase Link & Accessible 5-Clip Video Modal (Zero blur filters) */
 a.btn-ghost {
   text-decoration: none;
 }
@@ -3119,22 +3119,18 @@ a.btn-ghost {
 .showreel-clip-tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 10px 16px;
   background: var(--bg-well);
   border-bottom: 1px solid var(--border-subtle);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.showreel-clip-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .showreel-clip-tab {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
   padding: 6px 12px;
-  min-height: 34px;
+  min-height: 36px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -3187,12 +3183,25 @@ a.btn-ghost {
   flex-wrap: wrap;
 }
 
+@media (max-width: 900px) {
+  .showreel-clip-tab {
+    min-height: 44px;
+    padding: 8px 13px;
+  }
+}
+
 @media (max-width: 640px) {
   .showreel-modal {
     padding: 10px;
   }
+  .showreel-clip-tabs {
+    padding: 10px 12px;
+    gap: 6px;
+  }
   .showreel-clip-tab {
     min-height: 44px;
+    white-space: normal;
+    text-align: center;
   }
   .topbar-controls .btn-showreel,
   .topbar-controls .btn-showcase-link {

@@ -2,6 +2,22 @@
 
 All notable changes to `zoth-autobot` are documented in this file.
 
+## [4.3.0] — 2026-12-14
+
+### OpenAPI 3.1 Spec Endpoint, `/api/windows` Alias, Standard MCP Tool Annotations, 10-Check Doctor & `showcase`/`openapi` CLI
+- **Eliminated Observed `/api/windows` 404 (`server.py`)**:
+  - Added official `GET`/`HEAD /api/windows` (supporting `?runtime=...&refresh=1`) and `GET`/`HEAD /api/windows/<id>` aliases mirroring `/api/sessions` and `/api/sessions/<id>` so MCP/HTTP callers mapping `autobot_scan_windows` -> `/api/windows` resolve with zero 404s.
+- **Zero-Dependency OpenAPI 3.1.0 Specification (`server.py`, `cli.py`)**:
+  - Added `build_openapi_spec()` and `GET`/`HEAD /api/openapi.json` documenting all 56 live REST, SSE, media, and observability routes with safe `Host` header validation and reusable component schemas.
+  - Added `zoth-autobot openapi [--out FILE] [--table]` supporting both live daemon and offline `--local` modes.
+- **Standard MCP Tool Annotations Across All 18 Tools (`mcp_server.py`)**:
+  - Added standard Model Context Protocol `annotations` (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) to every one of the 18 tools in `TOOLS` (14 pure read-only local tools + 4 accurately classified state-mutating tools), enabling safe read-only auto-approval in AGY, Hermes, Claude Desktop, and Cursor.
+- **10th Operational Doctor Check & `showcase` CLI (`diagnostics.py`, `cli.py`)**:
+  - Added 10th self-diagnostic check **`Multi-Runtime MCP & Skill Hooks`** (`runtime_integrations`) to `run_doctor()` probing AGY, Hermes (with profile count breakdown), and Meta Muse Code integration readiness (`PASS` when all runtimes ready, non-fatal `WARN` otherwise).
+  - Added `zoth-autobot showcase [--table] [--open]` enumerating the local `/showcase` URL and verified `public/media/` & `docs/media/` assets with byte sizes.
+- **Verification (`tests/test_autobot_v430.py`)**:
+  - Added dedicated `v4.3.0` test suite verifying `/api/windows` & `/api/windows/<id>` parity, OpenAPI 3.1.0 schema & Host header safety, all 18 MCP tool annotations, 10-check `run_doctor()` (both pending/WARN and fully wired PASS), and `openapi`/`showcase` CLI modes.
+
 ## [4.2.0] — 2026-12-13
 
 ### 60fps Launch Showreel, Live UI Walkthrough Videos, Standalone `/showcase` Landing Page, Workstation Showreel Modal & HTTP Range Media Streaming

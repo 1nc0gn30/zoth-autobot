@@ -207,10 +207,40 @@
     }
   }
 
+  const SHOWREEL_CLIPS = {
+    showreel: {
+      src: '/media/zoth-autobot-showreel.mp4',
+      poster: '/media/zoth-autobot-showreel-poster.png',
+      caption: '15.0s · 1280×720 60fps H.264 with -14.0 LUFS AAC stereo (2.05 MB) — 5-Axis Governor, 3-runtime auto-routing, and Bot Fleet Studio.',
+    },
+    fleet: {
+      src: '/media/demo-fleet-studio.mp4',
+      poster: '/media/poster-fleet-studio.png',
+      caption: '10.7s · 1.27 MB H.264 — Bot Fleet Studio Compact Table, Work Dossiers, sandboxed media gallery & live Auto-Route Probe.',
+    },
+    radar: {
+      src: '/media/demo-live-radar-lab.mp4',
+      poster: '/media/poster-live-radar-lab.png',
+      caption: '9.8s · 0.78 MB H.264 — Live Agent Radar, Compaction Horizon sparklines, Ivory Light Mode toggle & 9/9 Calibration Proof Lab.',
+    },
+    handoff: {
+      src: '/media/demo-handoff-builder.mp4',
+      poster: '/media/poster-handoff-builder.png',
+      caption: '9.8s · 1.06 MB H.264 — Pre-compaction Context Handoff Briefs, Schmitt-Trigger trajectory replay & Workspace Auto-Harvest Bot Builder.',
+    },
+    cli: {
+      src: '/media/demo-cli-terminal.mp4',
+      poster: '/media/poster-cli-terminal.png',
+      caption: '12.0s · 60fps H.264 with -14.0 LUFS AAC stereo (1.17 MB) — 10/10 doctor, 3/3 integrate, live route & 9/9 calibration terminal workflow.',
+    },
+  };
+
   function selectShowreelClip(clipId, { autoplay = true } = {}) {
     const tabs = $$('.showreel-clip-tab');
     const target = tabs.find((t) => t.dataset.clipId === clipId) || tabs[0];
     if (!target) return;
+    const resolvedId = target.dataset.clipId || 'showreel';
+    const meta = SHOWREEL_CLIPS[resolvedId] || SHOWREEL_CLIPS.showreel;
     tabs.forEach((t) => {
       const on = t === target;
       t.classList.toggle('is-active', on);
@@ -219,9 +249,9 @@
     const video = $('#showreel-video');
     const cap = $('#showreel-clip-caption');
     const rawLink = $('#showreel-raw-link');
-    const nextSrc = target.dataset.clipSrc || '/media/zoth-autobot-showreel.mp4';
-    const nextPoster = target.dataset.clipPoster || '/media/zoth-autobot-showreel-poster.png';
-    if (cap) cap.textContent = target.dataset.clipCaption || '';
+    const nextSrc = target.dataset.clipSrc || meta.src;
+    const nextPoster = target.dataset.clipPoster || meta.poster;
+    if (cap) cap.textContent = target.dataset.clipCaption || meta.caption;
     if (rawLink) rawLink.href = nextSrc;
     if (video) {
       try { video.pause(); } catch {}
@@ -1726,7 +1756,7 @@
         host: 'local workstation',
         is_local: true,
         online: true,
-        version: ov.version || '4.2.0',
+        version: ov.version || '4.3.0',
         mode: ov.policy?.mode || 'copilot',
         sessions: Number(ov.summary?.total_sessions || 0),
         active: Number(ov.summary?.active_sessions || 0),
@@ -1748,7 +1778,7 @@
       <article class="fleet-card">
         <div class="session-top">
           <strong>${esc(n.host || n.peer_url)}</strong>
-          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.2.0')}` : 'OFFLINE'}</span>
+          <span class="runtime-tag ${n.online ? 'runtime-tag--active' : ''}">${n.online ? `ONLINE · v${esc(n.version || '4.3.0')}` : 'OFFLINE'}</span>
         </div>
         <div class="kpi-sub"><code>${esc(n.peer_url)}</code>${n.is_local ? ' · local' : ` · ${Number(n.latency_ms || 0).toFixed(1)}ms`}</div>
         ${n.online
@@ -3596,7 +3626,7 @@
             bundle = {
               ok: true,
               schema: 'zoth-autobot-bot/v1',
-              version: '4.2.0',
+              version: '4.3.0',
               exported_at: new Date().toISOString(),
               bot,
             };

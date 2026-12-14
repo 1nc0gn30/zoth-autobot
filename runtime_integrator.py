@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zoth AutoBot v4.2.0 — Native Multi-Runtime Integrator for Antigravity (AGY), Hermes Agent & Meta Muse Code.
+Zoth AutoBot v4.3.0 — Native Multi-Runtime Integrator for Antigravity (AGY), Hermes Agent & Meta Muse Code.
 
 Non-destructively wires Zoth AutoBot's 18-tool stdio MCP server and standing auto-detection rules/skills
 directly into all three local agent runtimes so every runtime automatically detects:

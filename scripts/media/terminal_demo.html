@@ -1,0 +1,1050 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zoth AutoBot v4.3.0 — Authentic CLI Terminal Demo</title>
+<style>
+  @font-face {
+    font-family: 'InterLocal';
+    src: url('/fonts/Inter-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-SemiBold.woff2') format('woff2');
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-Bold.woff2') format('woff2');
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'JetBrainsLocal';
+    src: url('/fonts/JetBrainsMono-ExtraBold.woff2') format('woff2');
+    font-weight: 800;
+    font-style: normal;
+    font-display: swap;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: #08090B;
+  }
+  canvas {
+    display: block;
+    width: 1280px;
+    height: 720px;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="720"></canvas>
+<script>
+(() => {
+  const W = 1280, H = 720;
+  const canvas = document.getElementById('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const SANS = "'InterLocal', 'Space Grotesk', 'Inter', 'Liberation Sans', sans-serif";
+  const MONO = "'JetBrainsLocal', 'JetBrains Mono', 'Fira Code', monospace";
+
+  const C = {
+    bg: '#08090B',
+    termBg: '#0B0D12',
+    termChrome: '#12151E',
+    termFoot: '#10131B',
+    card: '#131722',
+    cardHi: '#181D2B',
+    well: '#090B10',
+    border: 'rgba(255, 255, 255, 0.11)',
+    borderSoft: 'rgba(255, 255, 255, 0.06)',
+    gold: '#D4AF37',
+    goldBright: '#F3D778',
+    goldDim: 'rgba(212, 175, 55, 0.14)',
+    goldStroke: 'rgba(212, 175, 55, 0.44)',
+    emerald: '#34D399',
+    emeraldBright: '#6EE7B7',
+    emeraldDim: 'rgba(52, 211, 153, 0.15)',
+    emeraldStroke: 'rgba(52, 211, 153, 0.46)',
+    cyan: '#7DD3FC',
+    cyanDim: 'rgba(125, 211, 252, 0.13)',
+    violet: '#A78BFA',
+    violetDim: 'rgba(167, 139, 250, 0.15)',
+    violetStroke: 'rgba(167, 139, 250, 0.44)',
+    amber: '#FBBF24',
+    coral: '#F87171',
+    ink: '#F3F4F6',
+    soft: '#D5DCE8',
+    muted: '#9AA5BA',
+    dim: '#667289',
+  };
+
+  // ── Exact Deterministic Math Primitives ──
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const prog = (t, t0, t1) => clamp01((t - t0) / Math.max(1e-6, t1 - t0));
+
+  function cubicBezier(p1x, p1y, p2x, p2y) {
+    return (x) => {
+      x = clamp01(x);
+      let lo = 0, hi = 1, u = x;
+      for (let i = 0; i < 14; i++) {
+        const inv = 1 - u;
+        const bx = 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+        if (bx < x) lo = u; else hi = u;
+        u = 0.5 * (lo + hi);
+      }
+      const inv = 1 - u;
+      return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+    };
+  }
+  const easeOut   = cubicBezier(0.16, 1.0, 0.30, 1.0);
+  const easeIn    = cubicBezier(0.60, 0.0, 0.90, 0.35);
+  const easeInOut = cubicBezier(0.65, 0.0, 0.35, 1.0);
+  const overshoot = cubicBezier(0.55, 0.0, 0.20, 1.12);
+
+  function spring(dt, damping = 14, stiffness = 160, mass = 0.78) {
+    if (dt <= 0) return 0;
+    const w0 = Math.sqrt(stiffness / mass);
+    const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+    if (zeta < 1) {
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      const env = Math.exp(-zeta * w0 * dt);
+      return 1 - env * (Math.cos(wd * dt) + (zeta * w0 / wd) * Math.sin(wd * dt));
+    }
+    const env = Math.exp(-w0 * dt);
+    return 1 - env * (1 + w0 * dt);
+  }
+
+  // Deterministic subtle film grain tiles (reseeded on twos)
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const grainTiles = [];
+  for (let g = 0; g < 6; g++) {
+    const oc = document.createElement('canvas');
+    oc.width = 160; oc.height = 160;
+    const gctx = oc.getContext('2d');
+    const img = gctx.createImageData(160, 160);
+    const rng = mulberry32(4301 + g * 83);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = Math.floor(rng() * 255);
+      img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    gctx.putImageData(img, 0, 0);
+    grainTiles.push(oc);
+  }
+
+  // ── Drawing Helpers ──
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function fillStrokeBox(x, y, w, h, r, fill, stroke, lw = 1) {
+    roundRect(x, y, w, h, r);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function drawPill(x, y, text, {
+    bg = C.goldDim,
+    stroke = C.goldStroke,
+    color = C.goldBright,
+    font = `700 12.5px ${MONO}`,
+    padX = 11,
+    h = 26,
+    radius = 999,
+  } = {}) {
+    ctx.save();
+    ctx.font = font;
+    const tw = ctx.measureText(text).width;
+    const pw = Math.ceil(tw + padX * 2);
+    fillStrokeBox(x, y, pw, h, radius, bg, stroke, 1);
+    ctx.fillStyle = color;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(text, x + padX, y + h / 2 + 0.5);
+    ctx.restore();
+    return pw;
+  }
+
+  function drawColoredCommand(x, y, fullCmd, visibleChars, showCaret, t) {
+    const shown = fullCmd.slice(0, visibleChars);
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+
+    // Prompt prefix
+    ctx.font = `700 18px ${MONO}`;
+    const pUser = 'zoth@sovereign';
+    const pSep = ':';
+    const pDir = '~/NullAITech/zoth-autobot';
+    const pSig = ' $ ';
+
+    let cx = x;
+    ctx.fillStyle = C.emerald;
+    ctx.fillText(pUser, cx, y);
+    cx += ctx.measureText(pUser).width;
+
+    ctx.fillStyle = C.dim;
+    ctx.fillText(pSep, cx, y);
+    cx += ctx.measureText(pSep).width;
+
+    ctx.fillStyle = C.cyan;
+    ctx.fillText(pDir, cx, y);
+    cx += ctx.measureText(pDir).width;
+
+    ctx.fillStyle = C.gold;
+    ctx.fillText(pSig, cx, y);
+    cx += ctx.measureText(pSig).width;
+
+    // Color-code tokens in the typed command
+    const tokens = shown.match(/("[^"]*"?|\S+|\s+)/g) || [];
+    let isFirstWord = true;
+    for (const tok of tokens) {
+      if (/^\s+$/.test(tok)) {
+        ctx.fillStyle = C.ink;
+      } else if (isFirstWord) {
+        ctx.fillStyle = C.ink;
+        ctx.font = `700 18px ${MONO}`;
+        isFirstWord = false;
+      } else if (tok.startsWith('--')) {
+        ctx.fillStyle = C.cyan;
+        ctx.font = `600 18px ${MONO}`;
+      } else if (tok.startsWith('"')) {
+        ctx.fillStyle = C.goldBright;
+        ctx.font = `600 18px ${MONO}`;
+      } else if (tok.startsWith('~/')) {
+        ctx.fillStyle = C.violet;
+        ctx.font = `500 18px ${MONO}`;
+      } else {
+        ctx.fillStyle = C.emeraldBright;
+        ctx.font = `600 18px ${MONO}`;
+      }
+      ctx.fillText(tok, cx, y);
+      cx += ctx.measureText(tok).width;
+    }
+
+    // Blinking terminal block cursor (2.4Hz when idle, solid while typing)
+    if (showCaret) {
+      const blinkOn = Math.sin(t * Math.PI * 4.8) >= -0.25;
+      if (blinkOn) {
+        fillStrokeBox(cx + 3, y - 10, 10, 21, 2, C.gold, null);
+      }
+    }
+    ctx.restore();
+  }
+
+  // ── Authentic Observed CLI Output Data ──
+  const DOCTOR_ROWS = [
+    ['Python 3 & Stdlib Runtime',          'Python 3.12.13 (zero third-party deps)'],
+    ['Antigravity (AGY) Transcripts',      '~/.gemini/antigravity-cli/brain (1,091 dirs)'],
+    ['Hermes Agent SQLite State DB',       '~/.hermes/state.db (3,607 sessions · 7 profiles)'],
+    ['Meta Muse Code Sessions',            '~/.local/share/muse/sessions readable & live'],
+    ['9-Scenario Equilibrium Proof Suite', '9/9 passed (100.0%) in 4.9ms · 0% FP / 0% FN'],
+    ['Zoth Bot OS Bridge (:8190)',         'Online (76 specialist bots synchronized)'],
+    ['Chronicle Vault Bridge (:8161)',     'Online (continuity & friction guardrails active)'],
+    ['ZothOS CLI Wrapper Parity',          '3/3 binaries byte-identical & executable'],
+    ['Multi-Runtime MCP Hooks',            '3/3 runtimes wired (AGY · Hermes · Muse)'],
+    ['Atomic State & Lock Hygiene',        'mode=copilot · gate=0.70 · 0 watcher errors'],
+  ];
+
+  const INTEGRATE_ROWS = [
+    {
+      name: 'Antigravity (AGY)',
+      badge: 'READY',
+      mcp: 'MCP: OK',
+      rule: 'RULE: OK',
+      detail: '~/.gemini/config/mcp_config.json · 18 tools active',
+      accent: C.gold,
+      accentDim: C.goldDim,
+      accentStroke: C.goldStroke,
+    },
+    {
+      name: 'Hermes Agent',
+      badge: 'READY',
+      mcp: 'MCP: OK',
+      rule: 'SKILL: 7/7',
+      detail: '7/7 isolated profiles synced (~/.hermes/profiles/*)',
+      accent: C.emerald,
+      accentDim: C.emeraldDim,
+      accentStroke: C.emeraldStroke,
+    },
+    {
+      name: 'Meta Muse Code',
+      badge: 'READY',
+      mcp: 'MCP: OK',
+      rule: 'HOOK: OK',
+      detail: '~/.config/muse/settings.json · cross-agent handoff ready',
+      accent: C.violet,
+      accentDim: C.violetDim,
+      accentStroke: C.violetStroke,
+    },
+  ];
+
+  const ROUTE_XML_LINES = [
+    { tag: true,  text: '<ZOTH_AUTOBOT_ACTIVE_BOT id="zoth-autobot" name="Zoth AutoBot"' },
+    { tag: true,  text: '  archetype="Systems & Daemon Architect">' },
+    { key: 'Memory tag', val: 'bot:zoth-autobot' },
+    { key: 'Workspace ', val: '/home/zoth/NullAITech/zoth-autobot  (branch: main)' },
+    { key: 'Ports     ', val: ':8192 (AutoBot) · :8190 (Bot OS) · :3000 (Studio)' },
+    { key: 'Verify    ', val: 'pytest | pytest -q tests/' },
+    { key: 'Guardrails', val: 'Preserve /health & /api/* daemon contracts (never static)' },
+    { key: '          ', val: 'Keep CLI wrappers synced across 3/3 install paths' },
+    { tag: true,  text: '</ZOTH_AUTOBOT_ACTIVE_BOT>' },
+  ];
+
+  const CALIBRATION_SCENARIOS = [
+    { title: '1-Turn General Q&A',    dec: 'HOLD_OBSERVE', score: '0.05', cat: 'OVER-BOT GUARD', col: C.cyan },
+    { title: '5-Repo Broad Sweep',    dec: 'HOLD_OBSERVE', score: '0.33', cat: 'OVER-BOT GUARD', col: C.cyan },
+    { title: 'Subagent Dedupe',       dec: 'HOLD_OBSERVE', score: '0.71', cat: 'DEDUPE GUARD',   col: C.cyan },
+    { title: 'Project Family Sprint', dec: 'FORGE_BOT',    score: '0.92', cat: 'CLUSTER TRIGGER', col: C.goldBright },
+    { title: 'Deep Single Sprint',    dec: 'FORGE_BOT',    score: '0.89', cat: 'OPTIMAL WINDOW',  col: C.goldBright },
+    { title: '74% Context Cliff',     dec: 'FORGE_BOT',    score: '0.94', cat: 'RESCUE TRIGGER',  col: C.goldBright },
+    { title: 'Existing Bot Active',   dec: 'EVOLVE_BOT',   score: '0.83', cat: 'EVOLVE NO DUPE',  col: C.emeraldBright },
+    { title: 'Muse Quest VR Sprint',  dec: 'FORGE_BOT',    score: '0.90', cat: 'MUSE RUNTIME',    col: C.violet },
+    { title: 'Cross-Agent AGY↔Muse',  dec: 'FORGE_BOT',    score: '0.84', cat: 'HANDOFF SYNC',    col: C.violet },
+  ];
+
+  // Terminal Layout Constants (strict >= 48px safe margin around edges)
+  const TX = 48, TY = 34, TW = 1184, TH = 652;
+  const HEAD_H = 44;
+  const FOOT_H = 44;
+  const BODY_X = TX + 28;
+  const BODY_W = TW - 56; // 1128px
+  const BODY_Y = TY + HEAD_H;
+  const BODY_H = TH - HEAD_H - FOOT_H; // 564px
+
+  function drawBackdrop(t, activeIdx) {
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle ambient glows keyed to active command phase
+    const g1 = ctx.createRadialGradient(220, 120, 10, 220, 120, 520);
+    g1.addColorStop(0, activeIdx === 2 ? 'rgba(212, 175, 55, 0.14)' : 'rgba(212, 175, 55, 0.085)');
+    g1.addColorStop(1, 'rgba(212, 175, 55, 0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, W, H);
+
+    const g2 = ctx.createRadialGradient(1080, 620, 10, 1080, 620, 500);
+    g2.addColorStop(0, activeIdx === 3 ? 'rgba(52, 211, 153, 0.14)' : 'rgba(52, 211, 153, 0.075)');
+    g2.addColorStop(1, 'rgba(52, 211, 153, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle drifting dot matrix outside terminal window
+    const driftX = (t * 8) % 28;
+    const driftY = (t * 5) % 28;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+    for (let x = -28 + driftX; x < W + 28; x += 28) {
+      for (let y = -28 + driftY; y < H + 28; y += 28) {
+        ctx.fillRect(x, y, 1.5, 1.5);
+      }
+    }
+  }
+
+  function drawTerminalFrame(t, activeIdx, phaseLabel) {
+    // Soft outer drop glow
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 40;
+    ctx.shadowOffsetY = 14;
+    fillStrokeBox(TX, TY, TW, TH, 14, C.termBg, C.goldStroke, 1.25);
+    ctx.restore();
+
+    // Header chrome bar
+    ctx.save();
+    roundRect(TX, TY, TW, TH, 14);
+    ctx.clip();
+
+    ctx.fillStyle = C.termChrome;
+    ctx.fillRect(TX, TY, TW, HEAD_H);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(TX, TY + HEAD_H - 1, TW, 1);
+
+    // Subtle macOS / ZothOS dots
+    const dotColors = ['#F87171', '#FBBF24', '#34D399'];
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(TX + 22 + i * 20, TY + HEAD_H / 2, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = dotColors[i];
+      ctx.globalAlpha = 0.85;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Centered terminal window title
+    ctx.font = `600 13.5px ${MONO}`;
+    ctx.fillStyle = C.muted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('zoth-autobot v4.3.0 — Sovereign CLI & Multi-Runtime MCP', W / 2, TY + HEAD_H / 2 + 0.5);
+
+    // Right-aligned live phase pill
+    const pillColor = activeIdx === 2 ? C.goldBright : C.emeraldBright;
+    const pillBg = activeIdx === 2 ? C.goldDim : C.emeraldDim;
+    const pillStroke = activeIdx === 2 ? C.goldStroke : C.emeraldStroke;
+    ctx.font = `700 12px ${MONO}`;
+    const pText = `● ${phaseLabel}`;
+    const pw = Math.ceil(ctx.measureText(pText).width + 22);
+    drawPill(TX + TW - pw - 16, TY + 10, pText, {
+      bg: pillBg, stroke: pillStroke, color: pillColor, font: `700 12px ${MONO}`, padX: 11, h: 24,
+    });
+
+    // Bottom status bar
+    const fy = TY + TH - FOOT_H;
+    ctx.fillStyle = C.termFoot;
+    ctx.fillRect(TX, fy, TW, FOOT_H);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(TX, fy, TW, 1);
+
+    // Progress thin gold line along top of footer
+    const totalP = clamp01(t / 12.0);
+    ctx.fillStyle = C.gold;
+    ctx.fillRect(TX, fy, TW * totalP, 2);
+
+    // Left daemon telemetry pill
+    ctx.font = `600 12.5px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = C.emerald;
+    ctx.fillText('● :8192 DAEMON LIVE', TX + 20, fy + FOOT_H / 2 + 1);
+    ctx.fillStyle = C.dim;
+    ctx.fillText('  |  AGY · HERMES · MUSE  |  ZERO EXTERNAL DEPS', TX + 178, fy + FOOT_H / 2 + 1);
+
+    // Right 4-step command rail
+    const steps = ['01 doctor', '02 integrate', '03 route', '04 calibration'];
+    let sx = TX + TW - 20;
+    ctx.textAlign = 'right';
+    for (let i = steps.length - 1; i >= 0; i--) {
+      const isCur = i === activeIdx;
+      const isDone = i < activeIdx;
+      ctx.font = isCur ? `700 12.5px ${MONO}` : `500 12.5px ${MONO}`;
+      const label = (isDone ? '✓ ' : '') + steps[i];
+      ctx.fillStyle = isCur ? C.goldBright : (isDone ? C.emerald : C.dim);
+      ctx.fillText(label, sx, fy + FOOT_H / 2 + 1);
+      sx -= ctx.measureText(label).width + 18;
+    }
+
+    ctx.restore();
+  }
+
+  // ── SCENE 1: $ zoth-autobot doctor --table (0.00 - 3.00s) ──
+  function renderCmd1(t) {
+    if (t < 0 || t > 3.05) return;
+    const exitP = easeIn(prog(t, 2.82, 3.00));
+    const alpha = 1 - exitP;
+    const shiftY = -exitP * 26;
+
+    ctx.save();
+    roundRect(TX + 1, BODY_Y, TW - 2, BODY_H, 0);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, shiftY);
+
+    // Frame 0 ALREADY displays "$ zoth-autobot doctor " and types "--table" cleanly!
+    const fullCmd = 'zoth-autobot doctor --table';
+    const baseChars = 20; // "zoth-autobot doctor "
+    const typed = t < 0.26
+      ? baseChars + Math.floor(prog(t, 0.0, 0.26) * (fullCmd.length - baseChars))
+      : fullCmd.length;
+    drawColoredCommand(BODY_X, BODY_Y + 30, fullCmd, typed, t < 0.30 || t > 1.25, t);
+
+    // Banner card (pops at 0.34s)
+    const banP = spring(t - 0.34, 15, 180, 0.78);
+    if (t >= 0.32) {
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, 0.32, 0.42));
+      const by = BODY_Y + 58 + (1 - banP) * 14;
+      fillStrokeBox(BODY_X, by, BODY_W, 50, 10, C.card, C.emeraldStroke, 1.2);
+      // Left emerald indicator bar
+      fillStrokeBox(BODY_X, by, 4, 50, 2, C.emerald, null);
+
+      ctx.font = `700 17.5px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ZOTH AUTOBOT DOCTOR v4.3.0', BODY_X + 18, by + 25);
+
+      drawPill(BODY_X + 314, by + 11, 'HEALTHY · 10/10 PASS', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 13.5px ${MONO}`, padX: 12, h: 28,
+      });
+
+      ctx.font = `500 14px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText('63.5 MB RSS  ·  100% LOCAL STDLIB', BODY_X + BODY_W - 18, by + 25);
+      ctx.restore();
+    }
+
+    // Table header
+    if (t >= 0.38) {
+      const hp = clamp01(prog(t, 0.38, 0.46));
+      ctx.save();
+      ctx.globalAlpha = alpha * hp;
+      const hy = BODY_Y + 126;
+      ctx.font = `700 12.5px ${MONO}`;
+      ctx.fillStyle = C.dim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('STATUS', BODY_X + 12, hy);
+      ctx.fillText('SYSTEM CHECK', BODY_X + 106, hy);
+      ctx.fillText('VERIFIED TELEMETRY', BODY_X + 498, hy);
+      ctx.fillStyle = 'rgba(255,255,255,0.09)';
+      ctx.fillRect(BODY_X, hy + 13, BODY_W, 1);
+      ctx.restore();
+    }
+
+    // 10 crisp staggered PASS rows
+    for (let i = 0; i < DOCTOR_ROWS.length; i++) {
+      const tRow = 0.42 + i * 0.075;
+      if (t < tRow) continue;
+      const rp = easeOut(prog(t, tRow, tRow + 0.16));
+      const ry = BODY_Y + 148 + i * 39 + (1 - rp) * 10;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * rp;
+      // Subtle zebra row fill
+      if (i % 2 === 0) {
+        fillStrokeBox(BODY_X, ry, BODY_W, 34, 6, 'rgba(255,255,255,0.024)', null);
+      }
+
+      drawPill(BODY_X + 8, ry + 5, 'PASS', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 12px ${MONO}`, padX: 10, h: 24, radius: 6,
+      });
+
+      ctx.font = `600 15px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(DOCTOR_ROWS[i][0], BODY_X + 106, ry + 17.5);
+
+      ctx.font = `400 14.5px ${MONO}`;
+      ctx.fillStyle = i === 4 ? C.goldBright : C.soft;
+      ctx.fillText(DOCTOR_ROWS[i][1], BODY_X + 498, ry + 17.5);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // ── SCENE 2: $ zoth-autobot integrate --table (3.00 - 5.80s) ──
+  function renderCmd2(t) {
+    if (t < 2.94 || t > 5.85) return;
+    const enterP = easeOut(prog(t, 2.94, 3.06));
+    const exitP = easeIn(prog(t, 5.62, 5.80));
+    const alpha = enterP * (1 - exitP);
+    const shiftY = (1 - enterP) * 16 - exitP * 26;
+
+    ctx.save();
+    roundRect(TX + 1, BODY_Y, TW - 2, BODY_H, 0);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, shiftY);
+
+    const fullCmd = 'zoth-autobot integrate --table';
+    const typed = t < 3.52
+      ? Math.floor(prog(t, 3.00, 3.52) * fullCmd.length)
+      : fullCmd.length;
+    drawColoredCommand(BODY_X, BODY_Y + 30, fullCmd, typed, t < 3.56 || t > 4.30, t);
+
+    // Banner
+    if (t >= 3.58) {
+      const sp = spring(t - 3.60, 14, 175, 0.78);
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, 3.58, 3.68));
+      const by = BODY_Y + 62 + (1 - sp) * 14;
+      fillStrokeBox(BODY_X, by, BODY_W, 56, 10, C.card, C.emeraldStroke, 1.2);
+      fillStrokeBox(BODY_X, by, 4, 56, 2, C.emerald, null);
+
+      ctx.font = `700 18px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('MULTI-RUNTIME INTEGRATION STATUS', BODY_X + 20, by + 28);
+
+      drawPill(BODY_X + 392, by + 13, '3/3 READY', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 14px ${MONO}`, padX: 14, h: 30,
+      });
+
+      ctx.font = `500 14px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText('Binary: /usr/local/bin/zoth-autobot', BODY_X + BODY_W - 20, by + 28);
+      ctx.restore();
+    }
+
+    // 3 Runtime Cards
+    const rowTimes = [3.70, 3.88, 4.06];
+    for (let i = 0; i < INTEGRATE_ROWS.length; i++) {
+      const rt = rowTimes[i];
+      if (t < rt) continue;
+      const item = INTEGRATE_ROWS[i];
+      const sp = spring(t - rt, 14, 170, 0.78);
+      const ry = BODY_Y + 144 + i * 104 + (1 - sp) * 20;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, rt, rt + 0.14));
+      fillStrokeBox(BODY_X, ry, BODY_W, 88, 12, C.cardHi, item.accentStroke, 1.25);
+      fillStrokeBox(BODY_X, ry, 5, 88, 3, item.accent, null);
+
+      // Runtime title
+      ctx.font = `700 20px ${SANS}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item.name, BODY_X + 24, ry + 30);
+
+      // Detail path
+      ctx.font = `400 14.5px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText(item.detail, BODY_X + 24, ry + 61);
+
+      // Right-aligned status pills (READY, MCP: OK, RULE/SKILL/HOOK: OK)
+      let px = BODY_X + BODY_W - 20;
+      const badges = [
+        { txt: item.rule, bg: C.emeraldDim, stroke: C.emeraldStroke, col: C.emeraldBright },
+        { txt: item.mcp,  bg: C.emeraldDim, stroke: C.emeraldStroke, col: C.emeraldBright },
+        { txt: `● ${item.badge}`, bg: item.accentDim, stroke: item.accentStroke, col: item.accent },
+      ];
+      for (const b of badges) {
+        ctx.font = `700 13.5px ${MONO}`;
+        const bw = Math.ceil(ctx.measureText(b.txt).width + 26);
+        px -= bw;
+        drawPill(px, ry + 29, b.txt, {
+          bg: b.bg, stroke: b.stroke, color: b.col, font: `700 13.5px ${MONO}`, padX: 13, h: 30, radius: 8,
+        });
+        px -= 12;
+      }
+      ctx.restore();
+    }
+
+    // Bottom verification strip
+    if (t >= 4.24) {
+      const cp = easeOut(prog(t, 4.24, 4.44));
+      const cy = BODY_Y + 468 + (1 - cp) * 14;
+      ctx.save();
+      ctx.globalAlpha = alpha * cp;
+      fillStrokeBox(BODY_X, cy, BODY_W, 56, 10, C.well, C.border, 1);
+
+      const checks = [
+        '✓ 18 MCP Tools Auto-Registered',
+        '✓ Shared Cross-Agent Handoff Memory',
+        '✓ Zero Cloud Relay or Lock-In',
+      ];
+      const colW = BODY_W / 3;
+      ctx.font = `600 14.5px ${MONO}`;
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'center';
+      for (let i = 0; i < checks.length; i++) {
+        ctx.fillStyle = i === 0 ? C.goldBright : C.emeraldBright;
+        ctx.fillText(checks[i], BODY_X + colW * (i + 0.5), cy + 28);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // ── SCENE 3: $ zoth-autobot route "fix hysteresis" --cwd ~/NullAITech/zoth-autobot --table (5.80 - 9.20s) ──
+  function renderCmd3(t) {
+    if (t < 5.74 || t > 9.25) return;
+    const enterP = easeOut(prog(t, 5.74, 5.86));
+    const exitP = easeIn(prog(t, 9.02, 9.20));
+    const alpha = enterP * (1 - exitP);
+    const shiftY = (1 - enterP) * 16 - exitP * 26;
+
+    ctx.save();
+    roundRect(TX + 1, BODY_Y, TW - 2, BODY_H, 0);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, shiftY);
+
+    const fullCmd = 'zoth-autobot route "fix hysteresis" --cwd ~/NullAITech/zoth-autobot --table';
+    const typed = t < 6.48
+      ? Math.floor(prog(t, 5.80, 6.48) * fullCmd.length)
+      : fullCmd.length;
+    // Slightly compact font so full command fits easily within 1128px with prefix
+    ctx.save();
+    drawColoredCommandCompact(BODY_X, BODY_Y + 30, fullCmd, typed, t < 6.52 || t > 7.35, t);
+    ctx.restore();
+
+    // Hero Gold Decision Pop Card (6.58s)
+    if (t >= 6.56) {
+      const sp = spring(t - 6.58, 10, 210, 0.72); // Pop spring!
+      const scale = lerp(0.95, 1.0, sp);
+      const cy = BODY_Y + 60;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, 6.56, 6.66));
+      ctx.translate(BODY_X + BODY_W / 2, cy + 44);
+      ctx.scale(scale, scale);
+      ctx.translate(-(BODY_X + BODY_W / 2), -(cy + 44));
+
+      fillStrokeBox(BODY_X, cy, BODY_W, 88, 12, C.cardHi, C.gold, 1.6);
+      // Warm gold wash on left
+      const gWash = ctx.createLinearGradient(BODY_X, cy, BODY_X + 460, cy);
+      gWash.addColorStop(0, 'rgba(212, 175, 55, 0.16)');
+      gWash.addColorStop(1, 'rgba(212, 175, 55, 0)');
+      fillStrokeBox(BODY_X, cy, 460, 88, 12, gWash, null);
+      fillStrokeBox(BODY_X, cy, 5, 88, 3, C.gold, null);
+
+      ctx.font = `700 12px ${MONO}`;
+      ctx.fillStyle = C.gold;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('AUTO-ROUTE DECISION  ·  INSTANT SPECIALIST MATCH', BODY_X + 22, cy + 20);
+
+      ctx.font = `800 26px ${MONO}`;
+      ctx.fillStyle = C.goldBright;
+      ctx.fillText('USE_EXISTING_BOT', BODY_X + 22, cy + 49);
+
+      // Confidence 0.99 gold badge
+      drawPill(BODY_X + 302, cy + 34, 'CONFIDENCE 0.99', {
+        bg: C.gold, stroke: C.goldBright, color: '#08090B', font: `800 14.5px ${MONO}`, padX: 14, h: 30, radius: 8,
+      });
+
+      drawPill(BODY_X + 486, cy + 34, 'BOT: zoth-autobot', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 13.5px ${MONO}`, padX: 12, h: 30, radius: 8,
+      });
+
+      ctx.font = `400 13.5px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText('Reason: exact workspace match (/home/zoth/NullAITech/zoth-autobot) · Runtime: AGY', BODY_X + 22, cy + 74);
+      ctx.restore();
+    }
+
+    // Injectable Context XML Block (6.76s)
+    if (t >= 6.72) {
+      const boxP = easeOut(prog(t, 6.72, 6.92));
+      const bx = BODY_X, by = BODY_Y + 166 + (1 - boxP) * 14, bw = BODY_W, bh = 362;
+      ctx.save();
+      ctx.globalAlpha = alpha * boxP;
+      fillStrokeBox(bx, by, bw, bh, 12, C.well, C.goldStroke, 1.2);
+      fillStrokeBox(bx, by, 4, bh, 2, C.gold, null);
+
+      // Block top strip
+      ctx.fillStyle = 'rgba(212, 175, 55, 0.08)';
+      ctx.fillRect(bx + 4, by + 1, bw - 5, 38);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.fillRect(bx + 4, by + 39, bw - 5, 1);
+
+      ctx.font = `700 12.5px ${MONO}`;
+      ctx.fillStyle = C.goldBright;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('INJECTABLE SPECIALIST CONTEXT BLOCK', bx + 20, by + 20);
+
+      drawPill(bx + bw - 236, by + 7, 'AUTO-INJECTED ON TURN 1', {
+        bg: C.goldDim, stroke: C.goldStroke, color: C.goldBright, font: `700 11.5px ${MONO}`, padX: 10, h: 24, radius: 6,
+      });
+
+      // Staggered lines of XML payload
+      for (let i = 0; i < ROUTE_XML_LINES.length; i++) {
+        const tl = 6.76 + i * 0.062;
+        if (t < tl) continue;
+        const lp = easeOut(prog(t, tl, tl + 0.14));
+        const ly = by + 64 + i * 33 + (1 - lp) * 6;
+        const row = ROUTE_XML_LINES[i];
+
+        ctx.save();
+        ctx.globalAlpha = alpha * boxP * lp;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
+        if (row.tag) {
+          ctx.font = `700 15.5px ${MONO}`;
+          ctx.fillStyle = C.goldBright;
+          ctx.fillText(row.text, bx + 22, ly);
+        } else {
+          ctx.font = `700 15px ${MONO}`;
+          ctx.fillStyle = C.cyan;
+          ctx.fillText('  ' + row.key + (row.key.trim() ? ' :' : '  '), bx + 22, ly);
+
+          ctx.font = `500 15px ${MONO}`;
+          ctx.fillStyle = row.key.trim() === 'Verify' ? C.emeraldBright : C.soft;
+          ctx.fillText(row.val, bx + 168, ly);
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawColoredCommandCompact(x, y, fullCmd, visibleChars, showCaret, t) {
+    const shown = fullCmd.slice(0, visibleChars);
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const fSize = 15.5;
+    let cx = x;
+
+    ctx.font = `700 ${fSize}px ${MONO}`;
+    const pUser = 'zoth@sovereign';
+    const pDir = ':~/NullAITech/zoth-autobot';
+    const pSig = ' $ ';
+
+    ctx.fillStyle = C.emerald;
+    ctx.fillText(pUser, cx, y);
+    cx += ctx.measureText(pUser).width;
+
+    ctx.fillStyle = C.cyan;
+    ctx.fillText(pDir, cx, y);
+    cx += ctx.measureText(pDir).width;
+
+    ctx.fillStyle = C.gold;
+    ctx.fillText(pSig, cx, y);
+    cx += ctx.measureText(pSig).width;
+
+    const tokens = shown.match(/("[^"]*"?|\S+|\s+)/g) || [];
+    let isFirst = true;
+    for (const tok of tokens) {
+      if (/^\s+$/.test(tok)) {
+        ctx.fillStyle = C.ink;
+      } else if (isFirst) {
+        ctx.fillStyle = C.ink;
+        ctx.font = `700 ${fSize}px ${MONO}`;
+        isFirst = false;
+      } else if (tok.startsWith('--')) {
+        ctx.fillStyle = C.cyan;
+        ctx.font = `600 ${fSize}px ${MONO}`;
+      } else if (tok.startsWith('"')) {
+        ctx.fillStyle = C.goldBright;
+        ctx.font = `600 ${fSize}px ${MONO}`;
+      } else if (tok.startsWith('~/')) {
+        ctx.fillStyle = C.violet;
+        ctx.font = `500 ${fSize}px ${MONO}`;
+      } else {
+        ctx.fillStyle = C.emeraldBright;
+        ctx.font = `600 ${fSize}px ${MONO}`;
+      }
+      ctx.fillText(tok, cx, y);
+      cx += ctx.measureText(tok).width;
+    }
+
+    if (showCaret && Math.sin(t * Math.PI * 4.8) >= -0.25) {
+      fillStrokeBox(cx + 3, y - 9, 9, 19, 2, C.gold, null);
+    }
+    ctx.restore();
+  }
+
+  // ── SCENE 4: $ zoth-autobot calibration (9.20 - 12.00s) ──
+  function renderCmd4(t) {
+    if (t < 9.14) return;
+    const enterP = easeOut(prog(t, 9.14, 9.26));
+    const alpha = enterP;
+    const shiftY = (1 - enterP) * 16;
+
+    ctx.save();
+    roundRect(TX + 1, BODY_Y, TW - 2, BODY_H, 0);
+    ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.translate(0, shiftY);
+
+    const fullCmd = 'zoth-autobot calibration';
+    const typed = t < 9.58
+      ? Math.floor(prog(t, 9.20, 9.58) * fullCmd.length)
+      : fullCmd.length;
+    drawColoredCommand(BODY_X, BODY_Y + 30, fullCmd, typed, t < 9.62 || t > 10.35, t);
+
+    // Hero Emerald Payoff Banner (9.68s)
+    if (t >= 9.66) {
+      const sp = spring(t - 9.68, 10, 210, 0.72);
+      const scale = lerp(0.95, 1.0, sp);
+      const cy = BODY_Y + 58;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, 9.66, 9.76));
+      ctx.translate(BODY_X + BODY_W / 2, cy + 40);
+      ctx.scale(scale, scale);
+      ctx.translate(-(BODY_X + BODY_W / 2), -(cy + 40));
+
+      fillStrokeBox(BODY_X, cy, BODY_W, 82, 12, C.cardHi, C.emerald, 1.6);
+      const eWash = ctx.createLinearGradient(BODY_X, cy, BODY_X + 520, cy);
+      eWash.addColorStop(0, 'rgba(52, 211, 153, 0.18)');
+      eWash.addColorStop(1, 'rgba(52, 211, 153, 0)');
+      fillStrokeBox(BODY_X, cy, 520, 82, 12, eWash, null);
+      fillStrokeBox(BODY_X, cy, 5, 82, 3, C.emerald, null);
+
+      ctx.font = `800 28px ${MONO}`;
+      ctx.fillStyle = C.emeraldBright;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('9/9 PASS · 100.0%', BODY_X + 24, cy + 31);
+
+      let px = BODY_X + 356;
+      px += drawPill(px, cy + 16, '0% FP', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 14px ${MONO}`, padX: 12, h: 28, radius: 7,
+      }) + 10;
+      px += drawPill(px, cy + 16, '0% FN', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 14px ${MONO}`, padX: 12, h: 28, radius: 7,
+      }) + 10;
+      drawPill(px, cy + 16, '4.9ms SUITE', {
+        bg: C.goldDim, stroke: C.goldStroke, color: C.goldBright, font: `700 14px ${MONO}`, padX: 12, h: 28, radius: 7,
+      });
+
+      ctx.font = `500 13.5px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText('5-Axis Equilibrium Proof Suite  ·  Zero Over-Botting & Zero Under-Botting Verified', BODY_X + 24, cy + 62);
+      ctx.restore();
+    }
+
+    // 3x3 Scenario Proof Matrix (9.82s)
+    const gapX = 16, gapY = 12;
+    const tileW = (BODY_W - gapX * 2) / 3; // 365.3px
+    const tileH = 74;
+    for (let i = 0; i < CALIBRATION_SCENARIOS.length; i++) {
+      const ts = 9.82 + i * 0.045;
+      if (t < ts) continue;
+      const sc = CALIBRATION_SCENARIOS[i];
+      const sp = spring(t - ts, 14, 190, 0.75);
+      const r = Math.floor(i / 3);
+      const col = i % 3;
+      const x = BODY_X + col * (tileW + gapX);
+      const y = BODY_Y + 158 + r * (tileH + gapY) + (1 - sp) * 14;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, ts, ts + 0.12));
+      fillStrokeBox(x, y, tileW, tileH, 10, C.card, C.border, 1);
+
+      // Category micro-label + emerald PASS badge
+      ctx.font = `700 11px ${MONO}`;
+      ctx.fillStyle = C.dim;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sc.cat, x + 14, y + 18);
+
+      drawPill(x + tileW - 72, y + 8, '✓ PASS', {
+        bg: C.emeraldDim, stroke: C.emeraldStroke, color: C.emeraldBright, font: `700 11px ${MONO}`, padX: 8, h: 20, radius: 5,
+      });
+
+      // Scenario title
+      ctx.font = `700 15px ${SANS}`;
+      ctx.fillStyle = C.ink;
+      ctx.fillText(sc.title, x + 14, y + 40);
+
+      // Verdict + score
+      ctx.font = `600 13px ${MONO}`;
+      ctx.fillStyle = sc.col;
+      ctx.fillText(sc.dec, x + 14, y + 60);
+
+      ctx.font = `600 13px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.textAlign = 'right';
+      ctx.fillText(`score ${sc.score}`, x + tileW - 14, y + 60);
+      ctx.restore();
+    }
+
+    // Clean Sovereign Bottom CTA Bar (10.28s)
+    if (t >= 10.26) {
+      const cp = spring(t - 10.28, 15, 180, 0.78);
+      const cy = BODY_Y + 426 + (1 - cp) * 14;
+      ctx.save();
+      ctx.globalAlpha = alpha * clamp01(prog(t, 10.26, 10.42));
+
+      // Subtle breathing ambient gold border pulse
+      const glow = 0.42 + 0.16 * Math.sin((t - 10.28) * 3.0);
+      fillStrokeBox(BODY_X, cy, BODY_W, 64, 12, C.cardHi, `rgba(212, 175, 55, ${glow.toFixed(3)})`, 1.4);
+
+      const gBar = ctx.createLinearGradient(BODY_X, cy, BODY_X + BODY_W, cy);
+      gBar.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
+      gBar.addColorStop(0.5, 'rgba(52, 211, 153, 0.06)');
+      gBar.addColorStop(1, 'rgba(212, 175, 55, 0.12)');
+      fillStrokeBox(BODY_X, cy, BODY_W, 64, 12, gBar, null);
+
+      ctx.font = `800 16px ${MONO}`;
+      ctx.fillStyle = C.goldBright;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ZOTH AUTOBOT v4.3.0', BODY_X + 22, cy + 23);
+
+      ctx.font = `500 12.5px ${MONO}`;
+      ctx.fillStyle = C.muted;
+      ctx.fillText('Open-Source Autonomous Bot Governor  ·  Zero Cloud Lock-In', BODY_X + 22, cy + 45);
+
+      // Right CTA URLs
+      ctx.font = `700 16px ${MONO}`;
+      ctx.fillStyle = C.ink;
+      ctx.textAlign = 'right';
+      ctx.fillText('github.com/1nc0gn30/zoth-autobot  ·  zoth.nullai.tech/autobot', BODY_X + BODY_W - 22, cy + 32);
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGrain(frameIdx) {
+    const tile = grainTiles[Math.floor(frameIdx / 2) % grainTiles.length];
+    ctx.save();
+    ctx.globalAlpha = 0.035;
+    ctx.globalCompositeOperation = 'overlay';
+    const pat = ctx.createPattern(tile, 'repeat');
+    ctx.fillStyle = pat;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
+  window.renderFrame = function renderFrame(t, fps = 60) {
+    const activeIdx = t < 3.0 ? 0 : t < 5.8 ? 1 : t < 9.2 ? 2 : 3;
+    const labels = [
+      'CMD 1/4 · DOCTOR',
+      'CMD 2/4 · INTEGRATE',
+      'CMD 3/4 · ROUTE',
+      'CMD 4/4 · CALIBRATION',
+    ];
+
+    drawBackdrop(t, activeIdx);
+    drawTerminalFrame(t, activeIdx, labels[activeIdx]);
+    renderCmd1(t);
+    renderCmd2(t);
+    renderCmd3(t);
+    renderCmd4(t);
+    drawGrain(Math.round(t * fps));
+    return true;
+  };
+
+  // Immediately paint Frame 0 so thumbnail / initial load is rich and zero-blank
+  window.renderFrame(0, 60);
+})();
+</script>
+</body>
+</html>

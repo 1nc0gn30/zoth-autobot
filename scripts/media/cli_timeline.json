@@ -1,0 +1,67 @@
+{
+  "title": "Zoth AutoBot v4.3.0 — Authentic CLI Terminal Demo",
+  "duration": 12.0,
+  "fps": 60,
+  "width": 1280,
+  "height": 720,
+  "commands": {
+    "c1": {
+      "label": "doctor --table",
+      "start": 0.0,
+      "typeStart": 0.0,
+      "typeEnd": 0.26,
+      "enter": 0.30,
+      "banner": 0.34,
+      "rowsStart": 0.42,
+      "rowsStep": 0.075,
+      "exit": 2.82,
+      "end": 3.00
+    },
+    "c2": {
+      "label": "integrate --table",
+      "start": 3.00,
+      "typeStart": 3.00,
+      "typeEnd": 3.52,
+      "enter": 3.56,
+      "banner": 3.60,
+      "rows": [3.70, 3.88, 4.06],
+      "chips": 4.26,
+      "exit": 5.62,
+      "end": 5.80
+    },
+    "c3": {
+      "label": "route --table",
+      "start": 5.80,
+      "typeStart": 5.80,
+      "typeEnd": 6.48,
+      "enter": 6.52,
+      "verdictPop": 6.58,
+      "blockStart": 6.76,
+      "blockStep": 0.062,
+      "exit": 9.02,
+      "end": 9.20
+    },
+    "c4": {
+      "label": "calibration",
+      "start": 9.20,
+      "typeStart": 9.20,
+      "typeEnd": 9.58,
+      "enter": 9.62,
+      "heroPayoff": 9.68,
+      "gridStart": 9.82,
+      "gridStep": 0.045,
+      "ctaBar": 10.28,
+      "end": 12.00
+    }
+  },
+  "reviewBeats": [
+    { "t": 0.00, "label": "00 Frame 0 Terminal Hero" },
+    { "t": 1.65, "label": "01 Cmd1 doctor 10/10 PASS" },
+    { "t": 2.65, "label": "02 Cmd1 doctor Hold" },
+    { "t": 4.55, "label": "03 Cmd2 integrate 3/3 READY" },
+    { "t": 6.68, "label": "04 Cmd3 route 0.99 Pop" },
+    { "t": 8.20, "label": "05 Cmd3 Active Bot Context" },
+    { "t": 10.65, "label": "06 Cmd4 calibration 9/9 PASS" },
+    { "t": 11.75, "label": "07 Final Resolve & CTA" }
+  ]
+}

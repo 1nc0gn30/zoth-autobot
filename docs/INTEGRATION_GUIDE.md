@@ -1,6 +1,8 @@
-# Zoth AutoBot (`v4.1.0`) — Multi-Runtime Integration & Operations Guide
+# Zoth AutoBot (`v4.3.0`) — Multi-Runtime Integration & Operations Guide
 
-Copy-paste-ready setup and verification commands for wiring **Zoth AutoBot** (`http://127.0.0.1:8192`, 18-tool stdio MCP server) into **Antigravity (AGY)**, **Hermes Agent (main + all profiles)**, and **Meta Muse Code**, running safe full-history corpus backfills, managing portable bots in Bot Fleet Studio, and federating Tailscale/LAN peers.
+Copy-paste-ready setup and verification commands for wiring **Zoth AutoBot** (`http://127.0.0.1:8192`, 56 OpenAPI 3.1 routes, 18 annotated stdio MCP tools) into **Antigravity (AGY)**, **Hermes Agent (main + all profiles)**, **Meta Muse Code**, and **Claude Desktop**, running safe full-history corpus backfills, managing portable bots in Bot Fleet Studio, and federating Tailscale/LAN peers.
+
+For end-to-end daily workflows (handoff rescue, corpus backfill, Tailscale peer fleet, Prometheus & OpenAPI), see the [Operator Cookbook & Recipes (`docs/RECIPES.md`)](RECIPES.md).
 
 ---
 
@@ -14,11 +16,11 @@ which -a zoth-autobot
 systemctl --user enable --now zoth-autobot.service
 systemctl --user status zoth-autobot.service --no-pager
 
-# Run 9-point operational self-diagnostics
+# Run 10-point operational self-diagnostics (includes Multi-Runtime MCP & Skill Hooks)
 zoth-autobot doctor --table
 ```
 
-Expected: `HEALTHY` across runtime, state lock, AGY/Hermes/Muse readers, 9/9 proofs, bridges, and CLI parity.
+Expected: `HEALTHY (10/10 PASS)` across runtime, state lock, AGY/Hermes/Muse readers, 9/9 proofs, `:8190`/`:8161` bridges, CLI parity, and Multi-Runtime MCP & Skill Hooks.
 
 ---
 
@@ -52,7 +54,9 @@ zoth-autobot integrate --runtimes agy --apply --table
 }
 ```
 
-### Verify All 18 Stdio MCP Tools
+### Verify All 18 Annotated Stdio MCP Tools
+
+Every tool registered by `mcp_server.py` includes standard MCP tool `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so **AGY**, **Hermes**, **Meta Muse Code**, and **Claude Desktop** can safely auto-approve read-only diagnostics/scans while prompting or gating state-mutating calls.
 
 ```bash
 printf '%s\n%s\n' \
@@ -64,14 +68,16 @@ import sys, json
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("id") == 2:
-        tools = [t["name"] for t in msg["result"]["tools"]]
-        print(f"MCP tools verified: {len(tools)}")
+        tools = msg["result"]["tools"]
+        ro = sum(1 for t in tools if (t.get("annotations") or {}).get("readOnlyHint"))
+        print(f"MCP tools verified: {len(tools)} ({ro} read-only annotated)")
         for t in tools:
-            print(" -", t)
+            ann = t.get("annotations") or {}
+            print(f" - {t[\"name\"]} (readOnly={ann.get(\"readOnlyHint\")}, destructive={ann.get(\"destructiveHint\")})")
 '
 ```
 
-Expected: `MCP tools verified: 18` (`autobot_scan_windows` through `autobot_backfill_corpus`).
+Expected: `MCP tools verified: 18` (`autobot_scan_windows` through `autobot_backfill_corpus`), all carrying explicit `annotations`.
 
 ```bash
 # Verify live auto-routing as AGY
@@ -294,6 +300,26 @@ zoth-autobot alerts --test-webhook http://127.0.0.1:9000/hook
 zoth-autobot backup --out autobot-state.json
 zoth-autobot restore autobot-state.json
 ```
+
+---
+
+## 7. OpenAPI 3.1 Introspection, `/api/windows` Alias & Showcase (`v4.3.0`)
+
+`server.py` publishes an OpenAPI 3.1.0 schema covering all **56 routes** along with `/api/windows` aliases for `/api/sessions`:
+
+```bash
+# Inspect or export the 56-route OpenAPI 3.1.0 specification
+curl -fsS http://127.0.0.1:8192/api/openapi.json | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["openapi"], d["info"]["version"], len(d["paths"]), "paths")'
+zoth-autobot openapi --out /tmp/zoth-autobot-openapi.json
+
+# Query active context windows via the official /api/windows alias
+curl -fsS "http://127.0.0.1:8192/api/windows?runtime=all" | python3 -m json.tool | head -n 30
+
+# Enumerate verified /showcase media assets or launch the local showcase page
+zoth-autobot showcase --table
+```
+
+See [Operator Cookbook & Recipes (`docs/RECIPES.md`)](RECIPES.md) for full end-to-end recipes covering pre-compaction rescue, multi-host Tailscale peering, and Prometheus scraping.
 
 ---
 
